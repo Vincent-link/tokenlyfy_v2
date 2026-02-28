@@ -3,7 +3,7 @@
 import re
 import time
 from datetime import datetime
-from typing import Optional, List, Tuple, Dict, Iterator
+from typing import Optional, List, Tuple, Dict, Iterator, Callable
 from ..core.agent import Agent
 from ..core.llm import HelloAgentsLLM
 from ..core.config import Config
@@ -356,6 +356,19 @@ class ReActAgent(Agent):
                 return content
         return ""
 
+    def _maybe_record_conversation(self, user_input: str, response: str) -> None:
+        """若已注册 memory 工具，则在每轮结束后自动写入对话，便于后续报告召回用户上下文。"""
+        if not user_input or not user_input.strip():
+            return
+        if (response or "").strip() in ("", "（已取消）"):
+            return
+        try:
+            memory_tool = self.tool_registry.get_tool("memory") if self.tool_registry else None
+            if memory_tool and getattr(memory_tool, "auto_record_conversation", None):
+                memory_tool.auto_record_conversation(user_input.strip(), (response or "").strip())
+        except Exception as e:
+            print(f"⚠️ 自动记录对话到记忆失败: {e}")
+
     def _generate_report(self, question: str, history_str: str,
                          current_date: str, recent_dialogue: str, **kwargs) -> str:
         """基于搜索阶段收集的观察内容，用独立 LLM 调用生成完整分析报告。
@@ -480,17 +493,26 @@ class ReActAgent(Agent):
             lines.append(f"{role}: {content}")
         return "\n".join(lines) if lines else "（无此前对话）"
 
-    def run(self, input_text: str, collect_only: bool = False, **kwargs) -> str:
+    def run(
+        self,
+        input_text: str,
+        collect_only: bool = False,
+        step_callback: Optional[Callable[[str, str, str], None]] = None,
+        cancel_check: Optional[Callable[[], bool]] = None,
+        **kwargs,
+    ) -> str:
         """
         运行ReAct Agent
 
         Args:
             input_text: 用户问题
             collect_only: 仅收集阶段（分析类模板下到 Finish[done] 时只返回 observations，不生成报告）
+            step_callback: 可选，每步执行后调用 (thought, action, observation)，用于展示思考过程
+            cancel_check: 可选，每步开始时调用，若返回 True 则立即返回「（已取消）」
             **kwargs: 其他参数，可含 request_id（用于日志追踪）、以及传给 LLM 的参数
 
         Returns:
-            最终答案，或 collect_only 时为 observations 字符串
+            最终答案，或 collect_only 时为 observations 字符串，或取消时为「（已取消）」
         """
         request_id = kwargs.get("request_id")
         prefix = f"[{request_id}] " if request_id else ""
@@ -529,6 +551,9 @@ class ReActAgent(Agent):
         print(f"\n{prefix}🤖 {self.name} 开始处理问题: {input_text}")
         
         while current_step < self.max_steps:
+            if cancel_check and cancel_check():
+                print(f"{prefix}🛑 用户取消或追问，停止当前回答。")
+                return "（已取消）"
             current_step += 1
             print(f"\n{prefix}--- 第 {current_step} 步 ---")
             
@@ -567,6 +592,8 @@ class ReActAgent(Agent):
             
             # 检查是否完成
             if action.startswith("Finish"):
+                if step_callback:
+                    step_callback(thought or "", action, "（正在生成最终回答…）")
                 # 判断是否为分析类模板（两阶段模式）
                 is_analysis_prompt = self._is_analysis_template()
                 
@@ -593,13 +620,18 @@ class ReActAgent(Agent):
                 # 保存到历史记录
                 self.add_message(Message(input_text, "user"))
                 self.add_message(Message(final_answer, "assistant"))
+                # 自动写入记忆，供后续报告召回用户偏好与历史分析
+                self._maybe_record_conversation(input_text, final_answer)
                 print(f"{prefix}✅ 总耗时 {time.time() - t_start:.1f}s")
                 return final_answer
-            
+
             # 执行工具调用
             tool_name, tool_input = self._parse_action(action)
             if not tool_name or tool_input is None:
-                self.current_history.append("Observation: 无效的Action格式，请检查。")
+                obs_invalid = "无效的Action格式，请检查。"
+                self.current_history.append(f"Observation: {obs_invalid}")
+                if step_callback:
+                    step_callback(thought or "", action, obs_invalid)
                 continue
             
             print(f"{prefix}🎬 行动: {tool_name}[{tool_input}]")
@@ -611,6 +643,8 @@ class ReActAgent(Agent):
             # 更新历史
             self.current_history.append(f"Action: {action}")
             self.current_history.append(f"Observation: {observation}")
+            if step_callback:
+                step_callback(thought or "", action, observation)
         
         # 达到最大步数：分析类仍然尝试基于已有观察生成报告
         if self._is_analysis_template() and self.current_history:
@@ -635,6 +669,8 @@ class ReActAgent(Agent):
         # 保存到历史记录
         self.add_message(Message(input_text, "user"))
         self.add_message(Message(final_answer, "assistant"))
+        # 自动写入记忆，供后续报告召回用户偏好与历史分析
+        self._maybe_record_conversation(input_text, final_answer)
         print(f"{prefix}✅ 总耗时 {time.time() - t_start:.1f}s")
         return final_answer
 

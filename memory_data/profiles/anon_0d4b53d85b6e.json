@@ -1,9 +1,11 @@
 {
   "user_id": "anon_0d4b53d85b6e",
   "coins": [
-    "BTC"
+    "BTC",
+    "SUI",
+    "ETH"
   ],
-  "timeframe": "",
+  "timeframe": "短线",
   "risk_preference": "中性",
   "notes": ""
 }

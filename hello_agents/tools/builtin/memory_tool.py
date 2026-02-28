@@ -428,39 +428,40 @@ class MemoryTool(Tool):
         except Exception as e:
             return f"❌ 获取统计信息失败: {str(e)}"
 
-    def auto_record_conversation(self, user_input: str, agent_response: str):
-        """自动记录对话
+    def auto_record_conversation(self, user_input: str, agent_response: str) -> None:
+        """自动记录对话到记忆（working + 重要时 episodic），供报告生成时召回用户上下文。
 
-        这个方法可以被Agent调用来自动记录对话历史
+        建议在每轮对话结束后由 Agent 调用，从而提升个性化与多轮连贯性。
         """
+        if not user_input or not user_input.strip():
+            return
         self.conversation_count += 1
-        # 记录用户输入
+        # 记录用户输入（working）
         self._add_memory(
-            content=f"用户: {user_input}",
+            content=f"用户: {user_input.strip()}",
             memory_type="working",
             importance=0.6,
-            type="user_input",
-            conversation_id=self.conversation_count
         )
-
-        # 记录Agent响应
+        # 记录助手回复（working）
         self._add_memory(
-            content=f"助手: {agent_response}",
+            content=f"助手: {agent_response.strip()}" if agent_response else "助手: （无回复）",
             memory_type="working",
             importance=0.7,
-            type="agent_response",
-            conversation_id=self.conversation_count
         )
-
-        # 如果是重要对话，记录为情景记忆
-        if len(agent_response) > 100 or "重要" in user_input or "记住" in user_input:
-            interaction_content = f"对话 - 用户: {user_input}\n助手: {agent_response}"
+        # 重要对话额外写入情景记忆，便于长期召回
+        is_important = (
+            (agent_response and len(agent_response.strip()) > 100)
+            or "重要" in user_input
+            or "记住" in user_input
+            or "偏好" in user_input
+            or "主要看" in user_input
+        )
+        if is_important and user_input.strip() and (agent_response or "").strip():
+            interaction_content = f"对话 - 用户: {user_input.strip()}\n助手: {agent_response.strip()}"
             self._add_memory(
                 content=interaction_content,
                 memory_type="episodic",
                 importance=0.8,
-                type="interaction",
-                conversation_id=self.conversation_count
             )
 
     @tool_action("memory_update", "更新已存在的记忆")
