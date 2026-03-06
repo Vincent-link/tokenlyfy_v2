@@ -4,7 +4,9 @@
 可以作为工具添加到任何Agent中，让Agent具备记忆功能。
 """
 
-from typing import Dict, Any, List, Optional
+import os
+import re
+from typing import Dict, Any, List, Optional, Tuple
 from datetime import datetime
 
 from ..base import Tool, ToolParameter, tool_action
@@ -27,6 +29,7 @@ class MemoryTool(Tool):
         memory_types: List[str] = None,
         expandable: bool = False,
         profile_store: Optional[Any] = None,
+        llm: Optional[Any] = None,
     ):
         super().__init__(
             name="memory",
@@ -36,6 +39,7 @@ class MemoryTool(Tool):
 
         self.user_id = user_id
         self.profile_store = profile_store  # 可选：存记忆时同步更新用户画像
+        self.llm = llm  # 可选：情景记忆模型层回退（EPISODIC_USE_LLM_FALLBACK 时使用）
 
         # 初始化记忆管理器
         self.memory_config = memory_config or MemoryConfig()
@@ -428,10 +432,57 @@ class MemoryTool(Tool):
         except Exception as e:
             return f"❌ 获取统计信息失败: {str(e)}"
 
-    def auto_record_conversation(self, user_input: str, agent_response: str) -> None:
-        """自动记录对话到记忆（working + 重要时 episodic），供报告生成时召回用户上下文。
+    def _should_write_episodic(self, user_input: str, agent_response: str) -> Tuple[bool, float]:
+        """规则层：判断本轮对话是否应写入情景记忆（快速、零成本）。
+        规则1：用户明确表达「要记住」或偏好 -> importance=0.85
+        规则2：用户做出可引用决策（就按/仓位就/就选等）-> importance=0.75
+        规则3：用户在问建议/仓位且助手给出明确结论 -> importance=0.7
+        未命中且 EPISODIC_USE_LLM_FALLBACK=1 且已注入 llm 时调用 _should_write_episodic_llm。
+        """
+        u = (user_input or "").strip()
+        r = (agent_response or "").strip()
+        if not u:
+            return (False, 0.0)
+        preference_keywords = [
+            "记住", "别忘了", "别忘", "我的偏好", "主要看", "风险偏好", "仓位偏好",
+            "偏好是", "以后就", "以后都", "帮我记", "记得", "重要"
+        ]
+        if any(kw in u for kw in preference_keywords):
+            return (True, 0.85)
+        decision_patterns = [
+            r"就按\s*", r"仓位就\s*", r"就选\s*", r"就用\s*", r"就这个", r"就这样",
+            r"按这个来", r"按\s*%\s*来", r"先做\s*\w+", r"先看\s*\w+"
+        ]
+        for pat in decision_patterns:
+            if re.search(pat, u):
+                return (True, 0.75)
+        if any(kw in u for kw in ["建议", "仓位", "怎么买", "买多少", "投多少", "要不要买", "能买吗"]) and r:
+            if any(kw in r for kw in ["建议仓位", "止损", "止盈", "置信度", "目标价"]):
+                return (True, 0.7)
+            if re.search(r"建议\s*[%\d]", r) or re.search(r"仓位\s*[%\d]", r):
+                return (True, 0.7)
+        if os.getenv("EPISODIC_USE_LLM_FALLBACK", "").strip().lower() in ("1", "true", "yes") and self.llm:
+            return self._should_write_episodic_llm(u, r)
+        return (False, 0.0)
 
-        建议在每轮对话结束后由 Agent 调用，从而提升个性化与多轮连贯性。
+    def _should_write_episodic_llm(self, user_input: str, agent_response: str) -> Tuple[bool, float]:
+        """可选模型层：LLM 判断是否为重要经历（更准、有成本）。需 EPISODIC_USE_LLM_FALLBACK 且注入 llm。"""
+        if not self.llm or not user_input.strip():
+            return (False, 0.0)
+        try:
+            prompt = "判断下面这轮对话是否值得作为重要经历写入长期情景记忆（用户明确偏好/决策或可引用选择）。仅回答 YES 或 NO。"
+            text = f"用户: {user_input[:300]}\n助手: {(agent_response or '')[:300]}"
+            messages = [{"role": "user", "content": f"{prompt}\n\n{text}"}]
+            out = (self.llm.invoke(messages, temperature=0.0, max_tokens=10) or "").strip().upper()
+            if "YES" in out or "是" in out:
+                return (True, 0.7)
+        except Exception:
+            pass
+        return (False, 0.0)
+
+    def auto_record_conversation(self, user_input: str, agent_response: str) -> None:
+        """自动记录对话到记忆（working + 规则/模型判定重要时 episodic），供报告生成时召回用户上下文。
+        建议在每轮对话结束后由 Agent 调用；情景记忆仅在被 _should_write_episodic 判定为重要时写入。
         """
         if not user_input or not user_input.strip():
             return
@@ -448,20 +499,14 @@ class MemoryTool(Tool):
             memory_type="working",
             importance=0.7,
         )
-        # 重要对话额外写入情景记忆，便于长期召回
-        is_important = (
-            (agent_response and len(agent_response.strip()) > 100)
-            or "重要" in user_input
-            or "记住" in user_input
-            or "偏好" in user_input
-            or "主要看" in user_input
-        )
-        if is_important and user_input.strip() and (agent_response or "").strip():
+        # 仅当规则/模型层判定为重要经历时写入情景记忆
+        should_episodic, importance = self._should_write_episodic(user_input.strip(), (agent_response or "").strip())
+        if should_episodic and "episodic" in self.memory_types and (agent_response or "").strip():
             interaction_content = f"对话 - 用户: {user_input.strip()}\n助手: {agent_response.strip()}"
             self._add_memory(
                 content=interaction_content,
                 memory_type="episodic",
-                importance=0.8,
+                importance=importance,
             )
 
     @tool_action("memory_update", "更新已存在的记忆")

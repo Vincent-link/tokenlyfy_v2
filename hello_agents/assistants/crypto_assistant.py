@@ -165,10 +165,12 @@ def create_crypto_assistant(
     # 用户画像存储（报告注入 + 存记忆时同步更新）
     profile_store = UserProfileStore()
     user_id = get_anonymous_user_id(persist=persist_session)
+    llm = HelloAgentsLLM()
     memory_tool = MemoryTool(
         user_id=user_id,
         memory_types=memory_types or ["working", "episodic", "semantic", "perceptual"],
         profile_store=profile_store,
+        llm=llm if os.getenv("EPISODIC_USE_LLM_FALLBACK", "").strip().lower() in ("1", "true", "yes") else None,
     )
     tool_registry.register_tool(memory_tool)
 
@@ -187,7 +189,6 @@ def create_crypto_assistant(
             use_rag = False
 
     # 报告生成器（含 Memory Recall + 用户画像 + 可选 RAG）
-    llm = HelloAgentsLLM()
     report_generator = ReportGenerator(
         llm,
         use_rag=use_rag,
