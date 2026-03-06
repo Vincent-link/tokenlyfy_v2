@@ -59,6 +59,9 @@ class CalculatorTool(Tool):
         if not expression:
             return "错误：计算表达式不能为空"
 
+        # 规范化：全角逗号等替换为半角，避免 ast.parse 报 invalid character
+        expression = expression.replace("\uFF0C", ",")  # 全角逗号 -> 半角
+
         print(f"🧮 正在计算: {expression}")
 
         try:
@@ -68,6 +71,12 @@ class CalculatorTool(Tool):
             result_str = str(result)
             print(f"✅ 计算结果: {result_str}")
             return result_str
+        except SyntaxError as e:
+            msg = str(e)
+            hint = " 请传入纯数学表达式，例如：(0.99-0.96)/0.96 或 (0.96-0.92)/0.92，不要传入中文描述。"
+            error_msg = f"计算失败: {msg}{hint}"
+            print(f"❌ {error_msg}")
+            return error_msg
         except Exception as e:
             error_msg = f"计算失败: {str(e)}"
             print(f"❌ {error_msg}")

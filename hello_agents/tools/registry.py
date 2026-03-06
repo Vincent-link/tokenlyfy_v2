@@ -93,6 +93,7 @@ class ToolRegistry:
         Returns:
             工具执行结果
         """
+        name = name.strip().strip("`")  # 去除 Markdown 反引号
         # 优先查找Tool对象
         if name in self._tools:
             tool = self._tools[name]

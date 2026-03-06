@@ -39,9 +39,9 @@ class CryptoAssistantConfig:
 
     persist_session: bool = True
     memory_types: List[str] = field(default_factory=lambda: ["working", "episodic", "semantic", "perceptual"])
-    max_steps: int = 5
+    max_steps: int = 4
     prompt_type: str = "personalized"  # "personalized" | "market"
-    use_rag: bool = True
+    use_rag: bool = False  # 关闭可大幅缩短报告准备时间（约 50s），改用静态知识库
     response_cache_ttl_seconds: Optional[int] = 120
 
     @classmethod
@@ -50,9 +50,9 @@ class CryptoAssistantConfig:
         import os
         return cls(
             persist_session=os.getenv("CRYPTO_ASSISTANT_PERSIST_SESSION", "true").lower() in ("1", "true", "yes"),
-            max_steps=int(os.getenv("CRYPTO_ASSISTANT_MAX_STEPS", "5")),
+            max_steps=int(os.getenv("CRYPTO_ASSISTANT_MAX_STEPS", "4")),
             prompt_type=os.getenv("CRYPTO_ASSISTANT_PROMPT_TYPE", "personalized"),
-            use_rag=os.getenv("CRYPTO_ASSISTANT_USE_RAG", "true").lower() in ("1", "true", "yes"),
+            use_rag=os.getenv("CRYPTO_ASSISTANT_USE_RAG", "false").lower() in ("1", "true", "yes"),
             response_cache_ttl_seconds=int(os.getenv("CRYPTO_ASSISTANT_CACHE_TTL", "120")) or None,
         )
 
@@ -92,9 +92,9 @@ def _ensure_crypto_knowledge_ingested(rag_tool) -> bool:
 def create_crypto_assistant(
     persist_session: bool = True,
     memory_types: Optional[List[str]] = None,
-    max_steps: int = 5,
+    max_steps: int = 4,
     prompt_template=None,
-    use_rag: bool = True,
+    use_rag: bool = False,
     response_cache_ttl_seconds: Optional[int] = 120,
     config: Optional[CryptoAssistantConfig] = None,
     **overrides: Any,
@@ -135,7 +135,7 @@ def create_crypto_assistant(
 
     # 数据工具
     tool_registry.register_function("search", "网页搜索工具，搜索技术分析或新闻资讯", search)
-    tool_registry.register_function("calculate", "数学计算工具", calculate)
+    tool_registry.register_function("calculate", "数学计算：仅接受纯数学表达式，如 (0.99-0.96)/0.96 或 (0.96-0.92)/0.92，不要传中文描述或全角逗号。", calculate)
     tool_registry.register_function(
         "crypto_analysis",
         "【首选】一次并行获取价格+技术+恐惧贪婪+合约数据，如 crypto_analysis[BTC 1h]",
@@ -198,6 +198,7 @@ def create_crypto_assistant(
     )
 
     # 创建 ReActAgent（短时同问复用：2 分钟内相同/相似问题直接返回缓存）
+    parallel_first_step = os.getenv("CRYPTO_ASSISTANT_PARALLEL_FIRST_STEP", "0").strip() == "1"
     agent = ReActAgent(
         name="加密投研助手",
         llm=llm,
@@ -206,6 +207,7 @@ def create_crypto_assistant(
         custom_prompt=prompt_template or PERSONALIZED_ANALYSIS_REACT_PROMPT,
         report_generator=report_generator,
         response_cache_ttl_seconds=response_cache_ttl_seconds,
+        parallel_first_step=parallel_first_step,
     )
 
     return agent

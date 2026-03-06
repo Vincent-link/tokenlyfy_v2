@@ -3,7 +3,8 @@
 from hello_agents.agents import FunctionCallAgent
 from hello_agents.core.llm import HelloAgentsLLM
 from hello_agents.tools.registry import ToolRegistry
-
+from dotenv import load_dotenv
+load_dotenv()  # 从项目根目录的 .env 加载 LLM_API_KEY、LLM_BASE_URL 等
 
 def get_horoscope(sign: str) -> str:
     sample_data = {
@@ -17,7 +18,7 @@ def get_horoscope(sign: str) -> str:
 
 def main() -> None:
     # 需提前配置 OPENAI_API_KEY，或在 HelloAgentsLLM 中传入 api_key/base_url
-    llm = HelloAgentsLLM(model="gpt-4o-mini")
+    llm = HelloAgentsLLM(model="minimax/minimax-m2.5")
 
     registry = ToolRegistry()
     registry.register_function(

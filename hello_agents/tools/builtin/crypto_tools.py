@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import logging
+import os
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any, Dict, List
 
@@ -16,6 +17,20 @@ import requests
 from ..base import Tool, ToolParameter
 
 logger = logging.getLogger(__name__)
+
+
+def _get_timeout() -> int:
+    """Configurable timeout (seconds) for external API calls. Env: CRYPTO_TOOLS_TIMEOUT, default 6."""
+    v = os.getenv("CRYPTO_TOOLS_TIMEOUT", "6")
+    try:
+        return max(3, min(30, int(v)))
+    except ValueError:
+        return 6
+
+
+def _get_cache():
+    from .crypto_cache import get_crypto_cache
+    return get_crypto_cache()
 
 # ============================================================
 # CoinGecko 工具：实时价格与市场数据
@@ -71,6 +86,12 @@ class CryptoMarketTool(Tool):
         raw_names = [s.strip() for s in query.replace("，", ",").split(",") if s.strip()]
         coin_ids = list(dict.fromkeys(_resolve_coin_id(n) for n in raw_names))  # 去重保序
 
+        cache_key = f"crypto_price:{','.join(coin_ids)}"
+        cache = _get_cache()
+        cached = cache.get(cache_key)
+        if cached is not None:
+            return cached
+
         try:
             # 批量查询价格
             ids_str = ",".join(coin_ids)
@@ -84,7 +105,7 @@ class CryptoMarketTool(Tool):
                     "include_market_cap": "true",
                     "include_last_updated_at": "true",
                 },
-                timeout=10,
+                timeout=_get_timeout(),
             )
             resp.raise_for_status()
             data = resp.json()
@@ -115,7 +136,9 @@ class CryptoMarketTool(Tool):
             lines.append(f"  🏦 市值: ${market_cap:,.0f}")
             lines.append("")
 
-        return "\n".join(lines)
+        result = "\n".join(lines)
+        cache.set(cache_key, result)
+        return result
 
     def get_parameters(self) -> List[ToolParameter]:
         return [
@@ -157,11 +180,17 @@ class FearGreedTool(Tool):
             except ValueError:
                 days = 7
 
+        cache_key = f"fear_greed:{days}"
+        cache = _get_cache()
+        cached = cache.get(cache_key)
+        if cached is not None:
+            return cached
+
         try:
             resp = requests.get(
                 "https://api.alternative.me/fng/",
                 params={"limit": days},
-                timeout=10,
+                timeout=_get_timeout(),
             )
             resp.raise_for_status()
             result = resp.json()
@@ -195,7 +224,9 @@ class FearGreedTool(Tool):
                 cls = item.get("value_classification", "")
                 lines.append(f"  {date_str}: {v} ({cls})")
 
-        return "\n".join(lines)
+        result = "\n".join(lines)
+        cache.set(cache_key, result)
+        return result
 
     @staticmethod
     def _get_emoji(value: int) -> str:
@@ -300,6 +331,12 @@ class TechnicalIndicatorTool(Tool):
         symbol = _resolve_symbol(coin)
         interval = _resolve_interval(interval_raw)
 
+        cache_key = f"technical:{symbol}:{interval}"
+        cache = _get_cache()
+        cached = cache.get(cache_key)
+        if cached is not None:
+            return cached
+
         try:
             import pandas as pd
             import pandas_ta as ta
@@ -311,7 +348,7 @@ class TechnicalIndicatorTool(Tool):
             resp = requests.get(
                 "https://api.binance.com/api/v3/klines",
                 params={"symbol": symbol, "interval": interval, "limit": 100},
-                timeout=10,
+                timeout=_get_timeout(),
             )
             resp.raise_for_status()
             raw = resp.json()
@@ -423,7 +460,9 @@ class TechnicalIndicatorTool(Tool):
         lines.append(f"  当前距支撑: {((current_price - support) / support * 100):+.1f}%")
         lines.append(f"  当前距阻力: {((current_price - resistance) / resistance * 100):+.1f}%")
 
-        return "\n".join(lines)
+        result = "\n".join(lines)
+        cache.set(cache_key, result)
+        return result
 
     def get_parameters(self) -> List[ToolParameter]:
         return [
@@ -475,6 +514,12 @@ class FuturesDataTool(Tool):
         query = (parameters.get("input") or parameters.get("query") or "BTC").strip()
         symbol = _resolve_futures_symbol(query.split(",")[0].split()[0])
 
+        cache_key = f"futures_data:{symbol}"
+        cache = _get_cache()
+        cached = cache.get(cache_key)
+        if cached is not None:
+            return cached
+
         lines = [f"📋 **{symbol} 合约数据**（数据来源：Binance Futures）\n"]
 
         # 1. 资金费率（最近 5 期）
@@ -482,7 +527,7 @@ class FuturesDataTool(Tool):
             resp = requests.get(
                 "https://fapi.binance.com/fapi/v1/fundingRate",
                 params={"symbol": symbol, "limit": 5},
-                timeout=10,
+                timeout=_get_timeout(),
             )
             resp.raise_for_status()
             funding_data = resp.json()
@@ -513,7 +558,7 @@ class FuturesDataTool(Tool):
             resp = requests.get(
                 "https://fapi.binance.com/fapi/v1/openInterest",
                 params={"symbol": symbol},
-                timeout=10,
+                timeout=_get_timeout(),
             )
             resp.raise_for_status()
             oi_data = resp.json()
@@ -527,7 +572,7 @@ class FuturesDataTool(Tool):
                 price_resp = requests.get(
                     "https://api.binance.com/api/v3/ticker/price",
                     params={"symbol": symbol},
-                    timeout=5,
+                    timeout=_get_timeout(),
                 )
                 price = float(price_resp.json()["price"])
                 oi_usd = oi * price
@@ -543,7 +588,7 @@ class FuturesDataTool(Tool):
             resp = requests.get(
                 "https://fapi.binance.com/futures/data/globalLongShortAccountRatio",
                 params={"symbol": symbol, "period": "1h", "limit": 5},
-                timeout=10,
+                timeout=_get_timeout(),
             )
             resp.raise_for_status()
             ls_data = resp.json()
@@ -568,7 +613,9 @@ class FuturesDataTool(Tool):
         except Exception as exc:
             lines.append(f"  ❌ 多空比获取失败: {exc}")
 
-        return "\n".join(lines)
+        result = "\n".join(lines)
+        cache.set(cache_key, result)
+        return result
 
     def get_parameters(self) -> List[ToolParameter]:
         return [
@@ -612,10 +659,12 @@ def get_futures_data(query: str = "BTC") -> str:
 def get_crypto_analysis(query: str = "BTC 1h") -> str:
     """【快捷】一次并行获取价格+技术指标+恐惧贪婪+合约数据，大幅减少等待时间。
     输入格式：币种 周期，如 crypto_analysis[BTC 1h]、crypto_analysis[ETH 4h]、crypto_analysis[SOL]
-    周期缺省时默认 1h。"""
+    周期缺省时默认 1h。若某一项超时则返回部分可用结果。"""
     parts = (query or "BTC 1h").strip().split()
     coin = parts[0] if parts else "BTC"
     interval_raw = parts[1] if len(parts) > 1 else "1h"
+
+    timeout_per_call = _get_timeout() + 2  # slightly more than single-request timeout
 
     def _price():
         return get_crypto_price(coin)
@@ -640,7 +689,9 @@ def get_crypto_analysis(query: str = "BTC 1h") -> str:
         for fut in as_completed(futures):
             key = futures[fut]
             try:
-                results[key] = fut.result()
+                results[key] = fut.result(timeout=timeout_per_call)
+            except TimeoutError:
+                results[key] = f"❌ {key} 请求超时，已跳过"
             except Exception as e:
                 results[key] = f"❌ {key} 获取失败: {e}"
 

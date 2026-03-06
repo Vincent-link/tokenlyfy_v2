@@ -87,7 +87,7 @@ def _get_agent():
         _agent = create_crypto_assistant(
             persist_session=True,
             max_steps=5,
-            use_rag=True,
+            use_rag=False,  # 关闭 RAG 可节省报告准备 ~50s，改用静态知识库
         )
     return _agent
 

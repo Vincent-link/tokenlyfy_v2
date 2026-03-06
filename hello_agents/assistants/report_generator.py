@@ -9,9 +9,92 @@
 
 from typing import Optional, List, Any, Iterator
 import os
+import re
+import time
 import logging
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeoutError
 
 logger = logging.getLogger(__name__)
+
+
+def _report_timeout_seconds() -> int:
+    """报告生成 LLM 调用超时（秒），环境变量 CRYPTO_REPORT_TIMEOUT_SECONDS，默认 60。"""
+    try:
+        v = int(os.getenv("CRYPTO_REPORT_TIMEOUT_SECONDS", "60"))
+        return max(10, min(120, v))
+    except ValueError:
+        return 60
+
+
+def _observations_max_chars() -> int:
+    """报告 prompt 中 observations 最大字符数，环境变量 CRYPTO_REPORT_OBSERVATIONS_MAX_CHARS，默认 6000。"""
+    try:
+        v = int(os.getenv("CRYPTO_REPORT_OBSERVATIONS_MAX_CHARS", "6000"))
+        return max(2000, min(15000, v))
+    except ValueError:
+        return 6000
+
+
+def _report_max_tokens() -> int:
+    """报告生成 LLM max_tokens，环境变量 CRYPTO_REPORT_MAX_TOKENS；默认 2000，设为 0 则不传。"""
+    try:
+        v = int(os.getenv("CRYPTO_REPORT_MAX_TOKENS", "2000"))
+        if v <= 0:
+            return 0
+        return max(500, min(4000, v))
+    except ValueError:
+        return 2000
+
+
+def _truncate_observations(observations: str, max_chars: int) -> str:
+    """按块截断 observations，优先保留核心数据块（crypto_analysis/技术/情绪/资金等），避免从块中间截断。"""
+    if not observations or len(observations) <= max_chars:
+        return observations
+    # 按 "Action: " / "Observation: " 分块（保留完整行与多行内容）
+    blocks = re.split(r"\n(?=Action: |Observation: )", observations)
+    if not blocks:
+        return observations[:max_chars] + "\n\n（以上为部分收集数据，过长部分已省略，请仅基于上述内容撰写报告。）"
+    # 第一段可能是空或非 Action/Observation 前缀，保留
+    intro = blocks[0].strip()
+    rest = blocks[1:]
+    if not rest:
+        # 无 Action/Observation 块，按字符截断
+        if len(intro) <= max_chars:
+            return observations
+        return intro[:max_chars] + "\n\n（以上为部分收集数据，过长部分已省略，请仅基于上述内容撰写报告。）"
+    # 为每块打优先级：2=核心数据(价格/技术/情绪/资金)，1=其他 Observation，0=Action
+    def priority(block: str) -> int:
+        block_lower = block.lower()
+        if block.strip().startswith("Action:"):
+            return 0
+        if block.strip().startswith("Observation:"):
+            if any(k in block for k in ("价格", "RSI", "MACD", "恐惧", "资金费率", "布林", "crypto_analysis", "技术指标")):
+                return 2
+            return 1
+        return 0
+
+    ordered = [(priority(b), i, b) for i, b in enumerate(rest)]
+    ordered.sort(key=lambda x: (-x[0], x[1]))
+    out_parts = []
+    total = len(intro)
+    if intro:
+        out_parts.append(intro)
+    for _pri, _idx, blk in ordered:
+        blk_strip = blk.strip()
+        if not blk_strip:
+            continue
+        need = len(blk) + (1 if out_parts else 0)
+        if total + need > max_chars:
+            break
+        if out_parts:
+            out_parts.append("\n" + blk)
+        else:
+            out_parts.append(blk)
+        total += need
+    result = "".join(out_parts) if out_parts else intro
+    if len(result) < len(observations):
+        result += "\n\n（以上为部分收集数据，过长部分已省略，请仅基于上述内容撰写报告。）"
+    return result
 
 
 def _get_knowledge_dir() -> str:
@@ -60,14 +143,12 @@ class ReportGenerator:
     接收搜索阶段的 observations，结合知识库、历史案例、用户记忆生成完整报告。
     """
 
-    # 通用分析原则
-    ANALYSIS_RULES = """## 分析原则（必须遵守）
-1. **数据交叉验证**：不只罗列数据，要分析不同指标之间的关系。例如：RSI 超卖 + Fear & Greed 极度恐惧 + 价格触及布林带下轨 = 强超卖信号。
-2. **多空论据对比**：分别列出看多和看空的论据，不要一边倒。
-3. **置信度评估**：在结论中给出判断的置信度（如「偏向震荡反弹，置信度 65%」），让用户了解确定性。
-4. **引用具体数值**：必须写出查到的指标具体数值（如 RSI=28.5 而非"RSI 偏低"），让结论有据可查。
-5. **来源标注**：在关键数据后标注来源，格式：[来源](url)。
-6. **历史对比（P2）**：若提供了「历史类似案例」，请根据当前条件挑选最相近案例简要引用；若有「前次预测回顾」，可加一句提醒用户对照验证。"""
+    # 通用分析原则（精简以减 token）
+    ANALYSIS_RULES = """## 分析原则
+1. **数据交叉验证**：结合 RSI、恐惧贪婪、布林带等指标综合判断，不单列数据。
+2. **多空论据对比**：分别列出看多/看空论据，结论给出置信度（如「偏向震荡反弹，置信度 65%」）。
+3. **引用具体数值**：必须写出指标数值（如 RSI=28.5），关键数据可标来源 [来源](url)。
+4. **历史/前次**：若有历史案例或前次预测回顾，可简要引用并提醒用户对照验证。"""
 
     def __init__(
         self,
@@ -150,6 +231,23 @@ class ReportGenerator:
             logger.debug(f"Memory recall 失败: {e}")
         return ""
 
+    def _get_profile_section(self) -> str:
+        """加载用户画像 section 字符串（供并行调用）。"""
+        if not self.user_profile_store or not self.user_id:
+            return ""
+        try:
+            profile = self.user_profile_store.get(self.user_id)
+            if profile and getattr(profile, "to_summary", None):
+                summary = profile.to_summary()
+                if summary:
+                    return f"""
+## 用户画像（投研偏好）
+{summary}
+"""
+        except Exception as e:
+            logger.debug(f"加载用户画像失败: {e}")
+        return ""
+
     def generate(
         self,
         question: str,
@@ -171,28 +269,11 @@ class ReportGenerator:
             is_fixed_template: 是否使用固定四部分报告结构
             **kwargs: 传给 LLM 的参数
         """
-        # 构建检索 query
+        t0 = time.time()
+        _log = os.getenv("CRYPTO_ASSISTANT_LOG_TIMING", "").strip() == "1"
         query_for_rag = f"{question} {observations[:500]}" if observations else question
 
-        # 知识库
-        knowledge = self._load_knowledge(query_for_rag)
-        knowledge_section = ""
-        if knowledge:
-            knowledge_section = f"""## 技术分析方法论参考（请依据此框架解读指标）
-{knowledge}
-"""
-
-        # 历史案例
-        history_cases = self._load_history_cases(query_for_rag)
-        history_section = ""
-        if history_cases:
-            history_section = f"""
-## 历史类似案例参考（P2：上次类似情况怎么走的）
-请根据当前数据（恐惧贪婪、RSI、资金费率等）挑选最相近的 1～2 个案例作参考，在报告中简要提及，增强结论的可比性。不要机械套用，仅作参考。
-{history_cases}
-"""
-
-        # 前次预测回顾
+        # 前次预测回顾（轻量，主线程）
         prev_pred = _get_previous_prediction_from_history(conversation_history or [])
         prev_section = ""
         if prev_pred:
@@ -204,47 +285,75 @@ class ReportGenerator:
 ---
 """
 
-        # Memory Recall 用户上下文
+        # 并行加载：knowledge、history_cases、memory、profile
+        with ThreadPoolExecutor(max_workers=4) as ex:
+            f_k = ex.submit(self._load_knowledge, query_for_rag)
+            f_h = ex.submit(self._load_history_cases, query_for_rag)
+            f_m = ex.submit(self._recall_memory, question, observations[:500])
+            f_p = ex.submit(self._get_profile_section)
+            try:
+                knowledge = f_k.result()
+            except Exception as e:
+                logger.debug(f"报告准备 knowledge 失败: {e}")
+                knowledge = ""
+            try:
+                history_cases = f_h.result()
+            except Exception as e:
+                logger.debug(f"报告准备 history_cases 失败: {e}")
+                history_cases = ""
+            try:
+                memory_context = f_m.result()
+            except Exception as e:
+                logger.debug(f"报告准备 memory recall 失败: {e}")
+                memory_context = ""
+            try:
+                profile_section = f_p.result()
+            except Exception as e:
+                logger.debug(f"报告准备 profile 失败: {e}")
+                profile_section = ""
+
+        t1 = time.time()
+        if _log:
+            logger.info("[CRYPTO_TIMING] phase=report_prepare_ms=%d", int((t1 - t0) * 1000))
+
+        knowledge_section = ""
+        if knowledge:
+            knowledge_section = f"""## 技术分析方法论参考（请依据此框架解读指标）
+{knowledge}
+"""
+
+        history_section = ""
+        if history_cases:
+            history_section = f"""
+## 历史类似案例参考（P2：上次类似情况怎么走的）
+请根据当前数据（恐惧贪婪、RSI、资金费率等）挑选最相近的 1～2 个案例作参考，在报告中简要提及，增强结论的可比性。不要机械套用，仅作参考。
+{history_cases}
+"""
+
         memory_section = ""
-        memory_context = self._recall_memory(question, observations[:500])
         if memory_context:
             memory_section = f"""
 ## 用户上下文（来自记忆）
 {memory_context}
 """
 
-        # 用户画像（结构化偏好）
-        profile_section = ""
-        if self.user_profile_store and self.user_id:
-            try:
-                profile = self.user_profile_store.get(self.user_id)
-                if profile and getattr(profile, "to_summary", None):
-                    summary = profile.to_summary()
-                    if summary:
-                        profile_section = f"""
-## 用户画像（投研偏好）
-{summary}
-"""
-            except Exception as e:
-                logger.debug(f"加载用户画像失败: {e}")
+        # 对 observations 做按块长度限制后再放入 prompt
+        observations_for_prompt = _truncate_observations(observations, _observations_max_chars())
 
         if is_fixed_template:
-            report_prompt = f"""你是一个专业的加密货币分析师。根据以下收集到的数据，写出一份完整的分析报告。
+            report_prompt = f"""你是专业加密货币分析师。根据下方数据写一份完整分析报告。
 
 {self.ANALYSIS_RULES}
 
 ## 报告结构
-1. **结论**：1～2 句话概括走势判断 + 置信度（如「短线偏向震荡反弹，置信度 60%」）
-2. **1. 价格位置**：当前报价、多空情况；引用 crypto_price 工具的具体数据
-3. **2. 技术面**：引用 technical 工具的 RSI/MACD/布林带/EMA/支撑阻力具体数值，给出技术判断
-4. **3. 市场情绪与资金面**：引用 fear_greed 工具的指数数值，结合搜索到的资金面信息
-5. **4. 多空博弈**：
-   | 方向 | 论据 | 权重 |
-   分别列出看多和看空的 2～3 条论据及权重
-6. **5. 操作提示**：用表格（策略 | 关键价位 | 策略说明），含短线/中长线建议
-7. 结尾一句与用户互动的提问
+1. **结论**：1～2 句走势判断 + 置信度
+2. **价格位置**：当前报价、多空；引用数据
+3. **技术面**：RSI/MACD/布林带/EMA/支撑阻力具体数值与判断
+4. **市场情绪与资金面**：恐惧贪婪指数、资金费率等
+5. **多空博弈**：看多/看空论据与权重（表格）
+6. **操作提示**：策略、关键价位、短线/中长线建议；结尾一句互动提问
 
-## 最近对话（供理解上下文）
+## 最近对话
 {recent_dialogue}
 
 ## 基本信息
@@ -257,22 +366,20 @@ class ReportGenerator:
 {memory_section}
 {profile_section}
 ## 收集到的数据
-{observations}
+{observations_for_prompt}
 
-请直接输出完整报告（只输出报告，不要写 Thought/Action/Finish）："""
+请直接输出完整报告（只输出报告）："""
         else:
-            report_prompt = f"""你是一个专业的加密货币分析师。根据以下收集到的数据和用户问题，写出一份**紧扣问题**的分析回答。
+            report_prompt = f"""你是专业加密货币分析师。根据下方数据和用户问题写一份紧扣问题的分析回答。
 
 {self.ANALYSIS_RULES}
 
 ## 回答方式
-1. 先给**结论或总述**（1～2 句话 + 置信度）
-2. 根据用户问题设计 **2～4 个小标题**（可用问句或要点）
-3. 每个小标题下引用具体数值展开分析
-4. 必须包含一段**多空论据对比**（可以是单独小节或融入内容）
-5. 结尾一句与用户互动的提问
+1. 结论或总述（1～2 句 + 置信度）
+2. 2～4 个小标题，每点引用具体数值分析
+3. 含多空论据对比；结尾一句互动提问
 
-## 最近对话（供理解上下文，当前问题可能是追问）
+## 最近对话
 {recent_dialogue}
 
 ## 基本信息
@@ -285,11 +392,38 @@ class ReportGenerator:
 {memory_section}
 {profile_section}
 ## 收集到的数据
-{observations}
+{observations_for_prompt}
 
-请直接输出完整回答（只输出回答，不要写 Thought/Action/Finish）："""
+请直接输出完整回答（只输出回答）："""
 
-        report = self.llm.invoke([{"role": "user", "content": report_prompt}], **kwargs)
+        timeout_sec = _report_timeout_seconds()
+
+        def _invoke_llm():
+            inv_kwargs = dict(kwargs)
+            mt = _report_max_tokens()
+            if mt > 0:
+                inv_kwargs["max_tokens"] = mt
+            return self.llm.invoke([{"role": "user", "content": report_prompt}], **inv_kwargs)
+
+        report = None
+        t_llm_start = time.time()
+        with ThreadPoolExecutor(max_workers=1) as ex:
+            fut = ex.submit(_invoke_llm)
+            try:
+                report = fut.result(timeout=timeout_sec)
+            except FuturesTimeoutError:
+                logger.warning("报告生成超时（%s 秒）", timeout_sec)
+        t_llm_end = time.time()
+
+        report_duration_ms = int((time.time() - t0) * 1000)
+        if _log:
+            logger.info(
+                "[CRYPTO_TIMING] phase=report_llm_invoke_ms=%d | phase=report_generate report_duration_ms=%d",
+                int((t_llm_end - t_llm_start) * 1000),
+                report_duration_ms,
+            )
+        if report is None:
+            return "报告生成超时，请稍后重试。"
         return (report or "").strip() or "抱歉，报告生成失败，请重试。"
 
     def generate_stream(
@@ -303,28 +437,41 @@ class ReportGenerator:
         **kwargs
     ) -> Iterator[str]:
         """流式生成报告，逐 token 产出（供 Gradio 等流式展示）"""
-        # 与 generate 相同的 prompt 构建逻辑，复用一次
+        _log = os.getenv("CRYPTO_ASSISTANT_LOG_TIMING", "").strip() == "1"
+        t0 = time.time()
         query_for_rag = f"{question} {observations[:500]}" if observations else question
-        knowledge = self._load_knowledge(query_for_rag)
-        knowledge_section = f"\n## 技术分析方法论参考（请依据此框架解读指标）\n{knowledge}\n" if knowledge else ""
-        history_cases = self._load_history_cases(query_for_rag)
-        history_section = f"\n## 历史类似案例参考\n{history_cases}\n" if history_cases else ""
+
         prev_pred = _get_previous_prediction_from_history(conversation_history or [])
         prev_section = f"\n## 前次预测回顾\n---\n{prev_pred}\n---\n" if prev_pred else ""
-        memory_section = ""
-        mc = self._recall_memory(question, observations[:500])
-        if mc:
-            memory_section = f"\n## 用户上下文（来自记忆）\n{mc}\n"
-        profile_section = ""
-        if self.user_profile_store and self.user_id:
+
+        with ThreadPoolExecutor(max_workers=4) as ex:
+            f_k = ex.submit(self._load_knowledge, query_for_rag)
+            f_h = ex.submit(self._load_history_cases, query_for_rag)
+            f_m = ex.submit(self._recall_memory, question, observations[:500])
+            f_p = ex.submit(self._get_profile_section)
             try:
-                profile = self.user_profile_store.get(self.user_id)
-                if profile and getattr(profile, "to_summary", None):
-                    s = profile.to_summary()
-                    if s:
-                        profile_section = f"\n## 用户画像\n{s}\n"
+                knowledge = f_k.result()
             except Exception:
-                pass
+                knowledge = ""
+            try:
+                history_cases = f_h.result()
+            except Exception:
+                history_cases = ""
+            try:
+                mc = f_m.result()
+            except Exception:
+                mc = ""
+            try:
+                profile_section = f_p.result()
+            except Exception:
+                profile_section = ""
+
+        knowledge_section = f"\n## 技术分析方法论参考（请依据此框架解读指标）\n{knowledge}\n" if knowledge else ""
+        history_section = f"\n## 历史类似案例参考\n{history_cases}\n" if history_cases else ""
+        memory_section = f"\n## 用户上下文（来自记忆）\n{mc}\n" if mc else ""
+
+        observations_for_prompt = _truncate_observations(observations, _observations_max_chars())
+
         report_prompt = f"""你是一个专业的加密货币分析师。根据以下收集到的数据写出一份**紧扣问题**的分析回答。
 
 {self.ANALYSIS_RULES}
@@ -340,14 +487,25 @@ class ReportGenerator:
 {knowledge_section}{history_section}{prev_section}{memory_section}{profile_section}
 
 ## 收集到的数据
-{observations}
+{observations_for_prompt}
 
 请直接输出完整回答（只输出回答）："""
+        if _log:
+            logger.info("[CRYPTO_TIMING] phase=report_stream_prepare_ms=%d", int((time.time() - t0) * 1000))
+
+        stream_kwargs = dict(kwargs)
+        mt = _report_max_tokens()
+        if mt > 0:
+            stream_kwargs["max_tokens"] = mt
+
         stream = getattr(self.llm, "stream_invoke", None) or getattr(self.llm, "think", None)
         if not stream:
-            full = self.llm.invoke([{"role": "user", "content": report_prompt}], **kwargs)
+            full = self.llm.invoke([{"role": "user", "content": report_prompt}], **stream_kwargs)
             yield full or ""
             return
-        for chunk in stream([{"role": "user", "content": report_prompt}], **kwargs):
+        t_llm_start = time.time()
+        for chunk in stream([{"role": "user", "content": report_prompt}], **stream_kwargs):
             if chunk:
                 yield chunk
+        if _log:
+            logger.info("[CRYPTO_TIMING] phase=report_stream_llm_ms=%d", int((time.time() - t_llm_start) * 1000))

@@ -1,14 +1,31 @@
 """ReAct Agent实现 - 推理与行动结合的智能体"""
 
+import os
 import re
 import time
 from datetime import datetime
 from typing import Optional, List, Tuple, Dict, Iterator, Callable
+
+import logging
+
 from ..core.agent import Agent
 from ..core.llm import HelloAgentsLLM
 from ..core.config import Config
 from ..core.message import Message
 from ..tools.registry import ToolRegistry
+
+logger = logging.getLogger(__name__)
+
+
+def _should_log_timing() -> bool:
+    return os.getenv("CRYPTO_ASSISTANT_LOG_TIMING", "").strip() == "1"
+
+
+def _log_timing(**kwargs: float | int | str) -> None:
+    if not _should_log_timing():
+        return
+    parts = " ".join(f"{k}={v}" for k, v in kwargs.items())
+    logger.info("[CRYPTO_TIMING] %s", parts)
 
 # 默认ReAct提示词模板
 DEFAULT_REACT_PROMPT = """你是一个具备推理和行动能力的AI助手。你可以通过思考分析问题，然后调用合适的工具来获取信息，最终给出准确的答案。
@@ -78,7 +95,7 @@ Action: 选择合适的工具获取信息，格式为：
 2. 若需多币或单工具，再用 `crypto_price`、`technical`、`fear_greed`、`futures_data`。
 3. **`search`** 仅当需新闻或外部资讯时补充（0～1 次）。
 
-**注意**：单币分析优先 `crypto_analysis[币种 周期]`，通常 1～2 次工具调用即可完成。
+**注意**：单币分析优先 `crypto_analysis[币种 周期]`，通常 1～2 次工具调用即可完成。第一步尽量直接使用 crypto_analysis 一次拿全数据。
 
 ## 重要提醒
 1. 每次回应必须包含 Thought 和 Action 两部分。
@@ -120,7 +137,7 @@ Action: 选择合适的工具获取信息，格式为：
 2. 多币或单工具时再用 `crypto_price`、`technical`、`fear_greed`、`futures_data`。
 3. **`search`** 仅当需新闻或外部资讯时补充（0～1 次）。
 
-**注意**：单币分析优先 `crypto_analysis[币种 周期]`，通常 1～2 次工具调用即可。
+**注意**：单币分析优先 `crypto_analysis[币种 周期]`，通常 1～2 次工具调用即可。第一步尽量直接使用 crypto_analysis 一次拿全数据。
 
 ## 重要提醒
 1. 每次回应必须包含 Thought 和 Action 两部分。
@@ -163,6 +180,7 @@ class ReActAgent(Agent):
         custom_prompt: Optional[str] = None,
         report_generator=None,
         response_cache_ttl_seconds: Optional[int] = None,
+        parallel_first_step: bool = False,
     ):
         """
         初始化ReActAgent
@@ -177,6 +195,7 @@ class ReActAgent(Agent):
             custom_prompt: 自定义提示词模板
             report_generator: 报告生成器（分析类模板两阶段时使用），None 则使用默认
             response_cache_ttl_seconds: 分析类下同问缓存时长（秒），None 表示不缓存
+            parallel_first_step: 是否在分析类下首步并行执行 crypto_analysis（需 CRYPTO_ASSISTANT_PARALLEL_FIRST_STEP=1）
         """
         super().__init__(name, llm, system_prompt, config)
 
@@ -188,6 +207,7 @@ class ReActAgent(Agent):
 
         self.max_steps = max_steps
         self.current_history: List[str] = []
+        self.parallel_first_step = parallel_first_step
 
         # 设置提示词模板：用户自定义优先，否则使用默认模板
         self.prompt_template = custom_prompt if custom_prompt else DEFAULT_REACT_PROMPT
@@ -240,6 +260,49 @@ class ReActAgent(Agent):
     def _is_analysis_template(self) -> bool:
         """判断当前使用的是否为分析类模板（两阶段模式）"""
         return "信息收集模块" in self.prompt_template
+
+    def _try_parallel_first_step(self, question: str) -> Tuple[bool, str, str]:
+        """若启用首步并行且问题为单币分析，则并行执行 crypto_analysis，返回 (是否执行, input_data, 合并结果)。
+        否则返回 (False, "", "")。"""
+        if not getattr(self, "parallel_first_step", False) or not self.tool_registry:
+            return (False, "", "")
+        # 检查是否注册了 crypto_analysis（可能为函数或 Tool）
+        if "crypto_analysis" not in (self.tool_registry.list_tools() or []):
+            return (False, "", "")
+        text = question.strip().lower()
+        # 单币符号（优先匹配）
+        coin_pattern = r"\b(btc|eth|sol|bnb|xrp|doge|ada|dot|link|avax|matic|uni|atom|ltc|trx|sui|apt|near|op|arb|bnb|比特币|以太坊|索拉纳)\b"
+        interval_map = {"4h": "4h", "4小时": "4h", "日线": "1d", "日": "1d", "周线": "1w", "周": "1w", "短线": "1h", "小时线": "1h", "1h": "1h", "1d": "1d"}
+        coin_match = re.search(coin_pattern, text, re.IGNORECASE)
+        if not coin_match:
+            return (False, "", "")
+        raw_coin = coin_match.group(1)
+        if raw_coin in ("比特币", "bitcoin"):
+            coin = "BTC"
+        elif raw_coin in ("以太坊", "ethereum"):
+            coin = "ETH"
+        elif raw_coin in ("索拉纳", "solana"):
+            coin = "SOL"
+        else:
+            coin = raw_coin.upper() if len(raw_coin) <= 5 else raw_coin
+        interval = "1h"
+        for k, v in interval_map.items():
+            if k in text:
+                interval = v
+                break
+        input_data = f"{coin} {interval}"
+        try:
+            from ..tools.async_executor import run_parallel_tools_sync
+            tasks = [{"tool_name": "crypto_analysis", "input_data": input_data}]
+            results = run_parallel_tools_sync(self.tool_registry, tasks, max_workers=2)
+            if not results or results[0].get("status") != "success":
+                return (False, "", "")
+            result_str = results[0].get("result", "")
+            if not result_str or result_str.startswith("❌"):
+                return (False, "", "")
+            return (True, input_data, result_str)
+        except Exception:
+            return (False, "", "")
 
     @staticmethod
     def _normalize_question_for_cache(question: str, max_len: int = 120) -> str:
@@ -549,6 +612,14 @@ class ReActAgent(Agent):
             self._response_cache_key = None
 
         print(f"\n{prefix}🤖 {self.name} 开始处理问题: {input_text}")
+
+        # 可选：首步并行执行 crypto_analysis（单币分析场景）
+        if self._is_analysis_template() and getattr(self, "parallel_first_step", False):
+            ok, input_data, obs = self._try_parallel_first_step(input_text)
+            if ok and input_data and obs:
+                self.current_history.append(f"Action: crypto_analysis[{input_data}]")
+                self.current_history.append(f"Observation: {obs}")
+                _log_timing(phase="parallel_first_step", tool_name="crypto_analysis", input_data=input_data)
         
         while current_step < self.max_steps:
             if cancel_check and cancel_check():
@@ -556,6 +627,7 @@ class ReActAgent(Agent):
                 return "（已取消）"
             current_step += 1
             print(f"\n{prefix}--- 第 {current_step} 步 ---")
+            t_step_start = time.time()
             
             # 构建提示词（注入当前日期与最近对话，供模型判断时效性和上下文）
             tools_desc = self.tool_registry.get_tools_description()
@@ -574,7 +646,10 @@ class ReActAgent(Agent):
             
             # 调用LLM
             messages = [{"role": "user", "content": prompt}]
+            t_llm_start = time.time()
             response_text = self.llm.invoke(messages, **kwargs)
+            llm_duration_ms = int((time.time() - t_llm_start) * 1000)
+            _log_timing(step=current_step, phase="llm", llm_duration_ms=llm_duration_ms)
             
             if not response_text:
                 print(f"{prefix}❌ 错误：LLM未能返回有效响应。")
@@ -590,8 +665,8 @@ class ReActAgent(Agent):
                 print(f"{prefix}⚠️ 警告：未能解析出有效的Action，流程终止。")
                 break
             
-            # 检查是否完成
-            if action.startswith("Finish"):
+            # 检查是否完成（兼容 LLM 输出 `Finish`[...] 带反引号的情况）
+            if action.strip().lstrip("`").startswith("Finish"):
                 if step_callback:
                     step_callback(thought or "", action, "（正在生成最终回答…）")
                 # 判断是否为分析类模板（两阶段模式）
@@ -607,6 +682,9 @@ class ReActAgent(Agent):
                     final_answer = self._invoke_report_generator(
                         input_text, history_str, current_date, recent_dialogue, **kwargs
                     )
+                    report_duration_ms = int((time.time() - t_report) * 1000)
+                    total_ms = int((time.time() - t_start) * 1000)
+                    _log_timing(phase="report", report_duration_ms=report_duration_ms, total_ms=total_ms)
                     print(f"{prefix}📄 报告生成耗时 {time.time() - t_report:.1f}s")
                 else:
                     # ===== 普通 ReAct：Finish 里的内容就是答案 =====
@@ -637,7 +715,10 @@ class ReActAgent(Agent):
             print(f"{prefix}🎬 行动: {tool_name}[{tool_input}]")
 
             # 调用工具
+            t_tool_start = time.time()
             observation = self.tool_registry.execute_tool(tool_name, tool_input)
+            tool_duration_ms = int((time.time() - t_tool_start) * 1000)
+            _log_timing(step=current_step, phase="tool", tool_name=tool_name, tool_duration_ms=tool_duration_ms)
             print(f"{prefix}👀 观察: {observation}")
             
             # 更新历史
@@ -658,6 +739,9 @@ class ReActAgent(Agent):
             final_answer = self._invoke_report_generator(
                 input_text, history_str, current_date, recent_dialogue, **kwargs
             )
+            report_duration_ms = int((time.time() - t_report) * 1000)
+            total_ms = int((time.time() - t_start) * 1000)
+            _log_timing(phase="report", report_duration_ms=report_duration_ms, total_ms=total_ms)
             print(f"{prefix}📄 报告生成耗时 {time.time() - t_report:.1f}s")
         else:
             print(f"{prefix}⏰ 已达到最大步数，流程终止。")
@@ -739,7 +823,7 @@ class ReActAgent(Agent):
         bracket_pos = action_text.find("[")
         if bracket_pos == -1:
             return None, None
-        tool_name = action_text[:bracket_pos].strip()
+        tool_name = action_text[:bracket_pos].strip().strip("`")
         # 取第一个 [ 到最后一个 ] 之间的全部内容
         last_bracket = action_text.rfind("]")
         if last_bracket <= bracket_pos:
