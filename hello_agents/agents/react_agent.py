@@ -762,16 +762,109 @@ class ReActAgent(Agent):
         """仅执行收集阶段，返回 observations 字符串（分析类模板下用于编排器/流式报告）。"""
         return self.run(input_text, collect_only=True, **kwargs)
 
-    def run_stream(self, input_text: str, **kwargs) -> Iterator[str]:
-        """流式运行：先收集数据，再流式生成报告并逐 chunk 产出。仅分析类模板有效。"""
+    def _collect_generator(
+        self,
+        input_text: str,
+        recent_dialogue: str,
+        cancel_check: Optional[Callable[[], bool]],
+        request_id: Optional[str] = None,
+        **kwargs,
+    ) -> Iterator[Tuple[str, ...]]:
+        """收集阶段生成器：每步结束后 yield ("step", thought, action, observation)，最后 yield ("observations", history_str)。
+        调用前需已设置 self.current_history、self._response_cache_key（如需），并已完成意图/缓存检查与 parallel_first_step。
+        """
+        prefix = f"[{request_id}] " if request_id else ""
+        current_step = 0
+        while current_step < self.max_steps:
+            if cancel_check and cancel_check():
+                print(f"{prefix}🛑 用户取消或追问，停止当前回答。")
+                history_str = "\n".join(self.current_history)
+                yield ("observations", history_str)
+                return
+            current_step += 1
+            print(f"\n{prefix}--- 第 {current_step} 步 ---")
+            t_step_start = time.time()
+            tools_desc = self.tool_registry.get_tools_description()
+            history_str = "\n".join(self.current_history)
+            current_date = datetime.now().strftime("%Y年%m月%d日 %H:%M")
+            prompt = self.prompt_template.format(
+                tools=tools_desc,
+                question=input_text,
+                history=history_str,
+                current_date=current_date,
+                recent_dialogue=recent_dialogue,
+            )
+            if current_step == self.max_steps:
+                prompt += "\n\n【重要】你已到达最后一步，请在本轮必须使用 Finish[你的结论] 给出最终回答，即使信息不完整也要基于已有观察总结。"
+            messages = [{"role": "user", "content": prompt}]
+            t_llm_start = time.time()
+            response_text = self.llm.invoke(messages, **kwargs)
+            llm_duration_ms = int((time.time() - t_llm_start) * 1000)
+            _log_timing(step=current_step, phase="llm", llm_duration_ms=llm_duration_ms)
+            if not response_text:
+                print(f"{prefix}❌ 错误：LLM未能返回有效响应。")
+                yield ("observations", history_str)
+                return
+            thought, action = self._parse_output(response_text)
+            if thought:
+                print(f"{prefix}🤔 思考: {thought}")
+            if not action:
+                print(f"{prefix}⚠️ 警告：未能解析出有效的Action，流程终止。")
+                yield ("observations", history_str)
+                return
+            if action.strip().lstrip("`").startswith("Finish"):
+                # 仅分析类模板会走 _collect_generator，此处必为收集阶段结束
+                print(f"{prefix}📝 搜索完毕（仅收集）")
+                yield ("step", thought or "", action, "（正在生成最终回答…）")
+                yield ("observations", history_str)
+                return
+            tool_name, tool_input = self._parse_action(action)
+            if not tool_name or tool_input is None:
+                obs_invalid = "无效的Action格式，请检查。"
+                self.current_history.append(f"Observation: {obs_invalid}")
+                yield ("step", thought or "", action, obs_invalid)
+                continue
+            print(f"{prefix}🎬 行动: {tool_name}[{tool_input}]")
+            t_tool_start = time.time()
+            observation = self.tool_registry.execute_tool(tool_name, tool_input)
+            tool_duration_ms = int((time.time() - t_tool_start) * 1000)
+            _log_timing(step=current_step, phase="tool", tool_name=tool_name, tool_duration_ms=tool_duration_ms)
+            print(f"{prefix}👀 观察: {observation}")
+            self.current_history.append(f"Action: {action}")
+            self.current_history.append(f"Observation: {observation}")
+            yield ("step", thought or "", action, observation)
+        if self.current_history:
+            history_str = "\n".join(self.current_history)
+            print(f"{prefix}⏰ 已达到最大步数（仅收集）")
+            yield ("observations", history_str)
+        else:
+            yield ("observations", "")
+
+    def run_stream(
+        self,
+        input_text: str,
+        yield_steps: bool = False,
+        **kwargs,
+    ) -> Iterator[str]:
+        """流式运行：先收集数据，再流式生成报告并逐 chunk 产出。仅分析类模板有效。
+
+        Args:
+            input_text: 用户问题
+            yield_steps: 若为 True，则 yield ("step", thought, action, observation) 与 ("chunk", text)；
+                        若为 False（默认），仅 yield 报告文本 chunk，与旧版兼容。
+        """
         if not self._is_analysis_template() or not getattr(self, "report_generator", None):
             full = self.run(input_text, **kwargs)
-            yield full
+            if yield_steps:
+                yield ("chunk", full)
+            else:
+                yield full
             return
         request_id = kwargs.get("request_id")
         prefix = f"[{request_id}] " if request_id else ""
         recent_dialogue = self._format_recent_dialogue()
-        # 缓存检查（与 run 一致）
+        cancel_check = kwargs.get("cancel_check")
+        rest_kw = {k: v for k, v in kwargs.items() if k not in ("step_callback", "cancel_check", "yield_steps")}
         if self.response_cache_ttl_seconds and self.response_cache_ttl_seconds > 0:
             cache_key = self._normalize_question_for_cache(input_text)
             if cache_key and cache_key in self._response_cache:
@@ -780,9 +873,58 @@ class ReActAgent(Agent):
                 if now - cached_ts < self.response_cache_ttl_seconds:
                     self.add_message(Message(input_text, "user"))
                     self.add_message(Message(cached_ans, "assistant"))
-                    yield cached_ans
+                    if yield_steps:
+                        yield ("chunk", cached_ans)
+                    else:
+                        yield cached_ans
                     return
-        observations = self.run_collect_only(input_text, **kwargs)
+            self._response_cache_key = cache_key
+        else:
+            self._response_cache_key = None
+        if self._is_analysis_template():
+            rejection = self._check_crypto_intent(input_text, recent_dialogue)
+            if rejection:
+                self.add_message(Message(input_text, "user"))
+                self.add_message(Message(rejection, "assistant"))
+                if yield_steps:
+                    yield ("chunk", rejection)
+                else:
+                    yield rejection
+                return
+        print(f"\n{prefix}🤖 {self.name} 开始处理问题: {input_text}")
+        self.current_history = []
+        if self._is_analysis_template() and getattr(self, "parallel_first_step", False):
+            ok, input_data, obs = self._try_parallel_first_step(input_text)
+            if ok and input_data and obs:
+                self.current_history.append(f"Action: crypto_analysis[{input_data}]")
+                self.current_history.append(f"Observation: {obs}")
+                _log_timing(phase="parallel_first_step", tool_name="crypto_analysis", input_data=input_data)
+        observations = ""
+        if yield_steps:
+            for event in self._collect_generator(
+                input_text, recent_dialogue, cancel_check, request_id=request_id, **rest_kw
+            ):
+                if event[0] == "step":
+                    yield ("step", event[1], event[2], event[3])
+                else:
+                    observations = event[1]
+                    break
+        else:
+            observations = self.run(
+                input_text,
+                collect_only=True,
+                step_callback=kwargs.get("step_callback"),
+                cancel_check=cancel_check,
+                **rest_kw,
+            )
+        if cancel_check and cancel_check():
+            self.add_message(Message(input_text, "user"))
+            self.add_message(Message("（已取消）", "assistant"))
+            if yield_steps:
+                yield ("chunk", "（已取消）")
+            else:
+                yield "（已取消）"
+            return
         current_date = datetime.now().strftime("%Y年%m月%d日 %H:%M")
         history = self.get_history()
         is_fixed = "价格位置" in self.prompt_template
@@ -794,10 +936,13 @@ class ReActAgent(Agent):
             current_date=current_date,
             conversation_history=history,
             is_fixed_template=is_fixed,
-            **kwargs
+            **rest_kw,
         ):
             acc.append(chunk)
-            yield chunk
+            if yield_steps:
+                yield ("chunk", chunk)
+            else:
+                yield chunk
         final_answer = "".join(acc).strip() or "抱歉，报告生成失败，请重试。"
         self._response_cache_key = self._normalize_question_for_cache(input_text) if self.response_cache_ttl_seconds else None
         if self._response_cache_key and final_answer:

@@ -403,7 +403,7 @@ MemoryTool采用自顶向下的设计，支持以下核心操作：
    - 用途：具体交互事件、学习历程记录
    ```python
    memory_tool.execute("add",
-       content="2024年3月15日，用户完成了第一个Python项目",
+       content="2026年3月15日，用户完成了第一个Python项目",
        memory_type="episodic",
        importance=0.8,
        event_type="milestone"
@@ -1255,7 +1255,7 @@ doc_id = doc_store.add_document(
         "user_id": "user123",
         "type": "note",
         "tags": ["python", "programming"],
-        "created_at": "2024-01-01T10:00:00Z"
+        "created_at": "2026-01-01T10:00:00Z"
     }
 )
 
@@ -1670,7 +1670,7 @@ export EMBED_MODEL_TYPE="local"
 
 ## 📋 更新日志
 
-**v0.2.0 (2024-09-24)**
+**v0.2.0 (2026-09-24)**
 - ✅ 修复了MemoryTool和RAGTool的工具接口，完全符合HelloAgents框架规范
 - ✅ 实现了标准的`run()`和`get_parameters()`方法
 - ✅ 新增HuggingFaceEmbedding类，基于transformers库的轻量级嵌入模型

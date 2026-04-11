@@ -36,7 +36,7 @@ python examples/chapter10_protocols_complete.py
 pip install fastmcp>=2.0.0 a2a-sdk
 
 作者：HelloAgents 教学团队
-更新：2024年12月
+更新：2026年12月
 """
 
 import asyncio
@@ -294,7 +294,7 @@ def get_weather(city: str) -> Dict[str, Any]:
         "temperature": 22,
         "humidity": 65,
         "condition": "晴朗",
-        "query_time": "2024-12-05 14:30:00"
+        "query_time": "2026-12-05 14:30:00"
     }
     return weather_data
 
@@ -304,7 +304,7 @@ def get_weather_forecast(city: str, days: int = 3) -> Dict[str, Any]:
     forecast = []
     for i in range(days):
         forecast.append({
-            "date": f"2024-12-{6+i:02d}",
+            "date": f"2026-12-{6+i:02d}",
             "temperature_high": 25 + i,
             "temperature_low": 15 + i,
             "condition": "多云"

@@ -118,39 +118,14 @@ def _format_steps_md(steps: list) -> str:
     return "\n".join(lines)
 
 
-def _run_agent_in_thread(message: str, result_container: list, cancel_event: threading.Event):
-    """在后台线程中运行 Agent，结果写入 result_container。"""
-    try:
-        agent = _get_agent()
-        steps = []
-
-        def on_step(thought: str, action: str, observation: str):
-            steps.append({"thought": thought, "action": action, "observation": observation})
-
-        final = agent.run(
-            message.strip(),
-            step_callback=on_step if SHOW_THINKING else None,
-            cancel_check=lambda: cancel_event.is_set(),
-        )
-        if SHOW_THINKING and steps:
-            steps_md = _format_steps_md(steps)
-            response = f"### 思考过程\n\n{steps_md}\n---\n\n### 回答\n\n{final}"
-        else:
-            response = final
-        result_container.append(("ok", response))
-    except Exception as e:
-        result_container.append(("err", f"❌ 错误: {str(e)}"))
-
-
 def submit_msg(message, history, sessions, next_id, current_id):
-    """用户发送消息：Generator 先立即展示「思考中…」，后台跑完后更新为最终回复。
-    trigger_mode='always_last' 确保 Gradio 自动取消之前的执行，每个请求有独立的取消事件和结果容器。"""
+    """用户发送消息：先展示「思考中…」，收集阶段结束后报告阶段以流式逐字输出。
+    trigger_mode='always_last' 确保 Gradio 取消之前的执行时通过 cancel_check 通知 Agent。"""
     if not message or not message.strip():
         return history, sessions, next_id, current_id, gr.Dropdown(choices=[])
 
-    # 创建本次请求的取消事件和结果容器
+    # 创建本次请求的取消事件
     cancel_event = threading.Event()
-    result_container = []
     request_id = time.time()  # 使用时间戳作为请求 ID
     
     # 保存到全局字典，供其他请求可能需要取消时使用
@@ -188,46 +163,56 @@ def submit_msg(message, history, sessions, next_id, current_id):
     # 先立即返回「思考中…」，让 UI 马上更新
     yield (new_history, updated_sessions, next_id, sid, dropdown)
 
-    # 后台跑 Agent
-    t = threading.Thread(
-        target=_run_agent_in_thread,
-        args=(message.strip(), result_container, cancel_event),
-        daemon=True
-    )
-    t.start()
-    
-    # 轮询等待结果，定期 yield 以保持连接
-    while t.is_alive():
-        time.sleep(0.4)
-        yield (new_history, updated_sessions, next_id, sid, dropdown)
+    # 流式运行 Agent：思考过程逐步展示，报告阶段逐 chunk 输出
+    final_answer = ""
+    try:
+        agent = _get_agent()
+        steps = []
+        acc = ""
+        for event in agent.run_stream(
+            message.strip(),
+            yield_steps=True,
+            cancel_check=lambda: cancel_event.is_set(),
+        ):
+            if not isinstance(event, (tuple, list)) or len(event) < 2:
+                continue
+            if event[0] == "step":
+                _, thought, action, observation = event[0], event[1], event[2], event[3]
+                steps.append({"thought": thought, "action": action, "observation": observation})
+                steps_md = _format_steps_md(steps) if SHOW_THINKING and steps else ""
+                reply = (f"### 思考过程\n\n{steps_md}\n---\n\n### 回答\n\n思考中…" if steps_md else "思考中…")
+                final_history = new_history[:-1] + [{"role": "assistant", "content": reply}]
+                out_sessions = [({**s, "history": final_history} if s["id"] == sid else s) for s in updated_sessions]
+                yield (final_history, out_sessions, next_id, sid, gr.Dropdown(choices=[(x["title"], x["id"]) for x in out_sessions], value=sid))
+            elif event[0] == "chunk":
+                chunk = event[1]
+                if chunk is None:
+                    continue
+                if not acc:
+                    steps_md = _format_steps_md(steps) if SHOW_THINKING and steps else ""
+                    prefix = (f"### 思考过程\n\n{steps_md}\n---\n\n### 回答\n\n" if steps_md else "")
+                    acc = prefix + chunk
+                else:
+                    acc += chunk
+                final_history = new_history[:-1] + [{"role": "assistant", "content": acc}]
+                out_sessions = [({**s, "history": final_history} if s["id"] == sid else s) for s in updated_sessions]
+                yield (final_history, out_sessions, next_id, sid, gr.Dropdown(choices=[(x["title"], x["id"]) for x in out_sessions], value=sid))
+        final_answer = acc.strip() if acc else "抱歉，报告生成失败，请重试。"
+    except Exception as e:
+        final_answer = f"❌ 错误: {str(e)}"
 
-    # 清理本次请求的取消事件
+    # 清理本次请求的取消事件并保存最终结果
     with _cancel_lock:
         _cancel_events.pop(request_id, None)
 
-    # 用最终回复替换「思考中…」
-    if result_container:
-        status, response = result_container[0]
-        final_history = new_history[:-1] + [{"role": "assistant", "content": response}]
-        out_sessions = []
-        for s in updated_sessions:
-            if s["id"] == sid:
-                out_sessions.append({**s, "history": final_history})
-            else:
-                out_sessions.append(s)
-        _save_sessions_to_file(out_sessions, next_id, sid)
-        yield (final_history, out_sessions, next_id, sid, gr.Dropdown(choices=[(x["title"], x["id"]) for x in out_sessions], value=sid))
-    else:
-        # 如果被取消（Gradio 的 trigger_mode），result_container 可能为空
-        cancelled_history = new_history[:-1] + [{"role": "assistant", "content": "（已取消）"}]
-        out_sessions = []
-        for s in updated_sessions:
-            if s["id"] == sid:
-                out_sessions.append({**s, "history": cancelled_history})
-            else:
-                out_sessions.append(s)
-        _save_sessions_to_file(out_sessions, next_id, sid)
-        yield (cancelled_history, out_sessions, next_id, sid, gr.Dropdown(choices=[(x["title"], x["id"]) for x in out_sessions], value=sid))
+    if cancel_event.is_set():
+        final_answer = "（已取消）"
+    final_history = new_history[:-1] + [{"role": "assistant", "content": final_answer}]
+    out_sessions = []
+    for s in updated_sessions:
+        out_sessions.append({**s, "history": final_history} if s["id"] == sid else s)
+    _save_sessions_to_file(out_sessions, next_id, sid)
+    yield (final_history, out_sessions, next_id, sid, gr.Dropdown(choices=[(x["title"], x["id"]) for x in out_sessions], value=sid))
 
 
 def new_chat(history, sessions, next_id):

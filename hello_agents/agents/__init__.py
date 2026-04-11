@@ -6,6 +6,7 @@ from .react_agent import ReActAgent, MARKET_ANALYSIS_REACT_PROMPT, PERSONALIZED_
 from .reflection_agent import ReflectionAgent
 from .plan_solve_agent import PlanAndSolveAgent
 from .tool_aware_agent import ToolAwareSimpleAgent
+from .tool_use_agent import ToolUseAgent
 
 __all__ = [
     "SimpleAgent",
@@ -15,5 +16,6 @@ __all__ = [
     "PERSONALIZED_ANALYSIS_REACT_PROMPT",
     "ReflectionAgent",
     "PlanAndSolveAgent",
-    "ToolAwareSimpleAgent"
+    "ToolAwareSimpleAgent",
+    "ToolUseAgent",
 ]
