@@ -1,0 +1,21 @@
+[Unit]
+Description=Tokenlyfy Trading API (FastAPI / uvicorn :8000)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/opt/tokenlyfy_v2
+EnvironmentFile=-/opt/tokenlyfy_v2/.env
+ExecStart=/opt/tokenlyfy_v2/.venv/bin/python /opt/tokenlyfy_v2/examples/run_trading_api.py
+Restart=always
+RestartSec=5
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+StandardOutput=append:/opt/tokenlyfy_v2/logs/api.log
+StandardError=append:/opt/tokenlyfy_v2/logs/api.log
+
+[Install]
+WantedBy=multi-user.target

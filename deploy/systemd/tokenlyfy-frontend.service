@@ -1,0 +1,21 @@
+[Unit]
+Description=Tokenlyfy Frontend (Vite dev :5173)
+After=network-online.target tokenlyfy-api.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/opt/tokenlyfy_v2/frontend
+Environment=NODE_ENV=development
+ExecStart=/usr/bin/npm run dev
+Restart=always
+RestartSec=5
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+StandardOutput=append:/opt/tokenlyfy_v2/logs/vite.log
+StandardError=append:/opt/tokenlyfy_v2/logs/vite.log
+
+[Install]
+WantedBy=multi-user.target
