@@ -265,4 +265,4 @@ npm install -g @modelcontextprotocol/server-memory
 
 ---
 
-*最后更新：2024年12月 | HelloAgents 团队*
+*最后更新：2026年12月 | HelloAgents 团队*
