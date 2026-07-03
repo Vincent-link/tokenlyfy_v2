@@ -1,7 +1,21 @@
 """工具注册表 - HelloAgents原生工具系统"""
 
-from typing import Optional, Any, Callable
+import json
+import logging
+import os
+from typing import Optional, Any, Callable, Dict, List
+
+_logger = logging.getLogger(__name__)
 from .base import Tool
+
+
+def _map_parameter_type(param_type: str) -> str:
+    """将工具参数类型映射为 JSON Schema 类型"""
+    n = (param_type or "").lower()
+    if n in ("string", "number", "integer", "boolean", "array", "object"):
+        return n
+    return "string"
+
 
 class ToolRegistry:
     """
@@ -93,26 +107,115 @@ class ToolRegistry:
         Returns:
             工具执行结果
         """
-        name = name.strip().strip("`")  # 去除 Markdown 反引号
-        # 优先查找Tool对象
+        return self.execute_tool_call(name, {"input": input_text})
+
+    def execute_tool_call(self, name: str, arguments: Dict[str, Any]) -> str:
+        """
+        按结构化参数执行工具（供 Tool Use / 函数调用范式使用）。
+
+        Args:
+            name: 工具名称
+            arguments: 参数字典，与 LLM 返回的 function.arguments 解析后一致
+
+        Returns:
+            工具执行结果字符串
+        """
+        name = name.strip().strip("`")
+        if os.getenv("TRADING_AUDIT_LOG", "1").lower() not in ("0", "false", "no"):
+            try:
+                preview = json.dumps(arguments, ensure_ascii=False)[:800]
+            except Exception:
+                preview = str(arguments)[:800]
+            _logger.info("tool_execute name=%s args_preview=%s", name, preview)
         if name in self._tools:
             tool = self._tools[name]
             try:
-                # 简化参数传递，直接传入字符串
-                return tool.run({"input": input_text})
+                typed = self._convert_parameter_types(name, arguments)
+                return tool.run(typed)
             except Exception as e:
                 return f"错误：执行工具 '{name}' 时发生异常: {str(e)}"
-
-        # 查找函数工具
-        elif name in self._functions:
+        if name in self._functions:
             func = self._functions[name]["func"]
             try:
-                return func(input_text)
+                inp = arguments.get("input", str(arguments))
+                return func(inp)
             except Exception as e:
                 return f"错误：执行工具 '{name}' 时发生异常: {str(e)}"
+        return f"错误：未找到名为 '{name}' 的工具。"
 
-        else:
-            return f"错误：未找到名为 '{name}' 的工具。"
+    def _convert_parameter_types(self, tool_name: str, param_dict: Dict[str, Any]) -> Dict[str, Any]:
+        """根据工具参数定义转换类型"""
+        tool = self._tools.get(tool_name)
+        if not tool:
+            return param_dict
+        try:
+            tool_params = tool.get_parameters()
+        except Exception:
+            return param_dict
+        type_map = {p.name: (p.type or "string").lower() for p in tool_params}
+        out: Dict[str, Any] = {}
+        for k, v in param_dict.items():
+            t = type_map.get(k)
+            if not t:
+                out[k] = v
+                continue
+            try:
+                if t in ("number", "float"):
+                    out[k] = float(v)
+                elif t in ("integer", "int"):
+                    out[k] = int(v)
+                elif t in ("boolean", "bool"):
+                    out[k] = v if isinstance(v, bool) else str(v).lower() in ("true", "1", "yes")
+                else:
+                    out[k] = v
+            except (TypeError, ValueError):
+                out[k] = v
+        return out
+
+    def get_tool_schemas_openai(self) -> List[Dict[str, Any]]:
+        """
+        生成 OpenAI/Anthropic 兼容的 tools 列表（type=function）。
+        供 invoke_with_tools / ToolUseAgent 使用。
+        """
+        schemas: List[Dict[str, Any]] = []
+        for tool in self._tools.values():
+            properties: Dict[str, Any] = {}
+            required: List[str] = []
+            try:
+                params = tool.get_parameters()
+            except Exception:
+                params = []
+            for p in params:
+                properties[p.name] = {"type": _map_parameter_type(p.type), "description": p.description or ""}
+                if getattr(p, "default", None) is not None:
+                    properties[p.name]["default"] = p.default
+                if getattr(p, "required", True):
+                    required.append(p.name)
+            schema: Dict[str, Any] = {
+                "type": "function",
+                "function": {
+                    "name": tool.name,
+                    "description": tool.description or "",
+                    "parameters": {"type": "object", "properties": properties},
+                },
+            }
+            if required:
+                schema["function"]["parameters"]["required"] = required
+            schemas.append(schema)
+        for name, info in self._functions.items():
+            schemas.append({
+                "type": "function",
+                "function": {
+                    "name": name,
+                    "description": info.get("description", ""),
+                    "parameters": {
+                        "type": "object",
+                        "properties": {"input": {"type": "string", "description": "输入文本"}},
+                        "required": ["input"],
+                    },
+                },
+            })
+        return schemas
 
     def get_tools_description(self) -> str:
         """
