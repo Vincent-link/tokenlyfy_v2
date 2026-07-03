@@ -28,6 +28,15 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# 交易助手 HTTP API + 用户认证
+api = [
+    "fastapi>=0.100.0",
+    "uvicorn>=0.22.0",
+    "passlib[bcrypt]>=1.7.4",
+    "python-jose[cryptography]>=3.3.0",
+    "google-auth>=2.0.0",
+]
+
 # 搜索功能依赖
 search = [
     "tavily-python>=0.7.12",
