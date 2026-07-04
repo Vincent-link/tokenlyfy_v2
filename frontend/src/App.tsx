@@ -1,23 +1,16 @@
-import { Component, useCallback, useMemo, useState } from 'react';
+import { Component } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { BrowserRouter, Navigate, Outlet, Route, Routes, useNavigate } from 'react-router-dom';
-import { WagmiProvider, wagmiConfig } from './config/web3modal';
+import { BrowserRouter, Navigate, Outlet, Route, Routes } from 'react-router-dom';
 import { SolanaProviders } from './config/solana';
 import { AppSidebar } from './components/AppSidebar';
 import { UnifiedWalletBar } from './components/UnifiedWalletBar';
-import { ConnectWalletModal } from './components/ConnectWalletModal';
 import { Chat } from './components/Chat';
 import { SessionHistory } from './components/SessionHistory';
 import { Portfolio } from './components/Portfolio';
 import { PlaceholderPage } from './pages/PlaceholderPage';
-import { TradingContext } from './context/TradingContext';
-import { useWalletLinkSync } from './hooks/useWalletLinkSync';
-import {
-  clearStoredTradingSessionId,
-  clearStoredTradingUserId,
-  getStoredTradingUserId,
-  setStoredTradingUserId,
-} from './lib/tradingUserId';
+import { LoginPage } from './pages/LoginPage';
+import { RequireAuth } from './components/RequireAuth';
+import { TradingProvider } from './context/TradingProvider';
 import './App.css';
 
 const queryClient = new QueryClient();
@@ -42,7 +35,7 @@ class ErrorBoundary extends Component<{ children: React.ReactNode }, { hasError:
           <h2>页面加载出错</h2>
           <p>{this.state.error.message}</p>
           <pre>{this.state.error.stack}</pre>
-          <p>请检查 .env 中 VITE_WALLETCONNECT_PROJECT_ID 等配置。</p>
+          <p>请检查 Phantom 扩展是否已安装，以及 .env 中 VITE_SOLANA_RPC_URL 等配置。</p>
         </div>
       );
     }
@@ -51,84 +44,50 @@ class ErrorBoundary extends Component<{ children: React.ReactNode }, { hasError:
 }
 
 function MainLayout() {
-  const navigate = useNavigate();
-  const [userId, setUserId] = useState<string | undefined>(() => getStoredTradingUserId());
-  const [resumeSessionId, setResumeSessionId] = useState<string | undefined>();
-  const [connectModal, setConnectModal] = useState<{ open: boolean; reason?: string }>({ open: false });
-
-  const handleLinked = useCallback((id: string) => {
-    setStoredTradingUserId(id);
-    setUserId(id);
-  }, []);
-
-  const handleClear = useCallback(() => {
-    clearStoredTradingUserId();
-    clearStoredTradingSessionId();
-    setUserId(undefined);
-    setResumeSessionId(undefined);
-  }, []);
-
-  const { syncNow } = useWalletLinkSync(handleLinked, handleClear);
-
-  const resumeConsumed = useCallback(() => setResumeSessionId(undefined), []);
-
-  const continueChatSession = useCallback(
-    (sessionId: string) => {
-      setResumeSessionId(sessionId);
-      navigate('/chat');
-    },
-    [navigate],
-  );
-
-  const requestConnectWallet = useCallback((reason?: string) => {
-    setConnectModal({ open: true, reason });
-  }, []);
-
-  const ctxValue = useMemo(
-    () => ({
-      userId,
-      resumeSessionId,
-      onResumeConsumed: resumeConsumed,
-      continueChatSession,
-      requestConnectWallet,
-      syncWalletNow: syncNow,
-    }),
-    [userId, resumeSessionId, resumeConsumed, continueChatSession, requestConnectWallet, syncNow],
-  );
-
   return (
-    <TradingContext.Provider value={ctxValue}>
-      <div className="app-shell">
-        <AppSidebar />
-        <div className="app-main-column">
-          <header className="topbar">
-            <div className="topbar-left">
-              <span className="referral-tag">推荐：{REFERRAL}</span>
-            </div>
-            <UnifiedWalletBar onOpenConnectModal={() => setConnectModal({ open: true })} />
-          </header>
-          <ConnectWalletModal
-            open={connectModal.open}
-            reason={connectModal.reason}
-            onClose={() => setConnectModal({ open: false })}
-          />
-          <main className="main">
-            <Outlet />
-          </main>
-        </div>
+    <div className="app-shell">
+      <AppSidebar />
+      <div className="app-main-column">
+        <header className="topbar">
+          <div className="topbar-left">
+            <span className="referral-tag">推荐：{REFERRAL}</span>
+          </div>
+          <div className="topbar-right">
+            <UnifiedWalletBar />
+          </div>
+        </header>
+        <main className="main">
+          <Outlet />
+        </main>
       </div>
-    </TradingContext.Provider>
+    </div>
   );
 }
 
 function AppRoutes() {
   return (
     <Routes>
+      <Route path="/login" element={<LoginPage />} />
+      <Route path="/register" element={<Navigate to="/login" replace />} />
       <Route path="/" element={<MainLayout />}>
         <Route index element={<Navigate to="chat" replace />} />
         <Route path="chat" element={<Chat />} />
-        <Route path="portfolio" element={<Portfolio />} />
-        <Route path="history" element={<SessionHistory />} />
+        <Route
+          path="portfolio"
+          element={
+            <RequireAuth>
+              <Portfolio />
+            </RequireAuth>
+          }
+        />
+        <Route
+          path="history"
+          element={
+            <RequireAuth>
+              <SessionHistory />
+            </RequireAuth>
+          }
+        />
         <Route path="arena" element={<PlaceholderPage title="交易竞技场" />} />
         <Route path="points" element={<PlaceholderPage title="积分" />} />
         <Route path="referral" element={<PlaceholderPage title="推荐" />} />
@@ -144,11 +103,11 @@ function App() {
     <ErrorBoundary>
       <QueryClientProvider client={queryClient}>
         <SolanaProviders>
-          <WagmiProvider config={wagmiConfig} reconnectOnMount={false}>
-            <BrowserRouter>
+          <BrowserRouter>
+            <TradingProvider>
               <AppRoutes />
-            </BrowserRouter>
-          </WagmiProvider>
+            </TradingProvider>
+          </BrowserRouter>
         </SolanaProviders>
       </QueryClientProvider>
     </ErrorBoundary>

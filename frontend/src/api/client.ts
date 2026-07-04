@@ -1,4 +1,16 @@
+import { getStoredAuthToken } from '../lib/walletAuthStorage';
+
 const API_BASE = import.meta.env.VITE_API_URL ?? (import.meta.env.DEV ? '/api' : '');
+
+export function authHeaders(): Record<string, string> {
+  const token = getStoredAuthToken();
+  if (!token) return {};
+  return { Authorization: `Bearer ${token}` };
+}
+
+function mergeHeaders(extra?: Record<string, string>): Record<string, string> {
+  return { ...authHeaders(), ...extra };
+}
 
 export async function apiPost<T = unknown>(
   path: string,
@@ -10,7 +22,7 @@ export async function apiPost<T = unknown>(
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      ...extraHeaders,
+      ...mergeHeaders(extraHeaders),
     },
     body: JSON.stringify(body),
   });
@@ -35,7 +47,7 @@ export async function apiGet<T = unknown>(
   const url = `${API_BASE}${path}${qs}`;
   const res = await fetch(url, {
     method: 'GET',
-    headers: extraHeaders ? { ...extraHeaders } : undefined,
+    headers: mergeHeaders(extraHeaders),
   });
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: res.statusText }));

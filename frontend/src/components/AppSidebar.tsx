@@ -1,33 +1,23 @@
-import { NavLink } from 'react-router-dom';
-import { useEffect, useState } from 'react';
-import { getChatSessions, type ChatSessionRow } from '../api/sessions';
+import { NavLink, useNavigate } from 'react-router-dom';
+import { SidebarHistory } from './SidebarHistory';
 import { useTradingContext } from '../context/TradingContext';
 
 const nav = [
-  { to: '/chat', label: '首页', end: true, icon: '⌂' },
-  { to: '/portfolio', label: '投资组合', end: false, icon: '◈' },
-  { to: '/arena', label: '交易竞技场', end: false, icon: '▣' },
-  { to: '/points', label: '积分', end: false, icon: '◇' },
-  { to: '/referral', label: '推荐', end: false, icon: '◎' },
-  { to: '/settings', label: '设置', end: false, icon: '⚙' },
-  { to: '/history', label: '历史', end: false, icon: '◷' },
+  { to: '/chat', label: '首页', end: true, icon: '⌂', requireLogin: false },
+  { to: '/portfolio', label: '投资组合', end: false, icon: '◈', requireLogin: true },
+  { to: '/arena', label: '交易竞技场', end: false, icon: '▣', requireLogin: false },
+  { to: '/points', label: '积分', end: false, icon: '◇', requireLogin: false },
+  { to: '/referral', label: '推荐', end: false, icon: '◎', requireLogin: false },
+  { to: '/settings', label: '设置', end: false, icon: '⚙', requireLogin: false },
 ];
 
 export function AppSidebar() {
-  const { userId, continueChatSession } = useTradingContext();
-  const [recent, setRecent] = useState<ChatSessionRow[]>([]);
+  const { isLoggedIn } = useTradingContext();
+  const navigate = useNavigate();
 
-  useEffect(() => {
-    if (!userId) {
-      setRecent([]);
-      return;
-    }
-    getChatSessions(userId, 5)
-      .then((r) => {
-        if (r.ok) setRecent(r.sessions.slice(0, 4));
-      })
-      .catch(() => setRecent([]));
-  }, [userId]);
+  const goLogin = (from: string) => {
+    navigate(`/login?from=${encodeURIComponent(from)}`);
+  };
 
   return (
     <aside className="app-sidebar">
@@ -38,33 +28,35 @@ export function AppSidebar() {
         <span className="sidebar-title">Tokenlyfy</span>
       </div>
       <nav className="sidebar-nav" aria-label="主导航">
-        {nav.map((item) => (
-          <NavLink
-            key={item.to}
-            to={item.to}
-            end={item.end}
-            className={({ isActive }) => `sidebar-link ${isActive ? 'active' : ''}`}
-          >
-            <span className="sidebar-icon">{item.icon}</span>
-            {item.label}
-          </NavLink>
-        ))}
+        {nav.map((item) => {
+          if (item.requireLogin && !isLoggedIn) {
+            return (
+              <button
+                key={item.to}
+                type="button"
+                className="sidebar-link sidebar-link-disabled"
+                title="请先登录"
+                onClick={() => goLogin(item.to)}
+              >
+                <span className="sidebar-icon">{item.icon}</span>
+                {item.label}
+              </button>
+            );
+          }
+          return (
+            <NavLink
+              key={item.to}
+              to={item.to}
+              end={item.end}
+              className={({ isActive }) => `sidebar-link ${isActive ? 'active' : ''}`}
+            >
+              <span className="sidebar-icon">{item.icon}</span>
+              {item.label}
+            </NavLink>
+          );
+        })}
       </nav>
-      {userId && recent.length > 0 && (
-        <div className="sidebar-recent">
-          <div className="sidebar-recent-title">最近</div>
-          <ul>
-            {recent.map((s) => (
-              <li key={s.session_id}>
-                <button type="button" className="sidebar-recent-btn" onClick={() => continueChatSession(s.session_id)}>
-                  {(s.title || s.session_id).slice(0, 22)}
-                  {(s.title || s.session_id).length > 22 ? '…' : ''}
-                </button>
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
+      <SidebarHistory />
       <div className="sidebar-footer">
         <a href="https://twitter.com" target="_blank" rel="noreferrer noopener" className="sidebar-social" aria-label="X">
           𝕏

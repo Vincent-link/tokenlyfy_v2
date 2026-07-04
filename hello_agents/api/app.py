@@ -21,6 +21,7 @@ from hello_agents.wallet.portfolio_serializers import serialize_portfolio_token_
 from .recommended_prompts import get_recommended_prompts
 from .trading_chat_ui import compute_trading_chat_ui
 from .trading_storage import TradingProfileAdapter, TradingStorage
+from .wallet_auth import WalletAuthStore, extract_bearer_token, require_auth_user, verify_solana_signature
 
 
 def _derive_user_id_from_connections(connections: List[Connection]) -> str:
@@ -41,7 +42,7 @@ def _derive_user_id_from_connections(connections: List[Connection]) -> str:
 
 
 def _resolve_user_id(body: Dict[str, Any], headers: Any) -> str:
-    """从 body 或 header 解析 user_id；缺省时生成匿名 ID。勿将对话 session_id 当作 user_id。"""
+    """已弃用：受保护接口应使用 require_auth_user。仅 health 等保留。"""
     uid = body.get("user_id") if isinstance(body, dict) else None
     if uid:
         return str(uid).strip()
@@ -50,6 +51,14 @@ def _resolve_user_id(body: Dict[str, Any], headers: Any) -> str:
         if uid:
             return str(uid).strip()
     return "anon_" + uuid.uuid4().hex[:12]
+
+
+def _cors_origins() -> List[str]:
+    raw = os.getenv(
+        "TRADING_CORS_ORIGINS",
+        "http://localhost:5173,http://127.0.0.1:5173,https://38-246-253-74.nip.io",
+    )
+    return [o.strip() for o in raw.split(",") if o.strip()]
 
 
 def _connections_from_body(body: Dict[str, Any]) -> List[Connection]:
@@ -191,13 +200,14 @@ def create_app():
     app = FastAPI(title="Tokenlyfy Trading API", version="0.1.0")
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
+        allow_origins=_cors_origins(),
         allow_credentials=True,
         allow_methods=["GET", "POST", "OPTIONS"],
         allow_headers=["*"],
     )
     _storage = TradingStorage()
     profile_store = TradingProfileAdapter(_storage)
+    auth_store = WalletAuthStore(_storage)
 
     @app.middleware("http")
     async def set_request_context(request: Request, call_next):
@@ -207,11 +217,40 @@ def create_app():
         finally:
             _current_request.reset(token)
 
+    @app.get("/wallet/auth/nonce")
+    async def wallet_auth_nonce(
+        address: str = Query(..., description="Solana 公钥 base58"),
+        origin: str = Query("", description="前端页面 origin，写入签名文案"),
+    ):
+        addr = (address or "").strip()
+        if not addr:
+            return JSONResponse(status_code=400, content={"ok": False, "error": "缺少 address"})
+        payload = auth_store.create_nonce(addr, origin=origin)
+        return JSONResponse(content={"ok": True, **payload})
+
+    @app.get("/wallet/auth/session")
+    async def wallet_auth_session():
+        req = _current_request.get()
+        if req is None:
+            return JSONResponse(status_code=500, content={"ok": False, "error": "missing request context"})
+        user_id, err = require_auth_user(req.headers, auth_store)
+        if err:
+            return JSONResponse(status_code=401, content={"ok": False, "error": err})
+        session = auth_store.get_session(extract_bearer_token(req.headers) or "")
+        return JSONResponse(
+            content={
+                "ok": True,
+                "user_id": user_id,
+                "address": session["address"] if session else None,
+                "expires_at": session["expires_at"] if session else None,
+            }
+        )
+
     @app.post("/wallet/link")
     async def wallet_link():
         """
-        多连接钱包：body 为 { "connections": [{ "chain_id", "address" }, ...], "user_id"? }。
-        同步多链余额并写入 UserProfile。
+        Web3 登录：body 需含 connections、message、signature（Phantom signMessage）。
+        校验 ed25519 签名后同步余额并签发 auth_token。
         """
         req = _current_request.get()
         if req is None:
@@ -226,6 +265,22 @@ def create_app():
                 status_code=400,
                 content={"ok": False, "error": "缺少有效 connections（需 chain_id 与 address）"},
             )
+        message = str(body.get("message") or "").strip()
+        signature = str(body.get("signature") or "").strip()
+        if not message or not signature:
+            return JSONResponse(
+                status_code=400,
+                content={"ok": False, "error": "缺少 message 或 signature，请使用 Phantom 签名登录"},
+            )
+        primary = connections[0]
+        if primary.chain_id != ChainId.SOLANA:
+            return JSONResponse(status_code=400, content={"ok": False, "error": "当前仅支持 Solana 签名登录"})
+        address = primary.address.strip()
+        if not auth_store.validate_signed_message(address, message):
+            return JSONResponse(status_code=400, content={"ok": False, "error": "登录消息无效或 nonce 已过期，请重新获取"})
+        if not verify_solana_signature(address, message, signature):
+            return JSONResponse(status_code=401, content={"ok": False, "error": "签名验证失败，请确认 Phantom 已解锁并使用正确账户"})
+        auth_store.consume_nonce(address)
         try:
             user_id = _derive_user_id_from_connections(connections)
         except ValueError as e:
@@ -235,7 +290,6 @@ def create_app():
             agg = registry.fetch_all_chains(connections)
         except Exception as e:
             return JSONResponse(status_code=500, content={"ok": False, "error": str(e)})
-        # 序列化余额快照：key -> to_summary()
         snapshot: Dict[str, str] = {}
         for k, bal in agg.by_chain.items():
             snapshot[k] = bal.to_summary()
@@ -251,10 +305,13 @@ def create_app():
             wallet_tokens_snapshot=tok_snap,
             wallet_synced_at=now,
         )
+        session = auth_store.create_session(user_id, address)
         return JSONResponse(
             content={
                 "ok": True,
                 "user_id": user_id,
+                "auth_token": session["auth_token"],
+                "auth_expires_at": session["expires_at"],
                 "connections": conns_dict,
                 "summary": agg.to_summary(),
                 "synced_at": now,
@@ -276,7 +333,12 @@ def create_app():
             body = await req.json()
         except Exception:
             body = {}
-        user_id = _resolve_user_id(body, req.headers)
+        user_id, err = require_auth_user(req.headers, auth_store)
+        if err:
+            return JSONResponse(status_code=401, content={"ok": False, "error": err})
+        body_uid = str(body.get("user_id") or "").strip() if isinstance(body, dict) else ""
+        if body_uid and body_uid != user_id:
+            return JSONResponse(status_code=403, content={"ok": False, "error": "user_id 与登录凭证不一致"})
         message = (body.get("message") or "").strip()
         if not message:
             return JSONResponse(
@@ -346,7 +408,13 @@ def create_app():
         x_user_id: str | None = Header(None, alias="x-user-id"),
     ):
         """按 user_id 返回资产组合；refresh=true 时与 link 类似拉链上并更新快照。"""
-        uid = (user_id or x_user_id or "").strip()
+        req = _current_request.get()
+        auth_uid, err = require_auth_user(req.headers if req else None, auth_store)
+        if err:
+            return JSONResponse(status_code=401, content={"ok": False, "error": err})
+        if user_id and user_id.strip() and user_id.strip() != auth_uid:
+            return JSONResponse(status_code=403, content={"ok": False, "error": "user_id 与登录凭证不一致"})
+        uid = (user_id or x_user_id or auth_uid or "").strip()
         if not uid:
             return JSONResponse(status_code=400, content={"ok": False, "error": "缺少 user_id"})
         p = profile_store.get(uid)
@@ -483,15 +551,27 @@ def create_app():
 
     @app.get("/chat/sessions")
     async def chat_sessions_list(user_id: str, limit: int = 50):
+        req = _current_request.get()
+        auth_uid, err = require_auth_user(req.headers if req else None, auth_store)
+        if err:
+            return JSONResponse(status_code=401, content={"ok": False, "error": err})
         if not user_id:
             return JSONResponse(status_code=400, content={"ok": False, "error": "缺少 user_id"})
+        if user_id.strip() != auth_uid:
+            return JSONResponse(status_code=403, content={"ok": False, "error": "无权访问该用户会话"})
         rows = _storage.list_sessions(user_id, min(limit, 200))
         return JSONResponse(content={"ok": True, "user_id": user_id, "sessions": rows})
 
     @app.get("/chat/sessions/{session_id}")
     async def chat_session_detail(session_id: str, user_id: str):
+        req = _current_request.get()
+        auth_uid, err = require_auth_user(req.headers if req else None, auth_store)
+        if err:
+            return JSONResponse(status_code=401, content={"ok": False, "error": err})
         if not user_id:
             return JSONResponse(status_code=400, content={"ok": False, "error": "缺少 user_id"})
+        if user_id.strip() != auth_uid:
+            return JSONResponse(status_code=403, content={"ok": False, "error": "无权访问该会话"})
         owner = _storage.get_session_owner(session_id)
         if owner is None:
             return JSONResponse(status_code=404, content={"ok": False, "error": "会话不存在"})

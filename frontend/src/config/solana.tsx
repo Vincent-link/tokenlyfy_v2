@@ -1,25 +1,17 @@
 import { type ReactNode, useMemo } from 'react';
 import { ConnectionProvider, WalletProvider } from '@solana/wallet-adapter-react';
-import { WalletModal, WalletModalProvider } from '@solana/wallet-adapter-react-ui';
-import { SolanaWalletModalGuard } from '../components/SolanaWalletModalGuard';
-import { PhantomWalletAdapter, SolflareWalletAdapter } from '@solana/wallet-adapter-wallets';
-import { clusterApiUrl } from '@solana/web3.js';
-
-import '@solana/wallet-adapter-react-ui/styles.css';
+import { PhantomWalletAdapter } from '@solana/wallet-adapter-wallets';
+import { getDefaultRpcUrl } from '../lib/solanaCluster';
 
 const endpoint =
-  (import.meta.env.VITE_SOLANA_RPC_URL as string | undefined)?.trim() || clusterApiUrl('mainnet-beta');
+  (import.meta.env.VITE_SOLANA_RPC_URL as string | undefined)?.trim() || getDefaultRpcUrl();
 
 export function SolanaProviders({ children }: { children: ReactNode }) {
-  const wallets = useMemo(() => [new PhantomWalletAdapter(), new SolflareWalletAdapter()], []);
+  const wallets = useMemo(() => [new PhantomWalletAdapter()], []);
   return (
     <ConnectionProvider endpoint={endpoint}>
       <WalletProvider wallets={wallets} autoConnect={false}>
-        <WalletModalProvider>
-          <SolanaWalletModalGuard />
-          {children}
-          <WalletModal />
-        </WalletModalProvider>
+        {children}
       </WalletProvider>
     </ConnectionProvider>
   );

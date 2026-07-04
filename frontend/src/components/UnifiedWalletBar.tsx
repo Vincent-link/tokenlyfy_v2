@@ -1,19 +1,13 @@
-import { useAccount, useDisconnect } from 'wagmi';
+import { Link } from 'react-router-dom';
 import { useWallet } from '@solana/wallet-adapter-react';
-import { evmChainVisual, SOLANA_CHAIN_VISUAL } from '../lib/chainVisual';
+import { SOLANA_CHAIN_VISUAL } from '../lib/chainVisual';
+import { useTradingContext } from '../context/TradingContext';
+import { clusterLabel, isDevnet } from '../lib/solanaCluster';
 
-interface UnifiedWalletBarProps {
-  onOpenConnectModal: () => void;
-}
-
-/** 单链展示：仅显示当前生效连接（EVM 优先于 Solana） */
-export function UnifiedWalletBar({ onOpenConnectModal }: UnifiedWalletBarProps) {
-  const { address, chain, isConnected } = useAccount();
-  const { disconnect: disconnectEvm } = useDisconnect();
-  const { publicKey, connected, disconnect: disconnectSol } = useWallet();
-
-  const evmOn = isConnected && !!address;
-  const solOn = connected && !!publicKey;
+/** heyelsa 风格顶栏：未登录显示 Login；已登录显示缩写地址 */
+export function UnifiedWalletBar() {
+  const { publicKey, connected, disconnect } = useWallet();
+  const { isLoggedIn, userId } = useTradingContext();
 
   const copy = async (text: string) => {
     try {
@@ -23,44 +17,26 @@ export function UnifiedWalletBar({ onOpenConnectModal }: UnifiedWalletBarProps) 
     }
   };
 
-  if (evmOn && address) {
-    const cid = chain?.id ?? 0;
-    const vis = evmChainVisual(typeof cid === 'number' ? cid : Number(cid) || 0);
-    const chainTitle = `${vis.label}${chain?.name && chain.name !== vis.label ? ` (${chain.name})` : ''}`;
-    return (
-      <div className="wallet-pill">
-        <span className="wallet-pill-chain-badge" title={chainTitle}>
-          <img className="wallet-pill-chain-icon" src={vis.logoUrl} alt="" width={18} height={18} />
-          <span className="wallet-pill-chain-label">{vis.label}</span>
-        </span>
-        <span className="wallet-pill-addr" title={address}>
-          {address.slice(0, 6)}…{address.slice(-4)}
-        </span>
-        <button type="button" className="wallet-pill-icon" onClick={() => copy(address)} aria-label="复制地址">
-          ⧉
-        </button>
-        <button type="button" className="wallet-pill-disconnect" onClick={() => disconnectEvm()}>
-          断开
-        </button>
-      </div>
-    );
-  }
-
-  if (solOn && publicKey) {
+  if (isLoggedIn && connected && publicKey && userId) {
     const pk = publicKey.toBase58();
     return (
       <div className="wallet-pill">
-        <span className="wallet-pill-chain-badge" title="Solana">
+        <span className="wallet-pill-chain-badge" title="Phantom · 已登录">
           <img className="wallet-pill-chain-icon" src={SOLANA_CHAIN_VISUAL.logoUrl} alt="" width={18} height={18} />
-          <span className="wallet-pill-chain-label">{SOLANA_CHAIN_VISUAL.label}</span>
+          <span className="wallet-pill-chain-label">Phantom</span>
         </span>
+        {isDevnet() && (
+          <span className="wallet-pill-devnet subtle small" title="Solana Devnet">
+            {clusterLabel()}
+          </span>
+        )}
         <span className="wallet-pill-addr" title={pk}>
           {pk.slice(0, 4)}…{pk.slice(-4)}
         </span>
         <button type="button" className="wallet-pill-icon" onClick={() => copy(pk)} aria-label="复制地址">
           ⧉
         </button>
-        <button type="button" className="wallet-pill-disconnect" onClick={() => disconnectSol()}>
+        <button type="button" className="wallet-pill-disconnect" onClick={() => disconnect()}>
           断开
         </button>
       </div>
@@ -69,9 +45,9 @@ export function UnifiedWalletBar({ onOpenConnectModal }: UnifiedWalletBarProps) 
 
   return (
     <div className="wallet-pill wallet-pill-actions">
-      <button type="button" className="btn-primary-sm" onClick={onOpenConnectModal}>
-        连接钱包
-      </button>
+      <Link to="/login" className="btn-primary-sm topbar-login-btn">
+        Login
+      </Link>
     </div>
   );
 }

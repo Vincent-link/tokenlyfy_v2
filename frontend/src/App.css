@@ -27,13 +27,14 @@
 }
 
 .app-sidebar {
-  width: 220px;
+  width: 248px;
   flex-shrink: 0;
   background: var(--bg-elevated);
   border-right: 1px solid var(--border);
   display: flex;
   flex-direction: column;
-  padding: 1rem 0.75rem;
+  padding: 1rem 0.65rem;
+  min-height: 0;
 }
 
 .sidebar-brand {
@@ -86,6 +87,17 @@
   padding-left: calc(0.65rem - 3px);
 }
 
+.sidebar-link-disabled {
+  opacity: 0.55;
+  cursor: pointer;
+}
+
+button.sidebar-link-disabled:hover {
+  opacity: 0.85;
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--text);
+}
+
 .sidebar-icon {
   width: 1.25rem;
   text-align: center;
@@ -134,6 +146,130 @@
 .sidebar-recent-btn:hover {
   color: var(--text);
   background: rgba(255, 255, 255, 0.06);
+}
+
+/* heyelsa 风格：可折叠历史 + 时间分组 */
+.sidebar-history {
+  margin-top: 0.5rem;
+  padding-top: 0.5rem;
+  border-top: 1px solid var(--border);
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.sidebar-history-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 0.88rem;
+  font-weight: 500;
+  padding: 0.45rem 0.5rem;
+  border-radius: 8px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.sidebar-history-toggle:hover {
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--text);
+}
+
+.sidebar-history-chevron {
+  display: inline-block;
+  transform: rotate(90deg);
+  transition: transform 0.15s ease;
+  font-size: 1rem;
+  opacity: 0.7;
+}
+
+.sidebar-history-chevron.open {
+  transform: rotate(-90deg);
+}
+
+.sidebar-history-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  margin-top: 0.35rem;
+  padding-right: 2px;
+}
+
+.sidebar-history-hint {
+  margin: 0.25rem 0.5rem;
+  font-size: 0.78rem;
+  color: var(--text-muted);
+}
+
+.sidebar-history-group {
+  margin-bottom: 0.65rem;
+}
+
+.sidebar-history-group-label {
+  font-size: 0.72rem;
+  color: var(--text-muted);
+  padding: 0.15rem 0.5rem 0.35rem;
+  opacity: 0.85;
+}
+
+.sidebar-history-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.sidebar-history-item {
+  display: block;
+  width: 100%;
+  text-align: left;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 0.82rem;
+  line-height: 1.35;
+  padding: 0.42rem 0.55rem;
+  border-radius: 8px;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sidebar-history-item:hover {
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.sidebar-history-item.active {
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.history-page {
+  max-width: 720px;
+  margin: 0 auto;
+  padding: 1.25rem 1rem 2rem;
+}
+
+.history-page-title {
+  margin: 0 0 1rem;
+  font-size: 1.25rem;
+  font-weight: 600;
+}
+
+.history-page-scroll {
+  max-height: none;
+}
+
+.history-page-empty {
+  padding: 2rem 1rem;
+  text-align: center;
 }
 
 .sidebar-footer {
@@ -377,6 +513,33 @@
   color: var(--text-muted);
   line-height: 1.55;
   font-size: 0.95rem;
+}
+
+.chat-hero-sections {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 0.75rem;
+  margin-bottom: 1rem;
+}
+
+.chat-hero-section {
+  padding: 0.75rem 0.85rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-card);
+}
+
+.chat-hero-section-title {
+  margin: 0 0 0.35rem;
+  font-size: 0.9rem;
+  font-weight: 600;
+}
+
+.chat-hero-section-desc {
+  margin: 0;
+  font-size: 0.82rem;
+  color: var(--text-muted);
+  line-height: 1.45;
 }
 
 .chat-warn-banner {
@@ -1430,5 +1593,208 @@
   .sidebar-footer {
     width: 100%;
     justify-content: center;
+  }
+}
+
+/* ----- login page (heyelsa-style) ----- */
+.login-page {
+  min-height: 100vh;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  background: var(--bg);
+  color: var(--text);
+}
+
+.login-page-left {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding: 3rem 4rem;
+  background: linear-gradient(145deg, #0f1117 0%, #151820 50%, #0a0a0b 100%);
+  border-right: 1px solid var(--border);
+}
+
+.login-brand-mark {
+  position: relative;
+  width: 120px;
+  height: 120px;
+  margin-bottom: 2rem;
+}
+
+.login-brand-rings {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  border: 2px solid rgba(59, 130, 246, 0.25);
+  box-shadow: 0 0 0 12px rgba(59, 130, 246, 0.06), 0 0 0 24px rgba(59, 130, 246, 0.03);
+}
+
+.login-brand-icon {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 2.5rem;
+  color: var(--accent);
+}
+
+.login-brand-tag {
+  display: inline-block;
+  font-size: 0.75rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--text-muted);
+  margin-bottom: 0.75rem;
+}
+
+.login-brand-title {
+  margin: 0 0 1rem;
+  font-size: clamp(1.75rem, 3vw, 2.25rem);
+  font-weight: 700;
+  line-height: 1.2;
+}
+
+.login-brand-desc {
+  margin: 0;
+  max-width: 420px;
+  color: var(--text-muted);
+  line-height: 1.6;
+  font-size: 0.95rem;
+}
+
+.login-page-right {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding: 3rem 4rem;
+  max-width: 480px;
+  margin: 0 auto;
+  width: 100%;
+}
+
+.login-form-title {
+  margin: 0 0 0.35rem;
+  font-size: 1.75rem;
+  font-weight: 700;
+}
+
+.login-form-sub {
+  margin: 0 0 1.5rem;
+  color: var(--text-muted);
+  font-size: 0.9rem;
+}
+
+.login-wallet-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.65rem;
+  width: 100%;
+  padding: 0.85rem 1rem;
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+  background: var(--bg-card);
+  color: var(--text);
+  font-size: 0.95rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s;
+}
+
+.login-wallet-btn:hover:not(:disabled) {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.login-wallet-btn:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+
+.login-wallet-icon {
+  border-radius: 50%;
+}
+
+.login-form-error {
+  margin-top: 0.75rem;
+}
+
+.login-form-divider {
+  margin: 1.5rem 0 0.75rem;
+  text-align: center;
+  font-size: 0.7rem;
+  letter-spacing: 0.1em;
+  color: var(--text-muted);
+}
+
+.login-form-note {
+  margin: 0 0 1.25rem;
+  line-height: 1.5;
+}
+
+.login-form-legal {
+  margin: 0 0 1.5rem;
+  line-height: 1.5;
+}
+
+.login-link {
+  color: var(--accent);
+  text-decoration: none;
+}
+
+.login-link:hover {
+  text-decoration: underline;
+}
+
+.login-skip {
+  display: inline-block;
+  text-decoration: none;
+  color: var(--text-muted);
+}
+
+.login-skip:hover {
+  color: var(--text);
+}
+
+.topbar-login-btn {
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+}
+
+.auth-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 40vh;
+  color: var(--text-muted);
+}
+
+.sidebar-nav button.sidebar-link {
+  width: 100%;
+  font: inherit;
+  text-align: left;
+}
+
+@media (max-width: 900px) {
+  .login-page {
+    grid-template-columns: 1fr;
+  }
+
+  .login-page-left {
+    padding: 2rem 1.5rem;
+    border-right: none;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .login-brand-mark {
+    width: 80px;
+    height: 80px;
+    margin-bottom: 1.25rem;
+  }
+
+  .login-page-right {
+    padding: 2rem 1.5rem;
   }
 }

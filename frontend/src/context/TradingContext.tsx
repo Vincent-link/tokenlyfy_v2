@@ -2,14 +2,24 @@ import { createContext, useContext } from 'react';
 
 export interface TradingContextValue {
   userId?: string;
+  /** 会话校验是否完成（避免闪烁） */
+  authReady: boolean;
+  /** 已完成 Web3 签名登录（非仅 Phantom 连接） */
+  isLoggedIn: boolean;
+  /** 当前聊天页激活的 session_id（侧栏高亮） */
+  activeSessionId?: string;
+  setActiveSessionId: (sessionId: string | undefined) => void;
+  /** 递增后刷新侧栏历史列表 */
+  historyRefreshTick: number;
+  bumpHistoryRefresh: () => void;
   resumeSessionId?: string;
   onResumeConsumed: () => void;
   /** 从历史进入对话并恢复该 session */
   continueChatSession: (sessionId: string) => void;
-  /** 打开连接钱包引导（未连接或 401 时） */
-  requestConnectWallet: (reason?: string) => void;
-  /** 与当前已连接钱包同步 POST /wallet/link */
+  /** 重新同步链上资产（需已 Web3 登录） */
   syncWalletNow: () => Promise<void>;
+  /** 签名登录成功后回调 */
+  onWeb3Login?: (userId: string) => void;
 }
 
 export const TradingContext = createContext<TradingContextValue | null>(null);

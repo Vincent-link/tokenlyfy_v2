@@ -7,11 +7,13 @@ import { getRecommendedPrompts, type RecommendedPrompt } from '../api/prompts';
 import { getChatSessionDetail } from '../api/sessions';
 import { useTradingContext } from '../context/TradingContext';
 import { useActiveWalletConnection } from '../hooks/useActiveWallet';
+import { GUEST_EXAMPLE_PROMPTS } from '../lib/guestPrompts';
 import {
   clearStoredTradingSessionId,
   getStoredTradingSessionId,
   setStoredTradingSessionId,
 } from '../lib/tradingUserId';
+import { ALLOCATION_QUICK_ACTION_MESSAGES } from '../lib/allocationQuickActions';
 import { ChatHoldingsPreview } from './ChatHoldingsPreview';
 import { ChatDepositCard } from './ChatDepositCard';
 import { DepositModal } from './DepositModal';
@@ -39,7 +41,7 @@ function shouldRetryChatWithoutSession(err: unknown): boolean {
 
 export function Chat() {
   const navigate = useNavigate();
-  const { userId, resumeSessionId, onResumeConsumed, requestConnectWallet } = useTradingContext();
+  const { userId, resumeSessionId, onResumeConsumed, setActiveSessionId, bumpHistoryRefresh } = useTradingContext();
   const wallet = useActiveWalletConnection();
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState('');
@@ -50,6 +52,10 @@ export function Chat() {
   const [depositOpen, setDepositOpen] = useState(false);
   const bottomRef = useRef<HTMLDivElement>(null);
   const lastUserIdRef = useRef<string | undefined>(undefined);
+
+  useEffect(() => {
+    setActiveSessionId(sessionId);
+  }, [sessionId, setActiveSessionId]);
 
   useEffect(() => {
     if (!userId) {
@@ -123,6 +129,7 @@ export function Chat() {
       },
     ]);
     setPortfolioRefreshTick((n) => n + 1);
+    bumpHistoryRefresh();
   };
 
   /** overrideText：来自推荐问题时直接发送该文案，不经过输入框 */
@@ -130,7 +137,7 @@ export function Chat() {
     const text = (overrideText !== undefined ? overrideText : input).trim();
     if (!text || loading) return;
     if (!userId) {
-      requestConnectWallet('请先连接钱包后再提问。');
+      navigate('/login?from=/chat');
       return;
     }
     setInput('');
@@ -170,13 +177,13 @@ export function Chat() {
         return;
       }
       const msg = String(e);
-      if (msg.includes('401') || msg.includes('请先连接')) {
-        requestConnectWallet('请先连接钱包后再提问。');
+      if (msg.includes('401') || msg.includes('请先') || msg.includes('签名') || msg.includes('登录')) {
+        navigate('/login?from=/chat');
         setMessages((prev) => [
           ...prev,
           {
             role: 'assistant',
-            content: '需要已连接钱包。请使用右上角连接钱包。',
+            content: '需要 Phantom 签名登录后才能继续对话。请点击右上角 Login 完成登录。',
           },
         ]);
       } else {
@@ -197,6 +204,11 @@ export function Chat() {
       void submitMessage('展示充值二维码');
       return;
     }
+    const allocMsg = ALLOCATION_QUICK_ACTION_MESSAGES[id];
+    if (allocMsg) {
+      void submitMessage(allocMsg);
+      return;
+    }
     if (id === 'adjust_amount') {
       void submitMessage('我想调整投资金额');
     }
@@ -208,18 +220,48 @@ export function Chat() {
     <div className="chat chat-dark">
       {empty && (
         <div className="chat-hero">
-          <h2 className="chat-hero-title">欢迎使用 Tokenlyfy</h2>
+          <h2 className="chat-hero-title">Welcome to Tokenlyfy</h2>
           <p className="chat-hero-sub">
-            AI 交易助手，支持多链余额与交易说明。连接<strong>一条链</strong>的钱包即可开始（EVM 或 Solana）。
+            你的 Solana 链上 AI 助手。登录后可查询余额、分析持仓、获取兑换与充值指引。
           </p>
+          <div className="chat-hero-sections">
+            <div className="chat-hero-section">
+              <h3 className="chat-hero-section-title">新手入门</h3>
+              <p className="chat-hero-section-desc">了解 Solana、Phantom 钱包与基础链上操作。</p>
+            </div>
+            <div className="chat-hero-section">
+              <h3 className="chat-hero-section-title">进阶用户</h3>
+              <p className="chat-hero-section-desc">组合分析、资产配置建议与 DeFi 探索。</p>
+            </div>
+          </div>
           <div className="chat-warn-banner" role="alert">
             <span className="chat-warn-icon">⚠</span>
-            <span>请勿向未支持的链或错误合约地址充值；错链资产可能无法找回。</span>
+            <span>仅支持 Solana 链。请勿向未支持的链或错误合约地址充值；错链资产可能无法找回。</span>
           </div>
         </div>
       )}
 
-      {recommended.length > 0 && (
+      {empty && !userId && (
+        <div className="prompt-block">
+          <div className="prompt-block-title">Try an example</div>
+          <ul className="prompt-list" aria-label="示例问题">
+            {GUEST_EXAMPLE_PROMPTS.map((text) => (
+              <li key={text}>
+                <button
+                  type="button"
+                  className="prompt-list-item"
+                  disabled={loading}
+                  onClick={() => navigate('/login?from=/chat')}
+                >
+                  {text}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {userId && recommended.length > 0 && (
         <div className="prompt-block">
           <div className="prompt-block-title">试试这些</div>
           <ul className="prompt-list" aria-label="推荐问题">
@@ -229,13 +271,7 @@ export function Chat() {
                   type="button"
                   className="prompt-list-item"
                   disabled={loading}
-                  onClick={() => {
-                    if (!userId) {
-                      requestConnectWallet('请先连接钱包后再使用推荐问题。');
-                      return;
-                    }
-                    void submitMessage(p.text);
-                  }}
+                  onClick={() => void submitMessage(p.text)}
                 >
                   {p.text}
                 </button>
@@ -310,6 +346,7 @@ export function Chat() {
           title="新会话"
           onClick={() => {
             setSessionId(undefined);
+            setActiveSessionId(undefined);
             setMessages([]);
             clearStoredTradingSessionId();
           }}

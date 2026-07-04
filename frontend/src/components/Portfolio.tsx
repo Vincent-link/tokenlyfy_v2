@@ -124,13 +124,13 @@ export function Portfolio() {
     return (
       <div className="panel muted dark-panel">
         <p>请先连接钱包并同步，以查看资产组合。</p>
-        <p className="subtle">只需连接 EVM 或 Solana 其中一种即可。</p>
+        <p className="subtle">请安装 Phantom 扩展并点击右上角「连接 Phantom」。</p>
       </div>
     );
   }
 
   const chainEntries = Object.entries(byChain);
-  const canDeposit = wallet.address && wallet.ecosystem;
+  const canDeposit = Boolean(wallet.address);
 
   return (
     <div className="panel portfolio-page dark-panel">
@@ -164,10 +164,10 @@ export function Portfolio() {
 
       {showSwap && (
         <div className="portfolio-swap-wrap">
-          {wallet.ecosystem ? (
-            <SwapPanel ecosystem={wallet.ecosystem} />
+          {wallet.address ? (
+            <SwapPanel />
           ) : (
-            <p className="muted">请先连接 EVM 或 Solana 钱包，以打开对应链的兑换引导。</p>
+            <p className="muted">请先连接 Phantom 钱包，以打开 Solana 兑换引导。</p>
           )}
         </div>
       )}
@@ -378,7 +378,7 @@ export function Portfolio() {
       <DepositModal
         open={depositOpen}
         address={wallet.address || ''}
-        chainLabel={wallet.chainLabel || '当前链'}
+        chainLabel="Solana（SOL / SPL）"
         onClose={() => setDepositOpen(false)}
       />
     </div>
