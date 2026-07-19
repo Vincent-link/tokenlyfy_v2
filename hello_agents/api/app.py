@@ -14,7 +14,7 @@ from contextvars import ContextVar
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
-from hello_agents.trading import create_trading_assistant
+from hello_agents.trading import classify_trading_intent, create_trading_assistant
 from hello_agents.wallet import ChainId, Connection, create_default_registry, parse_chain_id
 from hello_agents.wallet.portfolio_serializers import serialize_portfolio_token_rows
 
@@ -371,8 +371,14 @@ def create_app():
         profile = profile_store.get(user_id)
         system_prompt_extra = _trading_system_prompt_extras(profile) if profile else ""
         messages: List[Dict[str, Any]] = list(history) + [{"role": "user", "content": message}]
+
+        # 意图识别：简单操作走快速模型；持仓/配置/风险/策略等走推理模型
+        intent = classify_trading_intent(message, history=history, use_llm=True)
         try:
-            assistant = create_trading_assistant()
+            assistant = create_trading_assistant(
+                use_reasoning=intent.use_reasoning,
+                intent=intent,
+            )
             if system_prompt_extra:
                 assistant._agent.system_prompt = (assistant._agent.system_prompt or "") + "\n\n" + system_prompt_extra
             reply = assistant.run(messages)
@@ -382,9 +388,10 @@ def create_app():
         meta_obj = {
             "quick_actions": ui.get("quick_actions") or [],
             "deposit_card": ui.get("deposit_card"),
+            "intent": intent.to_dict(),
         }
         assistant_meta = json.dumps(meta_obj, ensure_ascii=False) if (
-            meta_obj["quick_actions"] or meta_obj["deposit_card"]
+            meta_obj["quick_actions"] or meta_obj["deposit_card"] or meta_obj.get("intent")
         ) else None
         _storage.append_messages(
             session_id,
@@ -398,6 +405,7 @@ def create_app():
                 "session_id": session_id,
                 "quick_actions": meta_obj["quick_actions"],
                 "deposit_card": meta_obj["deposit_card"],
+                "intent": intent.to_dict(),
             }
         )
 
