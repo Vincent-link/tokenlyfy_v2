@@ -242,7 +242,7 @@ class HelloAgentsLLM:
         if self.provider == "openai":
             return "gpt-3.5-turbo"
         elif self.provider == "deepseek":
-            return "deepseek-chat"
+            return "deepseek-v4-flash"
         elif self.provider == "qwen":
             return "qwen-plus"
         elif self.provider == "modelscope":
@@ -266,7 +266,7 @@ class HelloAgentsLLM:
             if "modelscope" in base_url_lower:
                 return "Qwen/Qwen2.5-72B-Instruct"
             elif "deepseek" in base_url_lower:
-                return "deepseek-chat"
+                return "deepseek-v4-flash"
             elif "dashscope" in base_url_lower:
                 return "qwen-plus"
             elif "moonshot" in base_url_lower:
