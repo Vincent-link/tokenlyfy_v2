@@ -230,71 +230,69 @@ export function Chat() {
   const empty = messages.length === 0;
 
   return (
-    <div className="chat chat-dark">
+    <div className={`chat chat-dark${empty ? ' chat-empty' : ' chat-active'}`}>
+      {/* 豆包式首屏：仅空会话显示问候 + 记忆推荐；一旦发问即消失 */}
       {empty && (
-        <div className="chat-hero">
-          <h2 className="chat-hero-title">Welcome to Tokenlyfy</h2>
-          <p className="chat-hero-sub">
-            你的 Solana 链上 AI 助手。登录后可查询余额、分析持仓、获取兑换与充值指引。
-          </p>
-          <div className="chat-hero-sections">
-            <div className="chat-hero-section">
-              <h3 className="chat-hero-section-title">新手入门</h3>
-              <p className="chat-hero-section-desc">了解 Solana、Phantom 钱包与基础链上操作。</p>
-            </div>
-            <div className="chat-hero-section">
-              <h3 className="chat-hero-section-title">进阶用户</h3>
-              <p className="chat-hero-section-desc">组合分析、资产配置建议与 DeFi 探索。</p>
-            </div>
+        <div className="chat-home">
+          <div className="chat-home-greeting">
+            <h2 className="chat-home-title">有什么我能帮你的吗？</h2>
+            <p className="chat-home-sub">
+              {userId
+                ? '根据你的钱包与历史对话，为你准备了这些问题'
+                : '登录后可查询余额、分析持仓、获取兑换与充值指引'}
+            </p>
           </div>
-          <div className="chat-warn-banner" role="alert">
+
+          {!userId && (
+            <div className="prompt-block prompt-block-home">
+              <div className="prompt-block-title">试试这些问题</div>
+              <ul className="prompt-list prompt-list-pills" aria-label="示例问题">
+                {GUEST_EXAMPLE_PROMPTS.map((text) => (
+                  <li key={text}>
+                    <button
+                      type="button"
+                      className="prompt-list-item"
+                      disabled={loading}
+                      onClick={() => navigate('/login?from=/chat')}
+                    >
+                      {text}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {userId && recommended.length > 0 && (
+            <div className="prompt-block prompt-block-home">
+              <div className="prompt-block-title">为你推荐</div>
+              <ul className="prompt-list prompt-list-pills" aria-label="推荐问题">
+                {recommended.map((p) => (
+                  <li key={p.id}>
+                    <button
+                      type="button"
+                      className="prompt-list-item"
+                      disabled={loading}
+                      onClick={() => void submitMessage(p.text)}
+                    >
+                      {p.text}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {userId && (
+            <ChatHoldingsPreview userId={userId} refreshSignal={portfolioRefreshTick} />
+          )}
+
+          <div className="chat-warn-banner chat-warn-banner-home" role="alert">
             <span className="chat-warn-icon">⚠</span>
-            <span>仅支持 Solana 链。请勿向未支持的链或错误合约地址充值；错链资产可能无法找回。</span>
+            <span>仅支持 Solana 链。请勿向未支持的链或错误合约地址充值。</span>
           </div>
         </div>
       )}
-
-      {empty && !userId && (
-        <div className="prompt-block">
-          <div className="prompt-block-title">Try an example</div>
-          <ul className="prompt-list" aria-label="示例问题">
-            {GUEST_EXAMPLE_PROMPTS.map((text) => (
-              <li key={text}>
-                <button
-                  type="button"
-                  className="prompt-list-item"
-                  disabled={loading}
-                  onClick={() => navigate('/login?from=/chat')}
-                >
-                  {text}
-                </button>
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
-
-      {userId && recommended.length > 0 && (
-        <div className="prompt-block">
-          <div className="prompt-block-title">试试这些</div>
-          <ul className="prompt-list" aria-label="推荐问题">
-            {recommended.map((p) => (
-              <li key={p.id}>
-                <button
-                  type="button"
-                  className="prompt-list-item"
-                  disabled={loading}
-                  onClick={() => void submitMessage(p.text)}
-                >
-                  {p.text}
-                </button>
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
-
-      {userId && <ChatHoldingsPreview userId={userId} refreshSignal={portfolioRefreshTick} />}
 
       <div className="messages messages-dark">
         {!empty &&

@@ -565,6 +565,80 @@ button.sidebar-link-disabled:hover {
   padding-top: 0.5rem;
 }
 
+.chat-empty {
+  justify-content: flex-start;
+}
+
+.chat-home {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: center;
+  max-width: 720px;
+  width: 100%;
+  margin: 0 auto;
+  padding: 1.25rem 0 0.5rem;
+  min-height: 0;
+}
+
+.chat-home-greeting {
+  text-align: center;
+  margin-bottom: 1.25rem;
+}
+
+.chat-home-title {
+  margin: 0 0 0.45rem;
+  font-size: clamp(1.45rem, 3vw, 1.85rem);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+.chat-home-sub {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 0.92rem;
+  line-height: 1.5;
+}
+
+.prompt-block-home {
+  margin-bottom: 1.1rem;
+}
+
+.prompt-block-home .prompt-block-title {
+  text-align: center;
+  text-transform: none;
+  letter-spacing: 0.02em;
+  font-size: 0.82rem;
+  margin-bottom: 0.65rem;
+}
+
+.prompt-list-pills {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  justify-content: center;
+}
+
+.prompt-list-pills .prompt-list-item {
+  width: auto;
+  max-width: 100%;
+  border-radius: 999px;
+  padding: 0.5rem 0.9rem;
+  font-size: 0.84rem;
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.chat-warn-banner-home {
+  margin-top: auto;
+  margin-bottom: 0.5rem;
+}
+
+.chat-active .messages-dark {
+  min-height: 0;
+}
+
 .chat-hero {
   margin-bottom: 1rem;
 }
