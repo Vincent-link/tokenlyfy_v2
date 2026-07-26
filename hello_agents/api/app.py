@@ -191,6 +191,19 @@ _current_request: ContextVar[Any] = ContextVar("current_request", default=None)
 def create_app():
     """创建 FastAPI 应用（延迟导入以允许无 fastapi 环境仅用 trading 库）"""
     try:
+        from dotenv import load_dotenv
+
+        load_dotenv()
+    except Exception:
+        pass
+    try:
+        from hello_agents.core.deepseek_env import apply_deepseek_model_aliases
+
+        apply_deepseek_model_aliases()
+    except Exception:
+        pass
+
+    try:
         from fastapi import FastAPI, Header, Query, Request
         from fastapi.middleware.cors import CORSMiddleware
         from fastapi.responses import JSONResponse

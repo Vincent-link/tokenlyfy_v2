@@ -9,10 +9,21 @@
 """
 
 import sys
+from pathlib import Path
 
 from dotenv import load_dotenv
 
-load_dotenv()
+_ROOT = Path(__file__).resolve().parents[1]
+load_dotenv(_ROOT / ".env")
+load_dotenv()  # 兼容 cwd 下的 .env
+
+try:
+    from hello_agents.core.deepseek_env import apply_deepseek_model_aliases
+
+    for note in apply_deepseek_model_aliases(_ROOT / ".env"):
+        print(f"[deepseek-env] {note}", file=sys.stderr)
+except Exception as e:
+    print(f"[deepseek-env] skip: {e}", file=sys.stderr)
 
 
 def main():

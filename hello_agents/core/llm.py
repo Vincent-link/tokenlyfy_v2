@@ -79,24 +79,14 @@ class HelloAgentsLLM:
         # 验证必要参数
         if not self.model:
             self.model = self._get_default_model()
-        self.model = self._normalize_model_id(self.model)
+        from .deepseek_env import normalize_deepseek_model
+
+        self.model = normalize_deepseek_model(self.model)
         if not all([self.api_key, self.base_url]):
             raise HelloAgentsException("API密钥和服务地址必须被提供或在.env文件中定义。")
 
         # 创建OpenAI客户端
         self._client = self._create_client()
-
-    @staticmethod
-    def _normalize_model_id(model: Optional[str]) -> Optional[str]:
-        """将已弃用的 DeepSeek 模型名映射到当前支持的 V4 ID。"""
-        if not model:
-            return model
-        aliases = {
-            "deepseek-chat": "deepseek-v4-flash",
-            "deepseek-reasoner": "deepseek-v4-pro",
-        }
-        mapped = aliases.get(model.strip())
-        return mapped or model
 
     def _auto_detect_provider(self, api_key: Optional[str], base_url: Optional[str]) -> str:
         """
