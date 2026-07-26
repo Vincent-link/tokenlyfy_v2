@@ -1,9 +1,8 @@
-import { NavLink, useNavigate } from 'react-router-dom';
+import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { SidebarHistory } from './SidebarHistory';
 import { useTradingContext } from '../context/TradingContext';
 
 const nav = [
-  { to: '/chat', label: '首页', end: true, icon: '⌂', requireLogin: false },
   { to: '/portfolio', label: '投资组合', end: false, icon: '◈', requireLogin: true },
   { to: '/arena', label: '交易竞技场', end: false, icon: '▣', requireLogin: false },
   { to: '/points', label: '积分', end: false, icon: '◇', requireLogin: false },
@@ -12,8 +11,10 @@ const nav = [
 ];
 
 export function AppSidebar() {
-  const { isLoggedIn, startNewChat } = useTradingContext();
+  const { isLoggedIn, startNewChat, activeSessionId } = useTradingContext();
   const navigate = useNavigate();
+  const { pathname } = useLocation();
+  const onChat = pathname === '/chat' || pathname === '/';
 
   const goLogin = (from: string) => {
     navigate(`/login?from=${encodeURIComponent(from)}`);
@@ -28,14 +29,17 @@ export function AppSidebar() {
         <span className="sidebar-title">Tokenlyfy</span>
       </div>
 
-      <button type="button" className="sidebar-new-chat" onClick={() => startNewChat()}>
-        <span className="sidebar-icon" aria-hidden>
-          ✎
-        </span>
-        新对话
-      </button>
-
       <nav className="sidebar-nav" aria-label="主导航">
+        <button
+          type="button"
+          className={`sidebar-link sidebar-new-chat-link${!activeSessionId && onChat ? ' active' : ''}`}
+          onClick={() => startNewChat()}
+        >
+          <span className="sidebar-icon" aria-hidden>
+            ✎
+          </span>
+          新对话
+        </button>
         {nav.map((item) => {
           if (item.requireLogin && !isLoggedIn) {
             return (
