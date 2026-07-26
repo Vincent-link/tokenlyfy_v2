@@ -47,9 +47,22 @@ def get_reasoning_max_turns() -> int:
         return 12
 
 
+_DEEPSEEK_MODEL_ALIASES = {
+    "deepseek-chat": "deepseek-v4-flash",
+    "deepseek-reasoner": "deepseek-v4-pro",
+}
+
+
+def _normalize_deepseek_model(model: str | None) -> str | None:
+    if not model:
+        return model
+    return _DEEPSEEK_MODEL_ALIASES.get(model.strip(), model.strip())
+
+
 def get_fast_model_id() -> str | None:
-    """简单意图模型；空则用 LLM_MODEL_ID。"""
-    return (os.getenv("LLM_FAST_MODEL_ID") or os.getenv("LLM_MODEL_ID") or "").strip() or None
+    """简单意图模型；空则用 LLM_MODEL_ID。旧 deepseek-chat 自动映射为 v4-flash。"""
+    raw = (os.getenv("LLM_FAST_MODEL_ID") or os.getenv("LLM_MODEL_ID") or "").strip() or None
+    return _normalize_deepseek_model(raw)
 
 
 def _is_deepseek_env() -> bool:
@@ -65,13 +78,14 @@ def get_reasoning_model_id() -> str | None:
     优先 LLM_REASONING_MODEL_ID；
     DeepSeek 未显式配置时默认 deepseek-v4-pro；
     其它环境回退 LLM_MODEL_ID。
+    旧 deepseek-reasoner / deepseek-chat 会映射到 V4。
     """
     explicit = (os.getenv("LLM_REASONING_MODEL_ID") or "").strip()
     if explicit:
-        return explicit
+        return _normalize_deepseek_model(explicit)
     if _is_deepseek_env():
         return "deepseek-v4-pro"
-    return (os.getenv("LLM_MODEL_ID") or "").strip() or None
+    return _normalize_deepseek_model((os.getenv("LLM_MODEL_ID") or "").strip() or None)
 
 
 def reasoning_model_configured() -> bool:
