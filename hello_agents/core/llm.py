@@ -79,6 +79,9 @@ class HelloAgentsLLM:
         # 验证必要参数
         if not self.model:
             self.model = self._get_default_model()
+        from .deepseek_env import normalize_deepseek_model
+
+        self.model = normalize_deepseek_model(self.model)
         if not all([self.api_key, self.base_url]):
             raise HelloAgentsException("API密钥和服务地址必须被提供或在.env文件中定义。")
 
@@ -242,7 +245,7 @@ class HelloAgentsLLM:
         if self.provider == "openai":
             return "gpt-3.5-turbo"
         elif self.provider == "deepseek":
-            return "deepseek-chat"
+            return "deepseek-v4-flash"
         elif self.provider == "qwen":
             return "qwen-plus"
         elif self.provider == "modelscope":
@@ -266,7 +269,7 @@ class HelloAgentsLLM:
             if "modelscope" in base_url_lower:
                 return "Qwen/Qwen2.5-72B-Instruct"
             elif "deepseek" in base_url_lower:
-                return "deepseek-chat"
+                return "deepseek-v4-flash"
             elif "dashscope" in base_url_lower:
                 return "qwen-plus"
             elif "moonshot" in base_url_lower:

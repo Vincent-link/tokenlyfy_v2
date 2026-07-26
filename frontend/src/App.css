@@ -14,9 +14,29 @@
 /* ----- shell ----- */
 .app-shell {
   display: flex;
-  min-height: 100vh;
+  height: 100vh;
+  max-height: 100vh;
+  overflow: hidden;
   background: var(--bg);
   color: var(--text);
+}
+
+/* 豆包式：左侧固定栏，仅主区滚动 */
+.app-sidebar {
+  width: 260px;
+  flex-shrink: 0;
+  height: 100vh;
+  position: fixed;
+  left: 0;
+  top: 0;
+  background: var(--bg-elevated);
+  border-right: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  padding: 0.85rem 0.65rem 0.75rem;
+  min-height: 0;
+  overflow: hidden;
+  z-index: 30;
 }
 
 .app-main-column {
@@ -24,17 +44,10 @@
   display: flex;
   flex-direction: column;
   min-width: 0;
-}
-
-.app-sidebar {
-  width: 248px;
-  flex-shrink: 0;
-  background: var(--bg-elevated);
-  border-right: 1px solid var(--border);
-  display: flex;
-  flex-direction: column;
-  padding: 1rem 0.65rem;
-  min-height: 0;
+  height: 100vh;
+  overflow: hidden;
+  margin-left: 260px;
+  width: calc(100% - 260px);
 }
 
 .sidebar-brand {
@@ -61,6 +74,16 @@
   display: flex;
   flex-direction: column;
   gap: 0.2rem;
+  flex-shrink: 0;
+}
+
+.sidebar-new-chat-link {
+  width: 100%;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  font: inherit;
+  text-align: left;
 }
 
 .sidebar-link {
@@ -148,16 +171,32 @@ button.sidebar-link-disabled:hover {
   background: rgba(255, 255, 255, 0.06);
 }
 
-/* heyelsa 风格：可折叠历史 + 时间分组 */
+/* 豆包式：历史对话固定在左侧，占满剩余高度并可独立滚动 */
 .sidebar-history {
-  margin-top: 0.5rem;
-  padding-top: 0.5rem;
+  margin-top: 0.65rem;
+  padding-top: 0.55rem;
   border-top: 1px solid var(--border);
-  flex: 1;
+  flex: 1 1 auto;
   min-height: 0;
   display: flex;
   flex-direction: column;
   overflow: hidden;
+}
+
+.sidebar-history-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0.25rem 0.5rem 0.45rem;
+  flex-shrink: 0;
+}
+
+.sidebar-history-title {
+  font-size: 0.78rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+  text-transform: none;
 }
 
 .sidebar-history-toggle {
@@ -194,11 +233,12 @@ button.sidebar-link-disabled:hover {
 }
 
 .sidebar-history-scroll {
-  flex: 1;
-  min-height: 0;
+  flex: 1 1 auto;
+  min-height: 120px;
   overflow-y: auto;
-  margin-top: 0.35rem;
+  overscroll-behavior: contain;
   padding-right: 2px;
+  scrollbar-width: thin;
 }
 
 .sidebar-history-hint {
@@ -225,7 +265,9 @@ button.sidebar-link-disabled:hover {
 }
 
 .sidebar-history-item {
-  display: block;
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
   width: 100%;
   text-align: left;
   border: none;
@@ -237,8 +279,19 @@ button.sidebar-link-disabled:hover {
   border-radius: 8px;
   cursor: pointer;
   overflow: hidden;
+}
+
+.sidebar-history-item-icon {
+  flex-shrink: 0;
+  opacity: 0.55;
+  font-size: 0.75rem;
+}
+
+.sidebar-history-item-text {
+  overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  min-width: 0;
 }
 
 .sidebar-history-item:hover {
@@ -419,6 +472,7 @@ button.sidebar-link-disabled:hover {
   display: flex;
   flex-direction: column;
   min-height: 0;
+  overflow: auto;
   padding: 0 1rem 1rem;
   max-width: 900px;
   width: 100%;
@@ -496,6 +550,80 @@ button.sidebar-link-disabled:hover {
   flex-direction: column;
   min-height: 0;
   padding-top: 0.5rem;
+}
+
+.chat-empty {
+  justify-content: flex-start;
+}
+
+.chat-home {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: center;
+  max-width: 720px;
+  width: 100%;
+  margin: 0 auto;
+  padding: 1.25rem 0 0.5rem;
+  min-height: 0;
+}
+
+.chat-home-greeting {
+  text-align: center;
+  margin-bottom: 1.25rem;
+}
+
+.chat-home-title {
+  margin: 0 0 0.45rem;
+  font-size: clamp(1.45rem, 3vw, 1.85rem);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+.chat-home-sub {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 0.92rem;
+  line-height: 1.5;
+}
+
+.prompt-block-home {
+  margin-bottom: 1.1rem;
+}
+
+.prompt-block-home .prompt-block-title {
+  text-align: center;
+  text-transform: none;
+  letter-spacing: 0.02em;
+  font-size: 0.82rem;
+  margin-bottom: 0.65rem;
+}
+
+.prompt-list-pills {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  justify-content: center;
+}
+
+.prompt-list-pills .prompt-list-item {
+  width: auto;
+  max-width: 100%;
+  border-radius: 999px;
+  padding: 0.5rem 0.9rem;
+  font-size: 0.84rem;
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.chat-warn-banner-home {
+  margin-top: auto;
+  margin-bottom: 0.5rem;
+}
+
+.chat-active .messages-dark {
+  min-height: 0;
 }
 
 .chat-hero {
@@ -1569,30 +1697,75 @@ button.sidebar-link-disabled:hover {
 
 @media (max-width: 768px) {
   .app-shell {
-    flex-direction: column;
+    flex-direction: row;
+    height: 100vh;
   }
 
   .app-sidebar {
+    position: fixed;
+    left: 0;
+    top: 0;
+    width: min(280px, 82vw);
+    height: 100vh;
+    flex-direction: column;
+    flex-wrap: nowrap;
+    border-right: 1px solid var(--border);
+    border-bottom: none;
+    transform: translateX(0);
+    z-index: 40;
+  }
+
+  .app-main-column {
+    margin-left: 0;
     width: 100%;
-    flex-direction: row;
-    flex-wrap: wrap;
-    border-right: none;
-    border-bottom: 1px solid var(--border);
+  }
+
+  /* 小屏仍保留左侧历史栏（窄一点），主区自适应 */
+  .app-sidebar {
+    width: 220px;
+  }
+
+  .app-main-column {
+    margin-left: 220px;
+    width: calc(100% - 220px);
   }
 
   .sidebar-nav {
-    flex-direction: row;
-    flex-wrap: wrap;
+    flex-direction: column;
+    flex-wrap: nowrap;
     width: 100%;
   }
 
   .sidebar-recent {
-    display: none;
+    display: block;
   }
 
   .sidebar-footer {
     width: 100%;
-    justify-content: center;
+    justify-content: flex-start;
+  }
+}
+
+@media (max-width: 560px) {
+  .app-sidebar {
+    width: 100%;
+    height: auto;
+    max-height: 42vh;
+    position: sticky;
+    border-right: none;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .app-shell {
+    flex-direction: column;
+    height: 100vh;
+  }
+
+  .app-main-column {
+    margin-left: 0;
+    width: 100%;
+    flex: 1;
+    min-height: 0;
   }
 }
 

@@ -80,10 +80,13 @@ LLM_BASE_URL=https://api.openai.com/v1
 ### DeepSeek
 
 ```bash
-LLM_MODEL_ID=deepseek-chat
+LLM_MODEL_ID=deepseek-v4-flash
+LLM_REASONING_MODEL_ID=deepseek-v4-pro
 LLM_API_KEY=sk-your_deepseek_api_key_here
 LLM_BASE_URL=https://api.deepseek.com
 ```
+
+当前 API 仅支持 `deepseek-v4-flash` / `deepseek-v4-pro`。若 `.env` 仍写旧名 `deepseek-chat` / `deepseek-reasoner`，框架会自动映射到上述 V4 模型。
 
 **获取API密钥**: [DeepSeek Platform](https://platform.deepseek.com/)
 

@@ -19,7 +19,6 @@ export function SidebarHistory({ variant = 'sidebar' }: SidebarHistoryProps) {
     historyRefreshTick,
     continueChatSession,
   } = useTradingContext();
-  const [expanded, setExpanded] = useState(true);
   const [sessions, setSessions] = useState<ChatSessionRow[]>([]);
   const [loading, setLoading] = useState(false);
 
@@ -54,7 +53,14 @@ export function SidebarHistory({ variant = 'sidebar' }: SidebarHistoryProps) {
         </div>
       );
     }
-    return null;
+    return (
+      <section className="sidebar-history" aria-label="历史对话">
+        <div className="sidebar-history-header">
+          <span className="sidebar-history-title">历史对话</span>
+        </div>
+        <p className="sidebar-history-hint">登录后可查看历史对话</p>
+      </section>
+    );
   }
 
   const listBody = (
@@ -80,7 +86,10 @@ export function SidebarHistory({ variant = 'sidebar' }: SidebarHistoryProps) {
                     title={title}
                     onClick={() => openSession(s.session_id)}
                   >
-                    {title}
+                    <span className="sidebar-history-item-icon" aria-hidden>
+                      ◌
+                    </span>
+                    <span className="sidebar-history-item-text">{title}</span>
                   </button>
                 </li>
               );
@@ -102,18 +111,10 @@ export function SidebarHistory({ variant = 'sidebar' }: SidebarHistoryProps) {
 
   return (
     <section className="sidebar-history" aria-label="历史对话">
-      <button
-        type="button"
-        className="sidebar-history-toggle"
-        aria-expanded={expanded}
-        onClick={() => setExpanded((v) => !v)}
-      >
-        <span className="sidebar-history-toggle-label">历史</span>
-        <span className={`sidebar-history-chevron${expanded ? ' open' : ''}`} aria-hidden>
-          ›
-        </span>
-      </button>
-      {expanded && <div className="sidebar-history-scroll">{listBody}</div>}
+      <div className="sidebar-history-header">
+        <span className="sidebar-history-title">历史对话</span>
+      </div>
+      <div className="sidebar-history-scroll">{listBody}</div>
     </section>
   );
 }

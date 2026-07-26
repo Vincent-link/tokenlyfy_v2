@@ -16,6 +16,10 @@ export interface TradingContextValue {
   onResumeConsumed: () => void;
   /** 从历史进入对话并恢复该 session */
   continueChatSession: (sessionId: string) => void;
+  /** 侧栏「新对话」：清空当前会话并回到聊天页 */
+  startNewChat: () => void;
+  /** 递增后 Chat 清空本地消息（配合 startNewChat） */
+  newChatTick: number;
   /** 重新同步链上资产（需已 Web3 登录） */
   syncWalletNow: () => Promise<void>;
   /** 签名登录成功后回调 */
