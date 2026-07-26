@@ -19,6 +19,7 @@ export function TradingProvider({ children }: { children: ReactNode }) {
   const [resumeSessionId, setResumeSessionId] = useState<string | undefined>();
   const [activeSessionId, setActiveSessionId] = useState<string | undefined>(undefined);
   const [historyRefreshTick, setHistoryRefreshTick] = useState(0);
+  const [newChatTick, setNewChatTick] = useState(0);
 
   const bumpHistoryRefresh = useCallback(() => {
     setHistoryRefreshTick((n) => n + 1);
@@ -75,6 +76,14 @@ export function TradingProvider({ children }: { children: ReactNode }) {
     [navigate],
   );
 
+  const startNewChat = useCallback(() => {
+    clearStoredTradingSessionId();
+    setActiveSessionId(undefined);
+    setResumeSessionId(undefined);
+    setNewChatTick((n) => n + 1);
+    navigate('/chat');
+  }, [navigate]);
+
   const value = useMemo<TradingContextValue>(
     () => ({
       userId,
@@ -87,6 +96,8 @@ export function TradingProvider({ children }: { children: ReactNode }) {
       resumeSessionId,
       onResumeConsumed: resumeConsumed,
       continueChatSession,
+      startNewChat,
+      newChatTick,
       syncWalletNow: syncNow,
       onWeb3Login: handleLinked,
     }),
@@ -99,6 +110,8 @@ export function TradingProvider({ children }: { children: ReactNode }) {
       resumeSessionId,
       resumeConsumed,
       continueChatSession,
+      startNewChat,
+      newChatTick,
       syncNow,
       handleLinked,
     ],

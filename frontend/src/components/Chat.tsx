@@ -41,7 +41,8 @@ function shouldRetryChatWithoutSession(err: unknown): boolean {
 
 export function Chat() {
   const navigate = useNavigate();
-  const { userId, resumeSessionId, onResumeConsumed, setActiveSessionId, bumpHistoryRefresh } = useTradingContext();
+  const { userId, resumeSessionId, onResumeConsumed, setActiveSessionId, bumpHistoryRefresh, newChatTick } =
+    useTradingContext();
   const wallet = useActiveWalletConnection();
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState('');
@@ -52,10 +53,22 @@ export function Chat() {
   const [depositOpen, setDepositOpen] = useState(false);
   const bottomRef = useRef<HTMLDivElement>(null);
   const lastUserIdRef = useRef<string | undefined>(undefined);
+  const lastNewChatTickRef = useRef(newChatTick);
 
   useEffect(() => {
     setActiveSessionId(sessionId);
   }, [sessionId, setActiveSessionId]);
+
+  useEffect(() => {
+    if (newChatTick === lastNewChatTickRef.current) return;
+    lastNewChatTickRef.current = newChatTick;
+    if (newChatTick <= 0) return;
+    clearStoredTradingSessionId();
+    setSessionId(undefined);
+    setMessages([]);
+    setInput('');
+    setActiveSessionId(undefined);
+  }, [newChatTick, setActiveSessionId]);
 
   useEffect(() => {
     if (!userId) {
