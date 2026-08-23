@@ -1,16 +1,23 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useTradingContext } from '../context/TradingContext';
 import { useWeb3Login } from '../hooks/useWeb3Login';
-import { SOLANA_CHAIN_VISUAL } from '../lib/chainVisual';
 
-/** heyelsa 风格登录页：左品牌 + 右 Phantom Web3 签名登录 */
+/** Solana Wallet Standard login: Phantom, Backpack and compatible wallets. */
 export function LoginPage() {
   const navigate = useNavigate();
   const [params] = useSearchParams();
   const from = params.get('from') || '/chat';
   const { isLoggedIn, authReady, onWeb3Login } = useTradingContext();
-  const { loginWithSignature, signingIn, connectingWallet, loginError } = useWeb3Login();
+  const {
+    loginWithSignature,
+    signingIn,
+    connectingWallet,
+    connectingWalletName,
+    loginError,
+    availableWallets,
+  } = useWeb3Login();
+  const [activeWallet, setActiveWallet] = useState<string | null>(null);
 
   useEffect(() => {
     if (authReady && isLoggedIn) {
@@ -18,12 +25,14 @@ export function LoginPage() {
     }
   }, [authReady, isLoggedIn, from, navigate]);
 
-  const handlePhantomLogin = async () => {
-    const res = await loginWithSignature();
+  const handleWalletLogin = async (walletName?: string) => {
+    setActiveWallet(walletName ?? null);
+    const res = await loginWithSignature(walletName);
     if (res) {
       onWeb3Login?.(res.userId);
       navigate(from.startsWith('/') ? from : '/chat', { replace: true });
     }
+    setActiveWallet(null);
   };
 
   const busy = signingIn || connectingWallet;
@@ -36,27 +45,50 @@ export function LoginPage() {
           <span className="login-brand-icon">◉</span>
         </div>
         <div className="login-brand-copy">
-          <span className="login-brand-tag">Tokenlyfy · Solana AI 交易助手</span>
-          <h1 className="login-brand-title">在数字金融中找准你的路径</h1>
+          <span className="login-brand-tag">Noa · Solana 链上交易助手</span>
+          <h1 className="login-brand-title">更有把握地探索和交易链上资产</h1>
           <p className="login-brand-desc">
-            用 AI 助手探索 Solana 链上资产：查余额、配置组合、兑换说明与充值引导。连接 Phantom 并签名，证明钱包归属。
+            Noa 帮你探索 Solana 资产、理解风险、核对报价和准备交易；每笔交易仍由你在钱包中确认并签名。
           </p>
         </div>
       </div>
 
       <div className="login-page-right">
         <h2 className="login-form-title">Welcome</h2>
-        <p className="login-form-sub">使用 Phantom 钱包签名登录（Web3）</p>
+        <p className="login-form-sub">使用 Solana 钱包签名登录（不发交易、不消耗 Gas）</p>
 
-        <button
-          type="button"
-          className="login-wallet-btn login-wallet-btn-phantom"
-          disabled={busy}
-          onClick={() => void handlePhantomLogin()}
-        >
-          <img src={SOLANA_CHAIN_VISUAL.logoUrl} alt="" width={22} height={22} className="login-wallet-icon" />
-          {signingIn ? '等待 Phantom 签名…' : connectingWallet ? '连接中…' : 'Connect Phantom Wallet'}
-        </button>
+        {(availableWallets.length > 0 ? availableWallets : []).map(({ adapter }) => (
+          <button
+            key={adapter.name}
+            type="button"
+            className="login-wallet-btn login-wallet-btn-phantom"
+            disabled={busy}
+            onClick={() => void handleWalletLogin(adapter.name)}
+          >
+            <img src={adapter.icon} alt="" width={22} height={22} className="login-wallet-icon" />
+            {activeWallet === adapter.name && signingIn
+              ? `等待 ${adapter.name} 签名…`
+              : connectingWalletName === adapter.name
+                ? `连接 ${adapter.name}…`
+                : `Connect ${adapter.name}`}
+          </button>
+        ))}
+
+        {availableWallets.length === 0 && (
+          <>
+            <button
+              type="button"
+              className="login-wallet-btn login-wallet-btn-phantom"
+              disabled={busy}
+              onClick={() => void handleWalletLogin('Phantom')}
+            >
+              {connectingWalletName === 'Phantom' ? '正在检测 Phantom…' : '重新检测 Phantom'}
+            </button>
+            <p className="subtle small">
+              未检测到钱包插件。请先安装并启用 Phantom 或 Backpack，解锁后刷新页面再试。
+            </p>
+          </>
+        )}
 
         {loginError && (
           <p className="wallet-connect-error small login-form-error" role="alert" style={{ whiteSpace: 'pre-wrap' }}>
@@ -66,19 +98,11 @@ export function LoginPage() {
 
         <p className="login-form-divider">OR CONTINUE WITH</p>
         <p className="login-form-note subtle small">
-          当前仅支持 Solana · Phantom。签名后签发会话 token，未签名无法访问投资组合与历史对话。
+          当前仅支持 Solana，兼容 Phantom、Backpack 及 Wallet Standard 钱包。登录签名不是链上交易。
         </p>
 
         <p className="login-form-legal subtle small">
-          继续即表示你同意我们的{' '}
-          <Link to="/settings" className="login-link">
-            服务条款
-          </Link>{' '}
-          与{' '}
-          <Link to="/settings" className="login-link">
-            隐私政策
-          </Link>
-          。
+          当前为测试版本；继续即表示你了解链上交易风险，所有交易仍需钱包确认签名。
         </p>
 
         <Link to="/chat" className="login-skip subtle small">
