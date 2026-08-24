@@ -23,15 +23,32 @@ from .rag_tool import RAGTool
 from .note_tool import NoteTool
 from .terminal_tool import TerminalTool
 from .protocol_tools import MCPTool, A2ATool, ANPTool
-from .bfcl_evaluation_tool import BFCLEvaluationTool
-from .gaia_evaluation_tool import GAIAEvaluationTool
-from .llm_judge_tool import LLMJudgeTool
-from .win_rate_tool import WinRateTool
 from .crypto_tools import (
     CryptoMarketTool, FearGreedTool, TechnicalIndicatorTool, FuturesDataTool,
     get_crypto_price, get_fear_greed, get_technical, get_futures_data,
     get_crypto_analysis,
 )
+
+# 评估类工具依赖较重（datasets / huggingface_hub 等），延迟导入以免拖垮交易 API 启动
+def __getattr__(name: str):
+    if name == "BFCLEvaluationTool":
+        from .bfcl_evaluation_tool import BFCLEvaluationTool
+
+        return BFCLEvaluationTool
+    if name == "GAIAEvaluationTool":
+        from .gaia_evaluation_tool import GAIAEvaluationTool
+
+        return GAIAEvaluationTool
+    if name == "LLMJudgeTool":
+        from .llm_judge_tool import LLMJudgeTool
+
+        return LLMJudgeTool
+    if name == "WinRateTool":
+        from .win_rate_tool import WinRateTool
+
+        return WinRateTool
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
 
 __all__ = [
     "SearchTool",

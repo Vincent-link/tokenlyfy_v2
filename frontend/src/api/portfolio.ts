@@ -54,3 +54,72 @@ export function getWalletPortfolio(
     { 'x-user-id': userId },
   );
 }
+
+/** Phase 2.4：Solana 近期链上活动 */
+export interface WalletActivityRow {
+  id: string;
+  type: string;
+  detail: string;
+  status: string;
+  signature: string;
+  explorer_url: string;
+  block_time?: number | null;
+  time?: string | null;
+  err?: boolean;
+  source?: 'noa_assisted' | 'external' | 'imported' | 'mixed';
+  source_label?: string;
+  asset_deltas?: { mint: string; symbol: string; amount: string }[];
+  fee_lamports?: number;
+}
+
+export interface PortfolioTokenAnalytics {
+  mint: string;
+  symbol: string;
+  source: 'noa_assisted' | 'external' | 'imported' | 'mixed';
+  cost_basis_status: 'complete' | 'partial' | 'unknown' | 'not_applicable';
+  known_quantity: number;
+  unknown_quantity: number;
+  average_cost_usd?: number | null;
+  current_price_usd?: number | null;
+  cost_basis_usd?: number | null;
+  unrealized_pnl_usd?: number | null;
+  realized_pnl_usd: number;
+  pnl_percent?: number | null;
+}
+
+export interface PortfolioAnalytics {
+  method: 'weighted_average';
+  history_transaction_count: number;
+  history_complete: boolean;
+  disclaimer: string;
+  summary: {
+    realized_pnl_usd: number;
+    unrealized_pnl_usd: number;
+    known_cost_position_value_usd: number;
+    noa_assisted_position_value_usd: number;
+    external_position_value_usd: number;
+  };
+  tokens: PortfolioTokenAnalytics[];
+}
+
+export interface WalletActivitiesResponse {
+  ok: boolean;
+  user_id?: string;
+  address?: string | null;
+  activities?: WalletActivityRow[];
+  analytics?: PortfolioAnalytics;
+  error?: string;
+}
+
+export function getWalletActivities(
+  userId: string,
+  limit = 20,
+  options?: { signal?: AbortSignal },
+): Promise<WalletActivitiesResponse> {
+  return apiGet<WalletActivitiesResponse>(
+    '/wallet/activities',
+    { user_id: userId, limit },
+    { 'x-user-id': userId },
+    options,
+  );
+}

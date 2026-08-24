@@ -131,15 +131,31 @@ class ToolRegistry:
             tool = self._tools[name]
             try:
                 typed = self._convert_parameter_types(name, arguments)
-                return tool.run(typed)
+                result = tool.run(typed)
+                if isinstance(result, str) and result.lstrip().startswith("错误"):
+                    _logger.warning("tool_execute_failed name=%s result_type=declared_error", name)
+                return result
             except Exception as e:
+                _logger.warning(
+                    "tool_execute_failed name=%s exception_type=%s",
+                    name,
+                    type(e).__name__,
+                )
                 return f"错误：执行工具 '{name}' 时发生异常: {str(e)}"
         if name in self._functions:
             func = self._functions[name]["func"]
             try:
                 inp = arguments.get("input", str(arguments))
-                return func(inp)
+                result = func(inp)
+                if isinstance(result, str) and result.lstrip().startswith("错误"):
+                    _logger.warning("tool_execute_failed name=%s result_type=declared_error", name)
+                return result
             except Exception as e:
+                _logger.warning(
+                    "tool_execute_failed name=%s exception_type=%s",
+                    name,
+                    type(e).__name__,
+                )
                 return f"错误：执行工具 '{name}' 时发生异常: {str(e)}"
         return f"错误：未找到名为 '{name}' 的工具。"
 

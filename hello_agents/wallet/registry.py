@@ -70,9 +70,8 @@ def create_default_registry() -> ChainFetcherRegistry:
 
     reg = ChainFetcherRegistry()
 
-    solana_rpc = os.getenv("SOLANA_RPC_URL")
-    if solana_rpc:
-        reg.register(SolanaBalanceFetcher(rpc_url=solana_rpc))
+    solana_rpc = os.getenv("SOLANA_RPC_URL") or "https://api.mainnet-beta.solana.com"
+    reg.register(SolanaBalanceFetcher(rpc_url=solana_rpc))
 
     for chain_id, env_key in [
         (ChainId.ETHEREUM, "ETHEREUM_RPC_URL"),

@@ -2,6 +2,11 @@ export interface PhantomProvider {
   isPhantom?: boolean;
   connect: (opts?: { onlyIfTrusted?: boolean }) => Promise<{ publicKey: { toBase58: () => string } }>;
   disconnect: () => Promise<void>;
+  signMessage?: (
+    message: Uint8Array,
+    display?: 'utf8' | 'hex',
+  ) => Promise<Uint8Array | { signature: Uint8Array; publicKey?: { toBase58: () => string } }>;
+  signTransaction?: (transaction: unknown) => Promise<unknown>;
   publicKey?: { toBase58: () => string } | null;
 }
 
@@ -9,11 +14,11 @@ export function getPhantomProvider(): PhantomProvider | null {
   if (typeof window === 'undefined') return null;
   const w = window as Window & {
     phantom?: { solana?: PhantomProvider };
-    solana?: PhantomProvider;
   };
-  const p = w.phantom?.solana ?? w.solana ?? null;
+  // Never fall back to window.solana: Backpack and other wallets may inject it.
+  const p = w.phantom?.solana ?? null;
   if (!p) return null;
-  if (p.isPhantom === false) return null;
+  if (p.isPhantom !== true) return null;
   return p;
 }
 

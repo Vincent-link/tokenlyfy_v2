@@ -3,7 +3,7 @@ import { useWallet } from '@solana/wallet-adapter-react';
 import { clearStoredTradingSessionId, clearWeb3Auth } from '../lib/tradingUserId';
 
 /**
- * Phantom 断开时清除 Web3 登录态；不再仅凭公钥自动 POST /wallet/link。
+ * 当前 Solana 钱包断开时清除 Web3 登录态；不再仅凭公钥自动登录。
  */
 export function useWalletLinkSync(onClear: () => void): { syncNow: () => Promise<void> } {
   const { connected } = useWallet();

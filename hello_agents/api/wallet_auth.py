@@ -3,16 +3,25 @@
 from __future__ import annotations
 
 import secrets
+import hashlib
+import json
+import os
+from http.cookies import SimpleCookie
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, Iterable, Optional, Tuple
+from urllib.parse import urlsplit
 
 import base58
 from nacl.exceptions import BadSignatureError
 from nacl.signing import VerifyKey
 
-NONCE_TTL_MINUTES = int(__import__("os").getenv("WALLET_AUTH_NONCE_TTL_MINUTES", "10"))
-SESSION_TTL_DAYS = int(__import__("os").getenv("WALLET_AUTH_SESSION_TTL_DAYS", "7"))
-APP_NAME = __import__("os").getenv("WALLET_AUTH_APP_NAME", "Tokenlyfy")
+NONCE_TTL_MINUTES = int(os.getenv("WALLET_AUTH_NONCE_TTL_MINUTES", "10"))
+SESSION_TTL_DAYS = int(os.getenv("WALLET_AUTH_SESSION_TTL_DAYS", "7"))
+APP_NAME = os.getenv("WALLET_AUTH_APP_NAME", "Noa")
+SIWS_STATEMENT = os.getenv(
+    "WALLET_AUTH_STATEMENT",
+    "Sign in to Noa. This request does not trigger a blockchain transaction or gas fee.",
+)
 
 
 def _utc_now() -> datetime:
@@ -23,19 +32,33 @@ def _iso(dt: datetime) -> str:
     return dt.isoformat()
 
 
-def build_sign_in_message(address: str, nonce: str, origin: str = "", chain_id: str = "solana:mainnet") -> str:
-    """SIWS 风格登录文案；前后端必须签名同一字符串。"""
-    issued_at = _iso(_utc_now())
-    origin_line = origin.strip() or "https://tokenlyfy.local"
-    return (
-        f"{APP_NAME} wants you to sign in with your Solana account:\n"
+def build_sign_in_message(
+    address: str,
+    nonce: str,
+    origin: str = "",
+    chain_id: str = "solana:mainnet",
+    *,
+    issued_at: str | None = None,
+    expiration_time: str | None = None,
+    statement: str = SIWS_STATEMENT,
+) -> str:
+    """Build the canonical legacy SIWS message matching Wallet Standard fields."""
+    origin_line = origin.strip().rstrip("/") or "https://noa.local"
+    domain = urlsplit(origin_line).netloc or origin_line
+    issued = issued_at or _iso(_utc_now())
+    message = (
+        f"{domain} wants you to sign in with your Solana account:\n"
         f"{address}\n\n"
+        f"{statement}\n\n"
         f"URI: {origin_line}\n"
         f"Version: 1\n"
         f"Chain ID: {chain_id}\n"
         f"Nonce: {nonce}\n"
-        f"Issued At: {issued_at}"
+        f"Issued At: {issued}"
     )
+    if expiration_time:
+        message += f"\nExpiration Time: {expiration_time}"
+    return message
 
 
 def verify_solana_signature(address: str, message: str, signature_b58: str) -> bool:
@@ -56,7 +79,8 @@ def verify_solana_signature(address: str, message: str, signature_b58: str) -> b
 
 
 def new_nonce() -> str:
-    return secrets.token_urlsafe(16)
+    # SIWS nonce ABNF is alphanumeric and at least 8 characters.
+    return secrets.token_hex(12)
 
 
 def new_auth_token() -> str:
@@ -66,8 +90,10 @@ def new_auth_token() -> str:
 class WalletAuthStore:
     """nonce 与 session 持久化（SQLite）。"""
 
-    def __init__(self, storage: Any):
+    def __init__(self, storage: Any, allowed_origins: Optional[Iterable[str]] = None):
         self._s = storage
+        configured = allowed_origins or _origins_from_env()
+        self._allowed_origins = {_normalise_origin(value) for value in configured if value}
         self._init_schema()
 
     def _init_schema(self) -> None:
@@ -88,6 +114,18 @@ class WalletAuthStore:
                     expires_at TEXT NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS idx_wallet_auth_sessions_user ON wallet_auth_sessions(user_id);
+                CREATE TABLE IF NOT EXISTS wallet_auth_challenges (
+                    challenge_id TEXT PRIMARY KEY,
+                    address TEXT NOT NULL,
+                    nonce TEXT NOT NULL,
+                    message TEXT NOT NULL,
+                    sign_in_input TEXT NOT NULL,
+                    origin TEXT NOT NULL,
+                    expires_at TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_wallet_auth_challenges_address
+                    ON wallet_auth_challenges(address, created_at);
                 """
             )
             conn.commit()
@@ -96,49 +134,123 @@ class WalletAuthStore:
         now = _iso(_utc_now())
         with self._s._connect() as conn:
             conn.execute("DELETE FROM wallet_auth_nonces WHERE expires_at < ?", (now,))
+            conn.execute("DELETE FROM wallet_auth_challenges WHERE expires_at < ?", (now,))
             conn.execute("DELETE FROM wallet_auth_sessions WHERE expires_at < ?", (now,))
             conn.commit()
 
-    def create_nonce(self, address: str, origin: str = "") -> Dict[str, str]:
+    def create_nonce(self, address: str, origin: str = "") -> Dict[str, Any]:
         self._purge_expired()
         addr = address.strip()
+        if not addr:
+            raise ValueError("缺少 Solana 钱包地址")
+        try:
+            if len(base58.b58decode(addr)) != 32:
+                raise ValueError
+        except ValueError as exc:
+            raise ValueError("Solana 钱包地址格式无效") from exc
+        origin_value = self._validated_origin(origin)
         nonce = new_nonce()
-        message = build_sign_in_message(addr, nonce, origin=origin)
+        challenge_id = secrets.token_urlsafe(18)
+        now = _utc_now()
+        issued_at = _iso(now)
         expires = _utc_now() + timedelta(minutes=NONCE_TTL_MINUTES)
+        expiration_time = _iso(expires)
+        chain_id = os.getenv("WALLET_AUTH_CHAIN_ID", "solana:mainnet")
+        domain = urlsplit(origin_value).netloc
+        sign_in_input = {
+            "domain": domain,
+            "address": addr,
+            "statement": SIWS_STATEMENT,
+            "uri": origin_value,
+            "version": "1",
+            "chainId": chain_id,
+            "nonce": nonce,
+            "issuedAt": issued_at,
+            "expirationTime": expiration_time,
+        }
+        message = build_sign_in_message(
+            addr,
+            nonce,
+            origin=origin_value,
+            chain_id=chain_id,
+            issued_at=issued_at,
+            expiration_time=expiration_time,
+        )
         with self._s._connect() as conn:
             conn.execute(
                 """
-                INSERT OR REPLACE INTO wallet_auth_nonces (address, nonce, message, expires_at)
-                VALUES (?, ?, ?, ?)
+                INSERT INTO wallet_auth_challenges (
+                    challenge_id, address, nonce, message, sign_in_input, origin,
+                    expires_at, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (addr, nonce, message, _iso(expires)),
+                (
+                    challenge_id,
+                    addr,
+                    nonce,
+                    message,
+                    json.dumps(sign_in_input, ensure_ascii=False),
+                    origin_value,
+                    expiration_time,
+                    issued_at,
+                ),
             )
             conn.commit()
-        return {"address": addr, "nonce": nonce, "message": message, "expires_at": _iso(expires)}
+        return {
+            "address": addr,
+            "nonce": nonce,
+            "message": message,
+            "challenge_id": challenge_id,
+            "request_id": challenge_id,
+            "sign_in_input": sign_in_input,
+            "expires_at": expiration_time,
+        }
 
-    def validate_signed_message(self, address: str, message: str) -> bool:
+    def validate_signed_message(self, address: str, message: str, *, challenge_id: str = "") -> bool:
         """确认 message 与未过期 nonce 记录一致。"""
         self._purge_expired()
         addr = address.strip()
         with self._s._connect() as conn:
-            row = conn.execute(
-                "SELECT message, expires_at FROM wallet_auth_nonces WHERE address = ?",
-                (addr,),
-            ).fetchone()
+            if challenge_id:
+                row = conn.execute(
+                    """
+                    SELECT message, expires_at FROM wallet_auth_challenges
+                    WHERE challenge_id = ? AND address = ?
+                    """,
+                    (challenge_id, addr),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    """
+                    SELECT message, expires_at FROM wallet_auth_challenges
+                    WHERE address = ? AND message = ? ORDER BY created_at DESC LIMIT 1
+                    """,
+                    (addr, message or ""),
+                ).fetchone()
         if not row:
             return False
         if row["expires_at"] < _iso(_utc_now()):
             return False
         return (row["message"] or "") == (message or "")
 
-    def consume_nonce(self, address: str) -> None:
+    def consume_nonce(self, address: str, *, challenge_id: str = "") -> None:
         with self._s._connect() as conn:
-            conn.execute("DELETE FROM wallet_auth_nonces WHERE address = ?", (address.strip(),))
+            if challenge_id:
+                conn.execute(
+                    "DELETE FROM wallet_auth_challenges WHERE challenge_id = ? AND address = ?",
+                    (challenge_id, address.strip()),
+                )
+            else:
+                conn.execute(
+                    "DELETE FROM wallet_auth_challenges WHERE address = ?",
+                    (address.strip(),),
+                )
             conn.commit()
 
     def create_session(self, user_id: str, address: str) -> Dict[str, str]:
         self._purge_expired()
         token = new_auth_token()
+        stored_token = _token_digest(token)
         now = _utc_now()
         expires = now + timedelta(days=SESSION_TTL_DAYS)
         with self._s._connect() as conn:
@@ -147,7 +259,7 @@ class WalletAuthStore:
                 INSERT INTO wallet_auth_sessions (token, user_id, address, created_at, expires_at)
                 VALUES (?, ?, ?, ?, ?)
                 """,
-                (token, user_id, address.strip(), _iso(now), _iso(expires)),
+                (stored_token, user_id, address.strip(), _iso(now), _iso(expires)),
             )
             conn.commit()
         return {"auth_token": token, "expires_at": _iso(expires)}
@@ -159,14 +271,20 @@ class WalletAuthStore:
         with self._s._connect() as conn:
             row = conn.execute(
                 "SELECT token, user_id, address, expires_at FROM wallet_auth_sessions WHERE token = ?",
-                (token.strip(),),
+                (_token_digest(token.strip()),),
             ).fetchone()
+            # Backward compatibility for sessions created before hashing-at-rest.
+            if not row:
+                row = conn.execute(
+                    "SELECT token, user_id, address, expires_at FROM wallet_auth_sessions WHERE token = ?",
+                    (token.strip(),),
+                ).fetchone()
         if not row:
             return None
         if row["expires_at"] < _iso(_utc_now()):
             return None
         return {
-            "token": row["token"],
+            "token": token.strip(),
             "user_id": row["user_id"],
             "address": row["address"],
             "expires_at": row["expires_at"],
@@ -174,8 +292,25 @@ class WalletAuthStore:
 
     def revoke_token(self, token: str) -> None:
         with self._s._connect() as conn:
-            conn.execute("DELETE FROM wallet_auth_sessions WHERE token = ?", (token.strip(),))
+            conn.execute(
+                "DELETE FROM wallet_auth_sessions WHERE token IN (?, ?)",
+                (_token_digest(token.strip()), token.strip()),
+            )
             conn.commit()
+
+    def _validated_origin(self, origin: str) -> str:
+        value = _normalise_origin(origin)
+        if not value:
+            if self._allowed_origins:
+                return sorted(self._allowed_origins)[0]
+            raise ValueError("缺少登录来源 origin")
+        parts = urlsplit(value)
+        is_loopback = parts.hostname in {"localhost", "127.0.0.1", "::1"}
+        if parts.scheme != "https" and not (parts.scheme == "http" and is_loopback):
+            raise ValueError("钱包登录仅允许 HTTPS 或本机 localhost")
+        if self._allowed_origins and value not in self._allowed_origins:
+            raise ValueError("登录来源不在服务端允许列表")
+        return value
 
 
 def extract_bearer_token(headers: Any) -> Optional[str]:
@@ -187,7 +322,19 @@ def extract_bearer_token(headers: Any) -> Optional[str]:
         if len(parts) == 2 and parts[0].lower() == "bearer":
             return parts[1].strip()
     token = headers.get("x-auth-token")
-    return str(token).strip() if token else None
+    if token:
+        return str(token).strip()
+    cookie_header = headers.get("cookie") or headers.get("Cookie")
+    if cookie_header:
+        try:
+            cookies = SimpleCookie()
+            cookies.load(str(cookie_header))
+            session_cookie = cookies.get("tokenlyfy_session")
+            if session_cookie and session_cookie.value:
+                return session_cookie.value.strip()
+        except Exception:
+            return None
+    return None
 
 
 def require_auth_user(headers: Any, auth_store: WalletAuthStore) -> Tuple[Optional[str], Optional[str]]:
@@ -197,8 +344,24 @@ def require_auth_user(headers: Any, auth_store: WalletAuthStore) -> Tuple[Option
     """
     token = extract_bearer_token(headers)
     if not token:
-        return None, "缺少登录凭证，请先使用 Phantom 签名登录"
+        return None, "缺少登录凭证，请先使用 Solana 钱包签名登录"
     session = auth_store.get_session(token)
     if not session:
         return None, "登录已过期或无效，请重新签名登录"
     return session["user_id"], None
+
+
+def _normalise_origin(value: str) -> str:
+    return str(value or "").strip().rstrip("/")
+
+
+def _origins_from_env() -> list[str]:
+    raw = os.getenv(
+        "WALLET_AUTH_ALLOWED_ORIGINS",
+        "http://localhost:5173,http://127.0.0.1:5173,https://tokenlyfy.local",
+    )
+    return [item.strip() for item in raw.split(",") if item.strip()]
+
+
+def _token_digest(token: str) -> str:
+    return "sha256:" + hashlib.sha256(token.encode("utf-8")).hexdigest()

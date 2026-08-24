@@ -6,10 +6,10 @@ import {
   clearLegacyAuthStorage,
   clearStoredTradingSessionId,
   clearWeb3Auth,
-  hasWeb3Auth,
   setStoredTradingUserId,
 } from '../lib/tradingUserId';
 import { getWalletAuthSession } from '../api/wallet';
+import { postWalletAuthLogout } from '../api/wallet';
 
 /** 全局交易/登录上下文（包裹路由，供 LoginPage 与 MainLayout 共用） */
 export function TradingProvider({ children }: { children: ReactNode }) {
@@ -20,19 +20,18 @@ export function TradingProvider({ children }: { children: ReactNode }) {
   const [activeSessionId, setActiveSessionId] = useState<string | undefined>(undefined);
   const [historyRefreshTick, setHistoryRefreshTick] = useState(0);
   const [newChatTick, setNewChatTick] = useState(0);
+  const [portfolioRefreshTick, setPortfolioRefreshTick] = useState(0);
 
   const bumpHistoryRefresh = useCallback(() => {
     setHistoryRefreshTick((n) => n + 1);
   }, []);
 
+  const bumpPortfolioRefresh = useCallback(() => {
+    setPortfolioRefreshTick((n) => n + 1);
+  }, []);
+
   useEffect(() => {
     clearLegacyAuthStorage();
-    if (!hasWeb3Auth()) {
-      clearWeb3Auth();
-      setUserId(undefined);
-      setAuthReady(true);
-      return;
-    }
     getWalletAuthSession()
       .then((r) => {
         if (r.ok && r.user_id) {
@@ -56,6 +55,7 @@ export function TradingProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const handleClear = useCallback(() => {
+    void postWalletAuthLogout().catch(() => undefined);
     clearWeb3Auth();
     clearStoredTradingSessionId();
     setUserId(undefined);
@@ -93,6 +93,8 @@ export function TradingProvider({ children }: { children: ReactNode }) {
       setActiveSessionId,
       historyRefreshTick,
       bumpHistoryRefresh,
+      portfolioRefreshTick,
+      bumpPortfolioRefresh,
       resumeSessionId,
       onResumeConsumed: resumeConsumed,
       continueChatSession,
@@ -100,6 +102,7 @@ export function TradingProvider({ children }: { children: ReactNode }) {
       newChatTick,
       syncWalletNow: syncNow,
       onWeb3Login: handleLinked,
+      logout: handleClear,
     }),
     [
       userId,
@@ -107,6 +110,8 @@ export function TradingProvider({ children }: { children: ReactNode }) {
       activeSessionId,
       historyRefreshTick,
       bumpHistoryRefresh,
+      portfolioRefreshTick,
+      bumpPortfolioRefresh,
       resumeSessionId,
       resumeConsumed,
       continueChatSession,
@@ -114,6 +119,7 @@ export function TradingProvider({ children }: { children: ReactNode }) {
       newChatTick,
       syncNow,
       handleLinked,
+      handleClear,
     ],
   );
 

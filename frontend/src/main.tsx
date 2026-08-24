@@ -3,8 +3,11 @@ import { createRoot } from 'react-dom/client';
 import App from './App';
 import './index.css';
 
-const projectId = import.meta.env.VITE_WALLETCONNECT_PROJECT_ID;
-console.log('[Tokenlyfy] main.tsx loaded', projectId ? 'has project id' : 'no project id');
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    void navigator.serviceWorker.register('/sw.js');
+  });
+}
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

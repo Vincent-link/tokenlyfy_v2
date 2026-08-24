@@ -4,7 +4,7 @@ export interface TradingContextValue {
   userId?: string;
   /** 会话校验是否完成（避免闪烁） */
   authReady: boolean;
-  /** 已完成 Web3 签名登录（非仅 Phantom 连接） */
+  /** 已完成 Web3 签名登录（非仅钱包连接） */
   isLoggedIn: boolean;
   /** 当前聊天页激活的 session_id（侧栏高亮） */
   activeSessionId?: string;
@@ -12,6 +12,9 @@ export interface TradingContextValue {
   /** 递增后刷新侧栏历史列表 */
   historyRefreshTick: number;
   bumpHistoryRefresh: () => void;
+  /** 递增后使 Portfolio 重新拉取（如 swap 成功后） */
+  portfolioRefreshTick: number;
+  bumpPortfolioRefresh: () => void;
   resumeSessionId?: string;
   onResumeConsumed: () => void;
   /** 从历史进入对话并恢复该 session */
@@ -24,6 +27,8 @@ export interface TradingContextValue {
   syncWalletNow: () => Promise<void>;
   /** 签名登录成功后回调 */
   onWeb3Login?: (userId: string) => void;
+  /** 清除本地登录态 */
+  logout: () => void;
 }
 
 export const TradingContext = createContext<TradingContextValue | null>(null);

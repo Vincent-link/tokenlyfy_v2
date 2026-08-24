@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import time
 from typing import Any, Dict, List, Optional, Tuple
 
 import requests
@@ -23,6 +24,7 @@ JUPITER_TOKEN_LIST_URLS = (
     "https://token.jup.ag/strict",
     "https://cache.jup.ag/tokens/strict.json",
 )
+JUPITER_TOKENS_V2_DEFAULT_URL = "https://api.jup.ag/tokens/v2"
 
 # Jupiter 未收录时的 SOL 图标
 FALLBACK_SOL_LOGO_URI = (
@@ -30,6 +32,7 @@ FALLBACK_SOL_LOGO_URI = (
 )
 
 _jupiter_tokens_memo: Optional[Dict[str, Dict[str, str]]] = None
+_jupiter_v2_lookup_attempted: set[str] = set()
 
 
 def _lamports_to_sol(lamports: int) -> str:
@@ -73,10 +76,16 @@ def _jupiter_token_meta() -> Dict[str, Dict[str, str]]:
                     logo = x.get("logoURI") or x.get("logo_uri") or ""
                     sym = x.get("symbol") or ""
                     name = x.get("name") or ""
+                    decimals_raw = x.get("decimals")
+                    try:
+                        decimals = str(int(decimals_raw)) if decimals_raw is not None else ""
+                    except (TypeError, ValueError):
+                        decimals = ""
                     out[addr] = {
                         "symbol": sym,
                         "name": name,
                         "logo_uri": logo if isinstance(logo, str) else "",
+                        "decimals": decimals,
                     }
                 if out:
                     break
@@ -92,6 +101,75 @@ def _jupiter_token_meta() -> Dict[str, Dict[str, str]]:
                 out[mint]["name"] = sym
     _jupiter_tokens_memo = out
     return out
+
+
+def _enrich_jupiter_token_meta_for_mints(
+    meta: Dict[str, Dict[str, str]],
+    mints: List[str],
+) -> Dict[str, Dict[str, str]]:
+    """用 Tokens V2 按持仓 mint 补齐 strict 列表缺失的名称、符号和图标。
+
+    Tokens V2 的 search 支持逗号分隔的精确 mint；单钱包批量查询可避免逐币请求，
+    并通过进程内 attempted 集合避免 60 秒资产轮询反复消耗 Jupiter 配额。
+    """
+    candidates: List[str] = []
+    for mint in dict.fromkeys(mints):
+        if not mint or mint in _jupiter_v2_lookup_attempted:
+            continue
+        current = meta.get(mint) or {}
+        if not current.get("symbol") or not current.get("name") or not current.get("logo_uri"):
+            candidates.append(mint)
+    if not candidates:
+        return meta
+
+    base_url = (
+        os.getenv("JUPITER_TOKENS_V2_URL") or JUPITER_TOKENS_V2_DEFAULT_URL
+    ).rstrip("/")
+    api_key = (os.getenv("JUPITER_API_KEY") or "").strip()
+    headers = {"x-api-key": api_key} if api_key else {}
+    for index in range(0, len(candidates), 50):
+        chunk = candidates[index : index + 50]
+        try:
+            response = requests.get(
+                f"{base_url}/search",
+                params={"query": ",".join(chunk)},
+                headers=headers,
+                timeout=15,
+            )
+            response.raise_for_status()
+            payload = response.json()
+            if not isinstance(payload, list):
+                continue
+            for raw in payload:
+                if not isinstance(raw, dict):
+                    continue
+                mint = str(raw.get("id") or raw.get("address") or "").strip()
+                if mint not in chunk:
+                    continue
+                current = dict(meta.get(mint) or {})
+                symbol = str(raw.get("symbol") or "").strip()
+                name = str(raw.get("name") or symbol).strip()
+                logo = str(
+                    raw.get("icon") or raw.get("logoURI") or raw.get("logo_uri") or ""
+                ).strip()
+                if symbol:
+                    current["symbol"] = symbol
+                if name:
+                    current["name"] = name
+                if logo:
+                    current["logo_uri"] = logo
+                decimals_raw = raw.get("decimals")
+                if decimals_raw is not None:
+                    try:
+                        current["decimals"] = str(int(decimals_raw))
+                    except (TypeError, ValueError):
+                        pass
+                meta[mint] = current
+            _jupiter_v2_lookup_attempted.update(chunk)
+        except Exception:
+            # 元数据失败不应阻断余额；下次刷新仍可重试。
+            continue
+    return meta
 
 
 def _jupiter_prices_usd(mints: List[str]) -> Dict[str, float]:
@@ -178,6 +256,10 @@ class SolanaBalanceFetcher(ChainBalanceFetcher):
     def __init__(self, rpc_url: str, timeout: int = 15):
         self._rpc_url = rpc_url.rstrip("/")
         self._timeout = timeout
+        try:
+            self._rpc_retries = max(0, min(int(os.getenv("SOLANA_RPC_RETRIES", "2")), 4))
+        except ValueError:
+            self._rpc_retries = 2
         self._enable_usd = os.environ.get("SOLANA_PORTFOLIO_USD", "1").strip() not in (
             "0",
             "false",
@@ -189,16 +271,35 @@ class SolanaBalanceFetcher(ChainBalanceFetcher):
         return ChainId.SOLANA
 
     def _rpc(self, method: str, params: List[Any]) -> Any:
-        resp = requests.post(
-            self._rpc_url,
-            json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params},
-            timeout=self._timeout,
-        )
-        resp.raise_for_status()
-        data = resp.json()
-        if "error" in data:
-            raise RuntimeError(data["error"].get("message", str(data["error"])))
-        return data.get("result")
+        attempts = self._rpc_retries + 1
+        last_error = "网络错误"
+        for attempt in range(attempts):
+            try:
+                resp = requests.post(
+                    self._rpc_url,
+                    json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params},
+                    timeout=self._timeout,
+                )
+                if resp.status_code == 429 or resp.status_code >= 500:
+                    last_error = f"HTTP {resp.status_code}"
+                    if attempt + 1 < attempts:
+                        time.sleep(0.25 * (2**attempt))
+                        continue
+                resp.raise_for_status()
+                data = resp.json()
+                if "error" in data:
+                    error = data["error"]
+                    message = error.get("message", str(error)) if isinstance(error, dict) else str(error)
+                    raise RuntimeError(f"Solana RPC 返回错误：{message}")
+                return data.get("result")
+            except RuntimeError:
+                raise
+            except (requests.RequestException, ValueError) as exc:
+                # 不把 RPC URL 写进工具结果；付费 RPC 常把 API key 放在 query 中。
+                last_error = type(exc).__name__
+                if attempt + 1 < attempts:
+                    time.sleep(0.25 * (2**attempt))
+        raise RuntimeError(f"Solana RPC 暂时不可用（连续 {attempts} 次请求失败：{last_error}）")
 
     def _collect_spl_accounts(self, owner: str) -> List[Tuple[str, int, int]]:
         rows: List[Tuple[str, int, int]] = []
@@ -233,6 +334,7 @@ class SolanaBalanceFetcher(ChainBalanceFetcher):
             logo_uri=native_logo,
         )
         merged = _merge_token_rows(self._collect_spl_accounts(address))
+        meta = _enrich_jupiter_token_meta_for_mints(meta, list(merged))
 
         mints_for_price: List[str] = [WSOL_MINT]
         mints_for_price.extend(m for m in merged if m != WSOL_MINT)

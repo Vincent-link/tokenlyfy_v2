@@ -1,0 +1,13 @@
+.git
+.venv
+.pytest_cache
+**/__pycache__
+*.pyc
+.env
+frontend/node_modules
+frontend/dist
+frontend/*.tsbuildinfo
+memory_data/*.db
+memory_data/*.db-*
+profile.stats
+nohup.out

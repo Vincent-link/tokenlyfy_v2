@@ -1,53 +1,139 @@
-import { Link } from 'react-router-dom';
+import { useEffect, useRef, useState } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { useWallet } from '@solana/wallet-adapter-react';
 import { SOLANA_CHAIN_VISUAL } from '../lib/chainVisual';
 import { useTradingContext } from '../context/TradingContext';
 import { clusterLabel, isDevnet } from '../lib/solanaCluster';
+import { useSolanaWalletConnect } from '../hooks/useSolanaWalletConnect';
+import {
+  addressFromTradingUserId,
+  getWalletSessionConnectionState,
+} from '../lib/walletAuthStorage';
 
 /** heyelsa 风格顶栏：未登录显示 Login；已登录显示缩写地址 */
 export function UnifiedWalletBar() {
-  const { publicKey, connected, disconnect } = useWallet();
-  const { isLoggedIn, userId } = useTradingContext();
+  const { publicKey, connected, disconnect, wallet } = useWallet();
+  const { isLoggedIn, userId, logout } = useTradingContext();
+  const { connectWallet, connecting, connectError } = useSolanaWalletConnect();
+  const navigate = useNavigate();
+  const location = useLocation();
+  const [copyFeedback, setCopyFeedback] = useState<string | null>(null);
+  const copyFeedbackTimerRef = useRef<number | null>(null);
+
+  useEffect(() => () => {
+    if (copyFeedbackTimerRef.current !== null) {
+      window.clearTimeout(copyFeedbackTimerRef.current);
+    }
+  }, []);
+
+  const showCopyFeedback = (message: string) => {
+    setCopyFeedback(message);
+    if (copyFeedbackTimerRef.current !== null) {
+      window.clearTimeout(copyFeedbackTimerRef.current);
+    }
+    copyFeedbackTimerRef.current = window.setTimeout(() => {
+      setCopyFeedback(null);
+      copyFeedbackTimerRef.current = null;
+    }, 1800);
+  };
 
   const copy = async (text: string) => {
     try {
       await navigator.clipboard.writeText(text);
+      showCopyFeedback('地址已复制');
+    } catch {
+      showCopyFeedback('复制失败，请手动复制');
+    }
+  };
+
+  const logoutAndDisconnect = async () => {
+    logout();
+    try {
+      await disconnect();
     } catch {
       /* ignore */
     }
   };
 
-  if (isLoggedIn && connected && publicKey && userId) {
-    const pk = publicKey.toBase58();
+  const reconnectWallet = async () => {
+    try {
+      await connectWallet();
+    } catch {
+      /* connectError is rendered as the button title */
+    }
+  };
+
+  if (isLoggedIn && userId) {
+    const sessionAddress = addressFromTradingUserId(userId) ?? userId;
+    const walletAddress = publicKey?.toBase58();
+    const connectionState = getWalletSessionConnectionState(userId, walletAddress, connected);
+    const walletLabel =
+      connectionState === 'connected'
+        ? wallet?.adapter.name ?? '已连接'
+        : connectionState === 'mismatch'
+          ? '账户不一致'
+          : '待连接';
+    const connectedLabel = `Solana · ${walletLabel}`;
     return (
-      <div className="wallet-pill">
-        <span className="wallet-pill-chain-badge" title="Phantom · 已登录">
+      <>
+        {copyFeedback && (
+          <div className="app-copy-toast" role="status" aria-live="polite">
+            <span aria-hidden>✓</span> {copyFeedback}
+          </div>
+        )}
+        <div className="wallet-pill">
+        <span
+          className={`wallet-pill-chain-badge wallet-${connectionState}`}
+          title={
+            connectionState === 'connected'
+              ? `${connectedLabel} · 已连接`
+              : connectionState === 'mismatch'
+                ? '当前钱包地址与签名登录地址不一致，不能交易'
+                : '登录会话有效，但浏览器钱包尚未连接'
+          }
+        >
           <img className="wallet-pill-chain-icon" src={SOLANA_CHAIN_VISUAL.logoUrl} alt="" width={18} height={18} />
-          <span className="wallet-pill-chain-label">Phantom</span>
+          <span className="wallet-pill-chain-label">{connectedLabel}</span>
         </span>
         {isDevnet() && (
           <span className="wallet-pill-devnet subtle small" title="Solana Devnet">
             {clusterLabel()}
           </span>
         )}
-        <span className="wallet-pill-addr" title={pk}>
-          {pk.slice(0, 4)}…{pk.slice(-4)}
+        <span className="wallet-pill-addr" title={sessionAddress}>
+          {sessionAddress.slice(0, 4)}…{sessionAddress.slice(-4)}
         </span>
-        <button type="button" className="wallet-pill-icon" onClick={() => copy(pk)} aria-label="复制地址">
+        <button type="button" className="wallet-pill-icon" onClick={() => copy(sessionAddress)} aria-label="复制地址">
           ⧉
         </button>
-        <button type="button" className="wallet-pill-disconnect" onClick={() => disconnect()}>
-          断开
+        {connectionState === 'disconnected' && (
+          <button
+            type="button"
+            className="wallet-pill-connect"
+            disabled={connecting}
+            onClick={() => void reconnectWallet()}
+            title={connectError || '连接已登录的 Solana 钱包'}
+          >
+            {connecting ? '连接中…' : '连接钱包'}
+          </button>
+        )}
+        <button type="button" className="wallet-pill-disconnect" onClick={() => void logoutAndDisconnect()}>
+          退出
         </button>
-      </div>
+        </div>
+      </>
     );
   }
 
   return (
     <div className="wallet-pill wallet-pill-actions">
-      <Link to="/login" className="btn-primary-sm topbar-login-btn">
+      <button
+        type="button"
+        className="btn-primary-sm topbar-login-btn"
+        onClick={() => navigate(`/login?from=${encodeURIComponent(location.pathname + location.search)}`)}
+      >
         Login
-      </Link>
+      </button>
     </div>
   );
 }

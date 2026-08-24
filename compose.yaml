@@ -1,0 +1,60 @@
+name: noa
+
+services:
+  api:
+    build:
+      context: .
+      dockerfile: deploy/api.Dockerfile
+    restart: unless-stopped
+    environment:
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_BASE_URL: ${LLM_BASE_URL:-https://api.deepseek.com}
+      LLM_MODEL_ID: ${LLM_MODEL_ID:-deepseek-v4-flash}
+      LLM_REASONING_MODEL_ID: ${LLM_REASONING_MODEL_ID:-deepseek-v4-pro}
+      LLM_TIMEOUT: ${LLM_TIMEOUT:-60}
+      SOLANA_RPC_URL: ${SOLANA_RPC_URL:-}
+      JUPITER_API_KEY: ${JUPITER_API_KEY:-}
+      SOLANA_TRADING_ENABLED: ${SOLANA_TRADING_ENABLED:-1}
+      SOLANA_MAX_PRICE_IMPACT_PCT: ${SOLANA_MAX_PRICE_IMPACT_PCT:-3}
+      SOLANA_MAX_ORDER_USD: ${SOLANA_MAX_ORDER_USD:-1000}
+      WALLET_AUTH_ALLOWED_ORIGINS: ${APP_ORIGIN:-http://localhost:8080}
+      TRADING_CORS_ORIGINS: ${APP_ORIGIN:-http://localhost:8080}
+      WALLET_AUTH_COOKIE_SECURE: ${WALLET_AUTH_COOKIE_SECURE:-auto}
+      PRICE_ALERT_MONITOR_ENABLED: ${PRICE_ALERT_MONITOR_ENABLED:-1}
+      PRICE_ALERT_INTERVAL_SECONDS: ${PRICE_ALERT_INTERVAL_SECONDS:-30}
+      PRICE_ALERT_REQUIRED_HITS: ${PRICE_ALERT_REQUIRED_HITS:-2}
+      SOLANA_ACTIVITY_ENRICH_LIMIT: ${SOLANA_ACTIVITY_ENRICH_LIMIT:-12}
+      SOLANA_ACTIVITY_ENRICH_WORKERS: ${SOLANA_ACTIVITY_ENRICH_WORKERS:-4}
+      TOKENLYFY_REFERRAL_ACCOUNT: ${TOKENLYFY_REFERRAL_ACCOUNT:-}
+      TOKENLYFY_REFERRAL_FEE_BPS: ${TOKENLYFY_REFERRAL_FEE_BPS:-0}
+      USER_PROFILE_DB_PATH: /app/memory_data/user_profiles.db
+    volumes:
+      - tokenlyfy_data:/app/memory_data
+    expose:
+      - "8000"
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  frontend:
+    build:
+      context: .
+      dockerfile: deploy/frontend.Dockerfile
+      args:
+        VITE_API_URL: /api
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "${APP_PORT:-8080}:8080"
+
+volumes:
+  tokenlyfy_data:

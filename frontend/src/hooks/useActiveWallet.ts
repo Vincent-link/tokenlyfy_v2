@@ -1,6 +1,6 @@
 import { useWallet } from '@solana/wallet-adapter-react';
 
-/** 当前 Phantom / Solana 连接（用于展示与充值引导） */
+/** 当前 Wallet Standard / Solana 连接（用于展示与充值引导） */
 export function useActiveWalletConnection() {
   const { publicKey, connected } = useWallet();
 

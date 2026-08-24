@@ -49,7 +49,7 @@ export function SidebarHistory({ variant = 'sidebar' }: SidebarHistoryProps) {
     if (isPage) {
       return (
         <div className="history-page-empty muted">
-          请先完成 Phantom 签名登录，以查看历史对话。
+          请先完成 Solana 钱包签名登录，以查看历史对话。
         </div>
       );
     }

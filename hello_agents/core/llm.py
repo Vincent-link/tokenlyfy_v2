@@ -1,7 +1,8 @@
 """HelloAgents统一LLM接口 - 基于OpenAI原生API"""
 
 import os
-from typing import Literal, Optional, Iterator
+from types import SimpleNamespace
+from typing import Any, Callable, Dict, Literal, Optional, Iterator
 from openai import OpenAI
 
 from .exceptions import HelloAgentsException
@@ -320,22 +321,43 @@ class HelloAgentsLLM:
             print(f"❌ 调用LLM API时发生错误: {e}")
             raise HelloAgentsException(f"LLM调用失败: {str(e)}")
 
+    @staticmethod
+    def extract_reasoning_content(message: object) -> str:
+        """从 assistant message 提取 DeepSeek 等模型的 reasoning_content。"""
+        if message is None:
+            return ""
+        raw = getattr(message, "reasoning_content", None)
+        if raw is None and isinstance(message, dict):
+            raw = message.get("reasoning_content")
+        if isinstance(raw, str):
+            return raw.strip()
+        return ""
+
+    def invoke_message(self, messages: list[dict[str, str]], **kwargs):
+        """
+        非流式调用，返回完整 assistant message（含 content / reasoning_content）。
+        """
+        try:
+            create_kwargs = {
+                k: v for k, v in kwargs.items() if k not in ["temperature", "max_tokens"]
+            }
+            response = self._client.chat.completions.create(
+                model=self.model,
+                messages=messages,
+                temperature=kwargs.get("temperature", self.temperature),
+                max_tokens=kwargs.get("max_tokens", self.max_tokens),
+                **create_kwargs,
+            )
+            return response.choices[0].message
+        except Exception as e:
+            raise HelloAgentsException(f"LLM调用失败: {str(e)}")
+
     def invoke(self, messages: list[dict[str, str]], **kwargs) -> str:
         """
         非流式调用LLM，返回完整响应。
         适用于不需要流式输出的场景。
         """
-        try:
-            response = self._client.chat.completions.create(
-                model=self.model,
-                messages=messages,
-                temperature=kwargs.get('temperature', self.temperature),
-                max_tokens=kwargs.get('max_tokens', self.max_tokens),
-                **{k: v for k, v in kwargs.items() if k not in ['temperature', 'max_tokens']}
-            )
-            return response.choices[0].message.content
-        except Exception as e:
-            raise HelloAgentsException(f"LLM调用失败: {str(e)}")
+        return self.invoke_message(messages, **kwargs).content
 
     def invoke_with_tools(
         self,
@@ -354,9 +376,13 @@ class HelloAgentsLLM:
             tool_choice: "auto" | "none" | {"type": "function", "function": {"name": "..."}}
 
         Returns:
-            response.choices[0].message，具有 .content 与 .tool_calls 属性
+            response.choices[0].message，具有 .content 与 .tool_calls 属性；
+            DeepSeek thinking 模式下还可能含 .reasoning_content。
         """
         try:
+            create_kwargs = {
+                k: v for k, v in kwargs.items() if k not in ["temperature", "max_tokens"]
+            }
             response = self._client.chat.completions.create(
                 model=self.model,
                 messages=messages,
@@ -364,11 +390,161 @@ class HelloAgentsLLM:
                 tool_choice=tool_choice,
                 temperature=kwargs.get('temperature', self.temperature),
                 max_tokens=kwargs.get('max_tokens', self.max_tokens),
-                **{k: v for k, v in kwargs.items() if k not in ['temperature', 'max_tokens']}
+                **create_kwargs,
             )
             return response.choices[0].message
         except Exception as e:
             raise HelloAgentsException(f"LLM调用失败: {str(e)}")
+
+    def _invoke_message_stream(
+        self,
+        messages: list[dict],
+        *,
+        on_content: Optional[Callable[[str], None]] = None,
+        on_reasoning: Optional[Callable[[str], None]] = None,
+        cancel_check: Optional[Callable[[], bool]] = None,
+        tools: Optional[list[dict]] = None,
+        tool_choice: Optional[str | dict] = None,
+        **kwargs: Any,
+    ):
+        """原生消费 OpenAI-compatible stream，并重建最终 assistant message。
+
+        content 会在 provider 返回每个 delta 时立即交给 on_content；
+        reasoning_content 仅供内部聚合，不会默认下发给产品界面。
+        """
+        stream = None
+        try:
+            create_kwargs = {
+                key: value
+                for key, value in kwargs.items()
+                if key not in ("temperature", "max_tokens", "stream")
+            }
+            request: Dict[str, Any] = {
+                "model": self.model,
+                "messages": messages,
+                "temperature": kwargs.get("temperature", self.temperature),
+                "max_tokens": kwargs.get("max_tokens", self.max_tokens),
+                "stream": True,
+                **create_kwargs,
+            }
+            if tools is not None:
+                request["tools"] = tools
+                request["tool_choice"] = tool_choice or "auto"
+
+            stream = self._client.chat.completions.create(**request)
+            content_parts: list[str] = []
+            reasoning_parts: list[str] = []
+            tool_parts: Dict[int, Dict[str, str]] = {}
+
+            for chunk in stream:
+                if cancel_check and cancel_check():
+                    close = getattr(stream, "close", None)
+                    if callable(close):
+                        close()
+                    break
+                choices = list(getattr(chunk, "choices", None) or [])
+                if not choices:
+                    continue
+                delta = getattr(choices[0], "delta", None)
+                if delta is None:
+                    continue
+
+                content = getattr(delta, "content", None)
+                if isinstance(content, str) and content:
+                    content_parts.append(content)
+                    if on_content:
+                        on_content(content)
+
+                reasoning = getattr(delta, "reasoning_content", None)
+                if isinstance(reasoning, str) and reasoning:
+                    reasoning_parts.append(reasoning)
+                    if on_reasoning:
+                        on_reasoning(reasoning)
+
+                for fallback_index, call_delta in enumerate(
+                    list(getattr(delta, "tool_calls", None) or [])
+                ):
+                    index = getattr(call_delta, "index", None)
+                    if not isinstance(index, int):
+                        index = fallback_index
+                    slot = tool_parts.setdefault(
+                        index,
+                        {"id": "", "type": "function", "name": "", "arguments": ""},
+                    )
+                    call_id = getattr(call_delta, "id", None)
+                    if isinstance(call_id, str) and call_id:
+                        slot["id"] = call_id
+                    call_type = getattr(call_delta, "type", None)
+                    if isinstance(call_type, str) and call_type:
+                        slot["type"] = call_type
+                    function = getattr(call_delta, "function", None)
+                    name = getattr(function, "name", None) if function is not None else None
+                    arguments = (
+                        getattr(function, "arguments", None) if function is not None else None
+                    )
+                    if isinstance(name, str) and name:
+                        slot["name"] += name
+                    if isinstance(arguments, str) and arguments:
+                        slot["arguments"] += arguments
+
+            tool_calls = [
+                SimpleNamespace(
+                    id=slot["id"] or f"call_{index}",
+                    type=slot["type"] or "function",
+                    function=SimpleNamespace(
+                        name=slot["name"],
+                        arguments=slot["arguments"],
+                    ),
+                )
+                for index, slot in sorted(tool_parts.items())
+            ]
+            return SimpleNamespace(
+                content="".join(content_parts),
+                reasoning_content="".join(reasoning_parts),
+                tool_calls=tool_calls,
+            )
+        except Exception as e:
+            raise HelloAgentsException(f"LLM流式调用失败: {str(e)}") from e
+
+    def invoke_message_stream(
+        self,
+        messages: list[dict],
+        *,
+        on_content: Optional[Callable[[str], None]] = None,
+        on_reasoning: Optional[Callable[[str], None]] = None,
+        cancel_check: Optional[Callable[[], bool]] = None,
+        **kwargs: Any,
+    ):
+        """无工具的 provider-native 流式调用，返回重建后的 assistant message。"""
+        return self._invoke_message_stream(
+            messages,
+            on_content=on_content,
+            on_reasoning=on_reasoning,
+            cancel_check=cancel_check,
+            **kwargs,
+        )
+
+    def invoke_with_tools_stream(
+        self,
+        messages: list[dict],
+        tools: list[dict],
+        tool_choice: str | dict = "auto",
+        *,
+        on_content: Optional[Callable[[str], None]] = None,
+        on_reasoning: Optional[Callable[[str], None]] = None,
+        cancel_check: Optional[Callable[[], bool]] = None,
+        **kwargs: Any,
+    ):
+        """带 tools 的 provider-native 流式调用，并重建增量 tool_calls。"""
+        return self._invoke_message_stream(
+            messages,
+            tools=tools,
+            tool_choice=tool_choice,
+            on_content=on_content,
+            on_reasoning=on_reasoning,
+            cancel_check=cancel_check,
+            **kwargs,
+        )
 
     def stream_invoke(self, messages: list[dict[str, str]], **kwargs) -> Iterator[str]:
         """

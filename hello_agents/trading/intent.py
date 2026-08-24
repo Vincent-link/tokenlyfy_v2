@@ -1,4 +1,8 @@
-"""交易助手意图识别：简单问题走快速模型，复杂分析走推理模型。"""
+"""交易助手意图识别：规则快路径 + 轻量 Qwen（回退 DeepSeek flash）。
+
+正式回复模型由 build_trading_llm 按 use_reasoning 选择 flash / pro；
+本模块的 LLM 路径仅用于模糊意图分类，不调用推理模型。
+"""
 
 from __future__ import annotations
 
@@ -16,6 +20,11 @@ INTENT_GREETING = "greeting"
 INTENT_BALANCE = "balance_query"
 INTENT_DEPOSIT = "deposit"
 INTENT_SWAP = "swap"
+INTENT_QUOTE = "quote"
+INTENT_ASSET_DISCOVERY = "asset_discovery"
+INTENT_TOKEN_DETAIL = "token_detail"
+INTENT_TRANSACTION_STATUS = "transaction_status"
+INTENT_UNSUPPORTED_TRANSFER = "unsupported_transfer"
 INTENT_PORTFOLIO = "portfolio_analysis"
 INTENT_ALLOCATION = "allocation_advice"
 INTENT_RISK = "risk_research"
@@ -28,6 +37,8 @@ COMPLEX_INTENTS = frozenset(
         INTENT_ALLOCATION,
         INTENT_RISK,
         INTENT_STRATEGY,
+        INTENT_ASSET_DISCOVERY,
+        INTENT_TOKEN_DETAIL,
     }
 )
 
@@ -38,10 +49,15 @@ _BALANCE = re.compile(
 )
 _DEPOSIT = re.compile(r"(充值|二维码|收款地址|怎么充|如何充|deposit|top\s*up)", re.I)
 _SWAP = re.compile(
-    r"(换|兑换|兑成|swap|exchange).{0,24}(sol|usdc|usdt|jup)|"
-    r"(sol|usdc|usdt|jup).{0,24}(换|兑换|兑成|swap)",
+    r"(换|兑换|兑成|买|购买|买入|buy|swap|exchange).{0,24}(sol|usdc|usdt|jup)|"
+    r"(sol|usdc|usdt|jup).{0,24}(换|兑换|兑成|买|购买|买入|buy|swap)",
     re.I,
 )
+_QUOTE = re.compile(r"(报价|询价|price\s*quote|quote|预计到账|价格影响)", re.I)
+_DISCOVERY = re.compile(r"(发现|寻找|筛选|推荐).{0,18}(候选|资产|代币|token|币)|(热门|趋势).{0,10}(资产|代币|token|币)", re.I)
+_TOKEN_DETAIL = re.compile(r"(mint\s*[:：]|合约权限|技术检查|token\s*detail|代币详情|这个币)", re.I)
+_TX_STATUS = re.compile(r"(交易状态|交易进度|是否到账|上链了吗|确认了吗|transaction\s*status)", re.I)
+_TRANSFER = re.compile(r"(发送|转账|转给|send|transfer).{0,20}(sol|usdc|usdt|jup|钱包|地址)", re.I)
 _PORTFOLIO = re.compile(
     r"(持仓|组合|portfolio|仓位结构|资产分布|我的币|分析.*(钱包|资产|持仓))",
     re.I,
@@ -96,8 +112,29 @@ def _rule_classify(message: str) -> Optional[IntentResult]:
         return IntentResult(
             INTENT_DEPOSIT, "simple", False, 0.9, "充值/收款", "rules"
         )
+    if _TX_STATUS.search(text):
+        return IntentResult(
+            INTENT_TRANSACTION_STATUS, "simple", False, 0.9, "查询交易状态", "rules"
+        )
+    if _TRANSFER.search(text):
+        return IntentResult(
+            INTENT_UNSUPPORTED_TRANSFER, "simple", False, 0.9, "首版暂不支持转账", "rules"
+        )
+    if _DISCOVERY.search(text):
+        return IntentResult(
+            INTENT_ASSET_DISCOVERY, "complex", True, 0.9, "发现候选资产", "rules"
+        )
+    if _TOKEN_DETAIL.search(text):
+        return IntentResult(
+            INTENT_TOKEN_DETAIL, "complex", True, 0.88, "具体资产技术与市场风险", "rules"
+        )
     # 明确金额的兑换 → 简单执行意图
-    if _SWAP.search(text) and re.search(r"\d+(?:\.\d+)?", text) and len(text) < 80:
+    if (
+        _SWAP.search(text)
+        and re.search(r"\d+(?:\.\d+)?", text)
+        and not _RISK.search(text)
+        and len(text) < 80
+    ):
         return IntentResult(
             INTENT_SWAP, "simple", False, 0.88, "明确兑换指令", "rules"
         )
@@ -105,21 +142,25 @@ def _rule_classify(message: str) -> Optional[IntentResult]:
         return IntentResult(
             INTENT_BALANCE, "simple", False, 0.85, "余额查询", "rules"
         )
+    if _QUOTE.search(text):
+        return IntentResult(
+            INTENT_QUOTE, "simple", False, 0.84, "查询交易报价", "rules"
+        )
 
     # 高置信复杂类
     if _ALLOCATION.search(text):
         return IntentResult(
             INTENT_ALLOCATION, "complex", True, 0.86, "资产配置/调仓建议", "rules"
         )
-    if _RISK.search(text) and (_COMPLEX_HINT.search(text) or len(text) > 20):
-        return IntentResult(
-            INTENT_RISK, "complex", True, 0.84, "风险/买卖研判", "rules"
-        )
     if _PORTFOLIO.search(text) and (
         _COMPLEX_HINT.search(text) or "分析" in text or len(text) > 16
     ):
         return IntentResult(
             INTENT_PORTFOLIO, "complex", True, 0.85, "持仓/组合分析", "rules"
+        )
+    if _RISK.search(text) and (_COMPLEX_HINT.search(text) or len(text) > 20):
+        return IntentResult(
+            INTENT_RISK, "complex", True, 0.84, "风险/买卖研判", "rules"
         )
     if _STRATEGY.search(text) and (_COMPLEX_HINT.search(text) or len(text) > 18):
         return IntentResult(
@@ -132,7 +173,7 @@ def _llm_classify(message: str, history: Optional[List[Dict[str, str]]] = None) 
     if os.getenv("TRADING_INTENT_LLM", "1").lower() in ("0", "false", "no"):
         return None
     try:
-        from hello_agents.core.llm import HelloAgentsLLM
+        from hello_agents.trading.config import build_intent_llm
 
         hist = ""
         for row in (history or [])[-3:]:
@@ -142,7 +183,7 @@ def _llm_classify(message: str, history: Optional[List[Dict[str, str]]] = None) 
                 hist += f"{role}: {content}\n"
         prompt = f"""判断用户交易助手问题的意图与复杂度。只输出 JSON 对象，不要其它文字。
 字段：
-- intent: greeting|balance_query|deposit|swap|portfolio_analysis|allocation_advice|risk_research|strategy_planning|general_qa
+- intent: greeting|balance_query|deposit|swap|quote|asset_discovery|token_detail|transaction_status|unsupported_transfer|portfolio_analysis|allocation_advice|risk_research|strategy_planning|general_qa
 - complexity: simple|complex
 - use_reasoning: true/false（complex 分析/规划/权衡类应为 true；查余额、充值、明确兑换指令为 false）
 - confidence: 0~1
@@ -157,14 +198,29 @@ def _llm_classify(message: str, history: Optional[List[Dict[str, str]]] = None) 
 用户问题：
 {(message or "").strip()[:800]}
 """
-        llm = HelloAgentsLLM(temperature=0.1)
-        raw = (llm.invoke([{"role": "user", "content": prompt}]) or "").strip()
+        # 轻量 Qwen（或回退 DeepSeek flash）；正式回复仍由 build_trading_llm 选 flash/pro
+        llm = build_intent_llm()
+        payload = [{"role": "user", "content": prompt}]
+        try:
+            raw = (llm.invoke(payload, response_format={"type": "json_object"}) or "").strip()
+        except Exception:
+            raw = (llm.invoke(payload) or "").strip()
+        if not raw:
+            raw = (llm.invoke(payload) or "").strip()
         if raw.startswith("```"):
             raw = re.sub(r"^```(?:json)?\s*", "", raw)
             raw = re.sub(r"\s*```$", "", raw)
         m = re.search(r"\{[\s\S]*\}", raw)
         data = json.loads(m.group(0) if m else raw)
         intent = str(data.get("intent") or INTENT_GENERAL).strip()
+        allowed = {
+            INTENT_GREETING, INTENT_BALANCE, INTENT_DEPOSIT, INTENT_SWAP, INTENT_QUOTE,
+            INTENT_ASSET_DISCOVERY, INTENT_TOKEN_DETAIL, INTENT_TRANSACTION_STATUS,
+            INTENT_UNSUPPORTED_TRANSFER, INTENT_PORTFOLIO, INTENT_ALLOCATION,
+            INTENT_RISK, INTENT_STRATEGY, INTENT_GENERAL,
+        }
+        if intent not in allowed:
+            intent = INTENT_GENERAL
         complexity = str(data.get("complexity") or "simple").strip().lower()
         if complexity not in ("simple", "complex"):
             complexity = "complex" if intent in COMPLEX_INTENTS else "simple"

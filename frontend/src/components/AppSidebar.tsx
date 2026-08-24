@@ -3,11 +3,9 @@ import { SidebarHistory } from './SidebarHistory';
 import { useTradingContext } from '../context/TradingContext';
 
 const nav = [
+  { to: '/discover', label: '发现资产', end: false, icon: '✦', requireLogin: false },
   { to: '/portfolio', label: '投资组合', end: false, icon: '◈', requireLogin: true },
-  { to: '/arena', label: '交易竞技场', end: false, icon: '▣', requireLogin: false },
-  { to: '/points', label: '积分', end: false, icon: '◇', requireLogin: false },
-  { to: '/referral', label: '推荐', end: false, icon: '◎', requireLogin: false },
-  { to: '/settings', label: '设置', end: false, icon: '⚙', requireLogin: false },
+  { to: '/alerts', label: '价格提醒', end: false, icon: '♢', requireLogin: true },
 ];
 
 export function AppSidebar() {
@@ -26,7 +24,7 @@ export function AppSidebar() {
         <span className="sidebar-logo" aria-hidden>
           ◉
         </span>
-        <span className="sidebar-title">Tokenlyfy</span>
+        <span className="sidebar-title">Noa</span>
       </div>
 
       <nav className="sidebar-nav" aria-label="主导航">

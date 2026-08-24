@@ -14,8 +14,8 @@ dist/
 downloads/
 eggs/
 .eggs/
-lib/
-lib64/
+/lib/
+/lib64/
 parts/
 sdist/
 var/
@@ -123,6 +123,17 @@ celerybeat.pid
 .env
 .env.local
 .env.*.local
+
+# Local runtimes and generated application state
+.venv/
+frontend/node_modules/
+frontend/dist/
+frontend/*.tsbuildinfo
+memory_data/*.db
+memory_data/*.db-*
+memory_data/session_id
+nohup.out
+profile.stats
 
 # PyPI配置
 .pypirc

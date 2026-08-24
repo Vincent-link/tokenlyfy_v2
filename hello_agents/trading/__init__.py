@@ -4,16 +4,35 @@ from __future__ import annotations
 
 from .agent import TradingAgent
 from .config import (
+    build_intent_llm,
     get_enabled_chain_ids,
     get_confirm_before_tx,
     get_fast_model_id,
+    get_intent_llm_api_key,
+    get_intent_llm_base_url,
+    get_intent_llm_model_id,
     get_max_turns,
     get_reasoning_max_turns,
     get_reasoning_model_id,
 )
 from .intent import IntentResult, classify_trading_intent
 from .prompts import TRADING_REASONING_PROMPT_EXTRA, TRADING_SYSTEM_PROMPT
-from .schemas import get_trading_tool_schemas, GET_BALANCE_SCHEMA, PREVIEW_TX_SCHEMA, REQUEST_SIGN_SCHEMA
+from .schemas import (
+    get_trading_tool_schemas,
+    GET_BALANCE_SCHEMA,
+    PREVIEW_TX_SCHEMA,
+    REQUEST_SIGN_SCHEMA,
+    SWAP_INTENT_SCHEMA,
+    build_sol_usdc_swap_intent,
+    build_usdc_sol_swap_intent,
+    build_swap_intent,
+    normalize_swap_intent,
+    SOL_MINT,
+    USDC_MINT,
+    USDT_MINT,
+    JUP_MINT,
+    MINT_BY_SYMBOL,
+)
 from .tools import ChainBalanceTool, PreviewTxTool, RequestSignTool
 
 
@@ -70,6 +89,7 @@ def create_trading_assistant(
         tool_registry=tool_registry,
         system_prompt=prompt,
         max_turns=turns,
+        enable_thinking=use_reasoning,
     )
 
 
@@ -77,6 +97,7 @@ __all__ = [
     "TradingAgent",
     "create_trading_assistant",
     "build_trading_llm",
+    "build_intent_llm",
     "classify_trading_intent",
     "IntentResult",
     "TRADING_SYSTEM_PROMPT",
@@ -85,6 +106,16 @@ __all__ = [
     "GET_BALANCE_SCHEMA",
     "PREVIEW_TX_SCHEMA",
     "REQUEST_SIGN_SCHEMA",
+    "SWAP_INTENT_SCHEMA",
+    "build_sol_usdc_swap_intent",
+    "build_usdc_sol_swap_intent",
+    "build_swap_intent",
+    "normalize_swap_intent",
+    "SOL_MINT",
+    "USDC_MINT",
+    "USDT_MINT",
+    "JUP_MINT",
+    "MINT_BY_SYMBOL",
     "ChainBalanceTool",
     "PreviewTxTool",
     "RequestSignTool",
@@ -94,4 +125,7 @@ __all__ = [
     "get_reasoning_max_turns",
     "get_fast_model_id",
     "get_reasoning_model_id",
+    "get_intent_llm_model_id",
+    "get_intent_llm_base_url",
+    "get_intent_llm_api_key",
 ]

@@ -14,14 +14,31 @@ from .builtin.terminal_tool import TerminalTool
 # 协议工具
 from .builtin.protocol_tools import MCPTool, A2ATool, ANPTool
 
-# 评估工具（第12章）
-from .builtin.bfcl_evaluation_tool import BFCLEvaluationTool
-from .builtin.gaia_evaluation_tool import GAIAEvaluationTool
-from .builtin.llm_judge_tool import LLMJudgeTool
-from .builtin.win_rate_tool import WinRateTool
+# 评估与训练工具依赖 datasets / huggingface_hub / trl 等重型可选包。
+# 这里不能在导入核心 ToolRegistry 时提前加载它们，否则仅安装 trading-api
+# 依赖的生产服务也会因为缺少离线评测依赖而无法启动。
+def __getattr__(name: str):
+    if name == "BFCLEvaluationTool":
+        from .builtin.bfcl_evaluation_tool import BFCLEvaluationTool
 
-# RL训练工具（第11章）
-from .builtin.rl_training_tool import RLTrainingTool
+        return BFCLEvaluationTool
+    if name == "GAIAEvaluationTool":
+        from .builtin.gaia_evaluation_tool import GAIAEvaluationTool
+
+        return GAIAEvaluationTool
+    if name == "LLMJudgeTool":
+        from .builtin.llm_judge_tool import LLMJudgeTool
+
+        return LLMJudgeTool
+    if name == "WinRateTool":
+        from .builtin.win_rate_tool import WinRateTool
+
+        return WinRateTool
+    if name == "RLTrainingTool":
+        from .builtin.rl_training_tool import RLTrainingTool
+
+        return RLTrainingTool
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 # 高级功能
 from .chain import ToolChain, ToolChainManager, create_research_chain, create_simple_chain
