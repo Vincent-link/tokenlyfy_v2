@@ -144,3 +144,43 @@ def assess_token_risk(token: SolanaToken, *, now: datetime | None = None) -> Tok
             "advisory_only": True,
         },
     )
+
+
+def assess_long_tail_execution_risk(audit: object) -> TokenRiskAssessment:
+    """Convert a deterministic CoinGecko ExecutionQualityAudit into TokenRiskAssessment.
+
+    Built for the Superteam x CoinGecko Long Tail Hackathon: exposes pre-trade
+    pool-depth, quote-deviation, OHLCV volatility, and holder-security evidence
+    under the same immutable TokenRiskAssessment contract used across Noa.
+    """
+    from hello_agents.coingecko.models import ExecutionQualityAudit
+
+    if not isinstance(audit, ExecutionQualityAudit):
+        raise TypeError("audit must be an ExecutionQualityAudit instance")
+
+    m = audit.metrics
+    sec = audit.security
+    return TokenRiskAssessment(
+        score=audit.score,
+        level=audit.risk_level,
+        eligible_for_discovery=bool(audit.verdict == "pass" and audit.score >= 75),
+        eligible_for_swap=audit.verdict != "block",
+        reasons=list(audit.reasons),
+        warnings=list(audit.blockers) + list(audit.warnings),
+        metrics={
+            "verdict": audit.verdict,
+            "mode": audit.mode,
+            "attribution": audit.attribution,
+            "order_size_usd": m.order_size_usd,
+            "top_pool_reserve_usd": m.top_pool_reserve_usd,
+            "order_to_top_pool_pct": m.order_to_top_pool_pct,
+            "quote_vs_coingecko_deviation_bps": m.quote_vs_coingecko_deviation_bps,
+            "realized_vol_24h_pct": m.realized_vol_24h_pct,
+            "max_drawdown_24h_pct": m.max_drawdown_24h_pct,
+            "buy_sell_ratio_24h": m.buy_sell_ratio_24h,
+            "recommended_slippage_bps": m.recommended_slippage_bps,
+            "holder_count": sec.holder_count if sec else None,
+            "top_10_holders_pct": sec.top_10_holders_pct if sec else None,
+            "gt_score": sec.gt_score if sec else None,
+        },
+    )

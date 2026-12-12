@@ -27,6 +27,9 @@ const AssetDiscoveryPage = lazy(() =>
 const AlertsPage = lazy(() =>
   import('./pages/AlertsPage').then((module) => ({ default: module.AlertsPage })),
 );
+const ExecutionGuardPage = lazy(() =>
+  import('./pages/ExecutionGuardPage').then((module) => ({ default: module.ExecutionGuardPage })),
+);
 
 class ErrorBoundary extends Component<{ children: React.ReactNode }, { hasError: boolean; error?: Error }> {
   state = { hasError: false, error: undefined as Error | undefined };
@@ -128,6 +131,7 @@ function AppRoutes() {
           />
           <Route path="arena" element={<Navigate to="/chat" replace />} />
           <Route path="discover" element={<AssetDiscoveryPage />} />
+          <Route path="execution-guard" element={<ExecutionGuardPage />} />
           <Route path="points" element={<Navigate to="/chat" replace />} />
           <Route path="referral" element={<Navigate to="/chat" replace />} />
           <Route path="settings" element={<Navigate to="/chat" replace />} />
