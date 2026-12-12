@@ -299,15 +299,32 @@ def build(services: ApplicationServices):
             os.getenv("WALLET_AUTH_COOKIE_SECURE", "auto").strip().lower()
         )
         forwarded_proto = (
-            str(req.headers.get("x-forwarded-proto") or "").split(",", 1)[0].strip()
+            str(req.headers.get("x-forwarded-proto") or "")
+            .split(",", 1)[0]
+            .strip()
+            .lower()
         )
         if cookie_secure_mode in ("1", "true", "yes"):
             secure_cookie = True
         elif cookie_secure_mode in ("0", "false", "no"):
             secure_cookie = False
+        elif (
+            (os.getenv("APP_ENV") or os.getenv("ENVIRONMENT") or "development")
+            .strip()
+            .lower()
+            in {"production", "prod"}
+        ):
+            secure_cookie = True
         else:
+            trusted_forwarded_https = (
+                forwarded_proto == "https"
+                and chat_runtime_module.is_trusted_proxy_request(
+                    req, services.chat_runtime
+                )
+            )
             secure_cookie = (
-                forwarded_proto == "https" or getattr(req.url, "scheme", "") == "https"
+                trusted_forwarded_https
+                or str(getattr(req.url, "scheme", "")).lower() == "https"
             )
         response.set_cookie(
             "tokenlyfy_session",

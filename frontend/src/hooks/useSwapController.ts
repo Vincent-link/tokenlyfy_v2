@@ -165,6 +165,7 @@ export function useSwapController({
   ].join('|');
   const requestScopeRef = useRef(requestScopeKey);
   const renderedScopeRef = useRef(requestScopeKey);
+  const statusReportChainRef = useRef<Promise<void>>(Promise.resolve());
   renderedScopeRef.current = requestScopeKey;
   const loading = draft.phase === 'quoting';
   const preparing = draft.phase === 'preparing';
@@ -394,22 +395,27 @@ export function useSwapController({
     persistSwapRecoveryStatus(window.sessionStorage, recoveryStorageKey, payload);
     onTradeStatus?.(payload);
     if (!sessionId) return;
-    try {
-      await postTradeStatus({
-        sessionId,
-        status: params.status,
-        amount: draftRef.current.amount.trim(),
-        inputSymbol: inputSymbol.toUpperCase(),
-        outputSymbol: outputSymbol.toUpperCase(),
-        signature: params.signature,
-        errorCode: params.errorCode,
-        stage: params.stage,
-        requestId: params.requestId ?? preparedOrder?.requestId,
-        userId: getStoredTradingUserId() || undefined,
-      });
-    } catch {
-      /* 会话状态上报失败不阻断兑换主流程 */
-    }
+    const postPayload = {
+      sessionId,
+      status: params.status,
+      amount: draftRef.current.amount.trim(),
+      inputSymbol: inputSymbol.toUpperCase(),
+      outputSymbol: outputSymbol.toUpperCase(),
+      signature: params.signature,
+      errorCode: params.errorCode,
+      stage: params.stage,
+      requestId: params.requestId ?? preparedOrder?.requestId,
+      userId: getStoredTradingUserId() || undefined,
+    };
+    const nextReport = statusReportChainRef.current.then(async () => {
+      try {
+        await postTradeStatus(postPayload);
+      } catch {
+        /* 会话状态上报失败不阻断兑换主流程 */
+      }
+    });
+    statusReportChainRef.current = nextReport;
+    await nextReport;
   };
 
   const loadPreview = async (bps = slippageBps) => {
@@ -606,10 +612,12 @@ export function useSwapController({
     setError(null);
     setErrorCode(null);
     setErrorDetails(null);
+    const isStillCurrent = () => mountedRef.current && !invalidatedRef.current && renderedScopeRef.current === signingScope;
     // 必须先在当前 click 调用栈内触发 signTransaction，再做任何 await/状态上报。
     const signatureRequest = signAndExecutePreparedSwap(preparedOrder, wallet, {
-      isCurrent: () => mountedRef.current && !invalidatedRef.current && renderedScopeRef.current === signingScope,
+      isCurrent: isStillCurrent,
       onSigned: () => {
+        if (!isStillCurrent()) return;
         setWalletSigned(true);
         void reportStatus({ status: 'pending', stage: 'submit' });
       },
@@ -617,6 +625,7 @@ export function useSwapController({
     void reportStatus({ status: 'pending', stage: 'sign' });
     try {
       const sig = await signatureRequest;
+      if (!isStillCurrent()) return;
       void reportStatus({ status: 'success', signature: sig, stage: 'confirm' });
       dispatchDraft({ type: 'confirmed', revision });
       onSwapSuccess?.({
@@ -630,6 +639,7 @@ export function useSwapController({
         signature: sig,
       });
     } catch (e) {
+      if (!isStillCurrent()) return;
       const msg = friendlySwapError(e);
       invalidateCurrentQuote();
       if (e instanceof SwapExecutionPendingError) {
@@ -658,7 +668,7 @@ export function useSwapController({
       });
       dispatchDraft({ type: 'failed', revision });
     } finally {
-      setPreparedOrder(null);
+      if (mountedRef.current) setPreparedOrder(null);
     }
   };
 

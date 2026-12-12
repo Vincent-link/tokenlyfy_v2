@@ -272,3 +272,29 @@ def test_ambiguous_pullback_alert_returns_clickable_price_choices(tmp_path, monk
         "CATE 跌破 $0.009 提醒我",
         "CATE 跌破 $0.008 提醒我",
     ]
+
+
+def test_open_price_alerts_not_truncated_by_100_historical_alerts(tmp_path):
+    storage = TradingStorage(str(tmp_path / "alerts-limit.db"), migrate_json=False)
+    for idx in range(50):
+        storage.create_price_alert(
+            alert_id=f"open-{idx}",
+            user_id="user-1",
+            mint=CATE_MINT,
+            symbol="CATE",
+            direction="below",
+            threshold_usd=0.001 + idx * 0.0001,
+        )
+    for idx in range(110):
+        storage.create_price_alert(
+            alert_id=f"closed-{idx}",
+            user_id="user-1",
+            mint=CATE_MINT,
+            symbol="CATE",
+            direction="above",
+            threshold_usd=10.0 + idx,
+        )
+        storage.set_price_alert_status("user-1", f"closed-{idx}", "cancelled")
+
+    open_alerts = storage.list_open_price_alerts("user-1")
+    assert len(open_alerts) == 50

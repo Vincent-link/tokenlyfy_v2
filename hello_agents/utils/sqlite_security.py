@@ -18,6 +18,48 @@ def _require_regular_file(path: str) -> None:
         raise OSError(f"SQLite artifact must be a regular file: {path}")
 
 
+def _chmod_no_follow(path: str, mode: int, *, expect_dir: bool) -> None:
+    """Apply mode without following symlinks on both macOS and Linux.
+
+    Linux raises ``NotImplementedError`` for ``os.chmod(..., follow_symlinks=False)``,
+    so we open the target with ``O_NOFOLLOW`` and apply ``os.fchmod`` on the
+    verified descriptor.
+    """
+
+    flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
+    if expect_dir:
+        flags |= getattr(os, "O_DIRECTORY", 0)
+
+    kind_label = "real directory" if expect_dir else "regular file"
+    try:
+        descriptor = os.open(path, flags)
+    except OSError as exc:
+        if exc.errno in (getattr(os, "ELOOP", -1), getattr(os, "ENOTDIR", -1)):
+            raise OSError(f"SQLite path must be a {kind_label}: {path}") from exc
+        # Fallback if the owner previously removed read bits (e.g. 0o000): verify
+        # type via lstat and use chmod without following symlinks when supported.
+        if exc.errno == getattr(os, "EACCES", -1):
+            st_mode = os.lstat(path).st_mode
+            is_expected = stat.S_ISDIR(st_mode) if expect_dir else stat.S_ISREG(st_mode)
+            if stat.S_ISLNK(st_mode) or not is_expected:
+                raise OSError(f"SQLite path must be a {kind_label}: {path}") from exc
+            if os.chmod in os.supports_follow_symlinks:
+                os.chmod(path, mode, follow_symlinks=False)
+            else:
+                os.chmod(path, mode)
+            return
+        raise
+
+    try:
+        st_mode = os.fstat(descriptor).st_mode
+        is_expected = stat.S_ISDIR(st_mode) if expect_dir else stat.S_ISREG(st_mode)
+        if not is_expected:
+            raise OSError(f"SQLite path must be a {kind_label}: {path}")
+        os.fchmod(descriptor, mode)
+    finally:
+        os.close(descriptor)
+
+
 def secure_sqlite_artifacts(db_path: str) -> None:
     """Set restrictive modes on an existing DB and its SQLite sidecars.
 
@@ -32,7 +74,7 @@ def secure_sqlite_artifacts(db_path: str) -> None:
         artifact = f"{db_path}{suffix}"
         try:
             _require_regular_file(artifact)
-            os.chmod(artifact, SQLITE_FILE_MODE, follow_symlinks=False)
+            _chmod_no_follow(artifact, SQLITE_FILE_MODE, expect_dir=False)
         except FileNotFoundError:
             # WAL/SHM files are transient and may disappear between lstat and
             # chmod when the final SQLite connection closes.
@@ -60,7 +102,7 @@ def prepare_sqlite_storage(db_path: str) -> str:
     directory_mode = os.lstat(data_directory).st_mode
     if stat.S_ISLNK(directory_mode) or not stat.S_ISDIR(directory_mode):
         raise OSError(f"SQLite data directory must be a real directory: {data_directory}")
-    os.chmod(data_directory, SQLITE_DIRECTORY_MODE, follow_symlinks=False)
+    _chmod_no_follow(data_directory, SQLITE_DIRECTORY_MODE, expect_dir=True)
 
     flags = os.O_RDWR | os.O_CREAT
     flags |= getattr(os, "O_CLOEXEC", 0)

@@ -401,3 +401,38 @@ def test_bad_signature_does_not_consume_nonce_and_user_can_retry(monkeypatch, tm
 
     assert rejected.status_code == 401
     assert accepted.status_code == 200
+
+
+def test_trusted_host_runs_outside_csrf_and_dev_bypass_rejects_forwarded_ip(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setenv("TRUSTED_HOSTS", "localhost,127.0.0.1")
+    app, _db_path = _create_app(monkeypatch, tmp_path)
+    client = TestClient(app, base_url=LOCAL_ORIGIN)
+    _login(client)
+
+    bad_host = client.post(
+        "/wallet/auth/logout",
+        headers={"Host": "evil.invalid", "Origin": EVIL_ORIGIN},
+    )
+    assert bad_host.status_code == 400
+
+    bad_csrf = client.post("/wallet/auth/logout", headers={"Origin": EVIL_ORIGIN})
+    assert bad_csrf.status_code == 403
+    assert bad_csrf.headers.get("permissions-policy") == "camera=(), microphone=(), geolocation=()"
+
+    monkeypatch.setenv("TRADING_DEV_AUTH_BYPASS_SIGNATURE", "1")
+    fake_proxied_req = type(
+        "Req",
+        (),
+        {
+            "client": type("Client", (), {"host": "127.0.0.1"})(),
+            "headers": {"x-forwarded-for": "203.0.113.10"},
+        },
+    )()
+    assert (
+        _noa_api_configuration._allow_local_dev_auth_bypass(
+            fake_proxied_req, _noa_api_configuration.LOCAL_DEV_SIGNATURE
+        )
+        is False
+    )

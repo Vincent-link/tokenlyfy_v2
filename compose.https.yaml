@@ -36,8 +36,8 @@ services:
       - /bin/sh
       - -c
       - >-
-        (while :; do sleep 21600; nginx -s reload; done) &
-        exec nginx -g 'daemon off;'
+        (trap exit TERM INT; while :; do sleep 21600 & wait $$!; nginx -s reload; done) &
+        exec /docker-entrypoint.sh nginx -g 'daemon off;'
 
   certbot:
     image: ${CERTBOT_IMAGE:-certbot/certbot:latest}

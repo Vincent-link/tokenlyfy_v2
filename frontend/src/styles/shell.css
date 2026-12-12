@@ -111,6 +111,11 @@
 }
 
 .sidebar-link-disabled {
+  background: transparent;
+  border: none;
+  width: 100%;
+  text-align: left;
+  font-family: inherit;
   opacity: 0.55;
   cursor: pointer;
 }

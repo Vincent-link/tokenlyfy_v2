@@ -53,6 +53,7 @@ class JupiterClient:
         ).strip()
         self._client = self._new_http_client()
         self._retired_clients: List[httpx.AsyncClient] = []
+        self._client_in_flight: Dict[int, int] = {}
         self._client_recovery_lock = asyncio.Lock()
         self._dex_filter: tuple[float, str] | None = None
         self.referral_account = os.getenv("TOKENLYFY_REFERRAL_ACCOUNT", "").strip()
@@ -270,12 +271,13 @@ class JupiterClient:
         try:
             payload = response.json()
         except ValueError as exc:
-            raise JupiterError("Solana RPC 返回非 JSON 数据") from exc
+            raise JupiterError("Solana RPC 返回非 JSON 数据", provider="solana_rpc") from exc
         if response.is_error or payload.get("error"):
             raise JupiterError(
                 str(payload.get("error") or response.text[:500]),
                 status_code=response.status_code,
                 payload=payload,
+                provider="solana_rpc",
             )
         return payload
 
@@ -307,19 +309,30 @@ class JupiterClient:
         recovered_client: httpx.AsyncClient,
     ) -> None:
         """Replace a stalled read client without interrupting concurrent requests."""
+        stale_idle: List[httpx.AsyncClient] = []
         async with self._client_recovery_lock:
             if self._client is failed_client:
                 self._client = recovered_client
-                self._retired_clients.append(failed_client)
-                return
-        # Another concurrent request already healed the shared client.
-        await recovered_client.aclose()
+                remaining: List[httpx.AsyncClient] = []
+                for retired in self._retired_clients:
+                    if retired is not failed_client and self._client_in_flight.get(id(retired), 0) <= 0:
+                        stale_idle.append(retired)
+                    else:
+                        remaining.append(retired)
+                remaining.append(failed_client)
+                self._retired_clients = remaining
+            else:
+                stale_idle.append(recovered_client)
+        for client in stale_idle:
+            await client.aclose()
 
     async def _request(self, method: str, url: str, **kwargs: Any) -> Any:
         retry_read_once = bool(kwargs.pop("retry_read_once", False))
         headers = dict(self.headers)
         headers.update(kwargs.pop("headers", {}) or {})
         failed_client = self._client
+        client_id = id(failed_client)
+        self._client_in_flight[client_id] = self._client_in_flight.get(client_id, 0) + 1
         try:
             response = await failed_client.request(method, url, headers=headers, **kwargs)
         except httpx.HTTPError as first_exc:
@@ -332,6 +345,12 @@ class JupiterClient:
                 await recovered_client.aclose()
                 self._raise_request_error(retry_exc)
             await self._promote_recovered_client(failed_client, recovered_client)
+        finally:
+            remaining_refs = self._client_in_flight.get(client_id, 1) - 1
+            if remaining_refs <= 0:
+                self._client_in_flight.pop(client_id, None)
+            else:
+                self._client_in_flight[client_id] = remaining_refs
         payload: Any
         try:
             payload = response.json()

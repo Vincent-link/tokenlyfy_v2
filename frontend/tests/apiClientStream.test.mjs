@@ -126,5 +126,26 @@ test('NDJSON request distinguishes idle, total and manual cancellation', async (
       (error) => apiRequestAbortReason(error) === 'manual',
     );
   });
+
+  await t.test('cancels stream reader when onEvent throws mid-stream', async () => {
+    let cancelled = false;
+    globalThis.fetch = async () => new Response(new ReadableStream({
+      start(controller) {
+        controller.enqueue(encoder.encode('{"type":"error","error":"boom"}\n'));
+      },
+      cancel() {
+        cancelled = true;
+      },
+    }), { status: 200 });
+    await assert.rejects(
+      apiPostNdjson('/stream', {}, (event) => {
+        if (event.type === 'error') throw new Error(event.error);
+      }, {
+        timeoutPolicy: { firstEventMs: 100, idleMs: 100, totalMs: 100 },
+      }),
+      /boom/,
+    );
+    assert.equal(cancelled, true);
+  });
   globalThis.fetch = originalFetch;
 });

@@ -109,8 +109,8 @@ def test_concrete_transaction_context_is_excluded_from_static_facts(question):
 def test_checked_in_registry_is_versioned_and_official():
     registry = load_fact_registry()
     assert registry.schema_version == 1
-    assert registry.content_version == "2026.09.25-v2"
-    assert registry.generated_at == date(2026, 9, 25)
+    assert registry.content_version == "2026.12.12-v3"
+    assert registry.generated_at == date(2026, 12, 12)
     assert len(registry.facts) >= 6
     assert len({fact.id for fact in registry.facts}) == len(registry.facts)
 
@@ -166,7 +166,7 @@ def test_reference_validation_is_scope_and_freshness_aware():
 
     stale = registry.validate_reference(
         "solana.transaction.fees",
-        as_of=date(2027, 1, 1),
+        as_of=date(2027, 4, 1),
     )
     assert stale.valid is False
     assert stale.status == "stale"
@@ -198,7 +198,7 @@ def test_markdown_citation_uses_canonical_official_source():
 
 def test_system_prompt_includes_fact_version_scope_sources_and_no_tool_contract():
     context = build_system_fact_context()
-    assert "官方事实注册表 2026.09.25-v2" in context
+    assert "官方事实注册表 2026.12.12-v3" in context
     assert "scope: solana/token-program" in context
     assert "source: https://solana.com/docs/core/fees/fee-structure" in context
     assert "jupiter/metis-swap-api-v1/quote" in context
@@ -213,6 +213,10 @@ def test_system_prompt_includes_fact_version_scope_sources_and_no_tool_contract(
     assert "问题只是在询问协议机制、术语或安全流程" in TRADING_SYSTEM_PROMPT
     assert "概念回答不要生成余额查询" in TRADING_SYSTEM_PROMPT
     assert "至少核对 confirmed 且 status.err 为 null" in TRADING_SYSTEM_PROMPT
+
+    expired_context = build_system_fact_context(as_of=date(2027, 6, 1))
+    assert "[solana.token.delegate]" not in expired_context
+    assert "[solana.transaction.fees]" not in expired_context
 
 
 def _write_registry_variant(tmp_path, mutate):

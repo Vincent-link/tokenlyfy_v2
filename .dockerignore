@@ -4,13 +4,24 @@
 **/__pycache__
 *.pyc
 .env
+.env.*
+**/.env
+**/.env.*
+!.env.example
+!frontend/.env.example
+encrypted.data
+backups
 frontend/node_modules
 frontend/dist
 frontend/*.tsbuildinfo
 memory_data/*.db
 memory_data/*.db-*
+memory_data/session_id
+memory_data/gradio_chat_sessions.json
 profile.stats
 nohup.out
+=1.6.0
+=5.0.0
 
 legacy
 tests

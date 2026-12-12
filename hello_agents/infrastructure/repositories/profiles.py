@@ -81,6 +81,53 @@ class ProfilesRepository(Repository):
                 "已从 JSON 迁移 %s 条用户画像到 SQLite: %s", count, self.db_path
             )
 
+    @staticmethod
+    def _row_to_profile(row: Any) -> UserProfile:
+        rd = dict(row)
+        pos_raw = rd.get("wallet_positions_snapshot") or "{}"
+        tok_raw = rd.get("wallet_tokens_snapshot") or "{}"
+        return UserProfile(
+            user_id=row["user_id"],
+            coins=json.loads(row["coins"] or "[]"),
+            timeframe=row["timeframe"] or "",
+            risk_preference=row["risk_preference"] or "",
+            notes=row["notes"] or "",
+            wallet_connections=json.loads(row["wallet_connections"] or "[]"),
+            wallet_balance_snapshot=json.loads(
+                row["wallet_balance_snapshot"] or "{}"
+            ),
+            wallet_positions_snapshot=json.loads(pos_raw or "{}"),
+            wallet_tokens_snapshot=json.loads(tok_raw or "{}"),
+            wallet_synced_at=row["wallet_synced_at"] or "",
+        )
+
+    @staticmethod
+    def _write_profile(conn: Any, profile: UserProfile) -> None:
+        d = asdict(profile)
+        conn.execute(
+            """
+            INSERT OR REPLACE INTO user_profiles (
+                user_id, coins, timeframe, risk_preference, notes,
+                wallet_connections, wallet_balance_snapshot, wallet_positions_snapshot,
+                wallet_tokens_snapshot, wallet_synced_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                profile.user_id,
+                json.dumps(d["coins"], ensure_ascii=False),
+                d["timeframe"],
+                d["risk_preference"],
+                d["notes"],
+                json.dumps(d["wallet_connections"], ensure_ascii=False),
+                json.dumps(d["wallet_balance_snapshot"], ensure_ascii=False),
+                json.dumps(
+                    d.get("wallet_positions_snapshot", {}), ensure_ascii=False
+                ),
+                json.dumps(d.get("wallet_tokens_snapshot", {}), ensure_ascii=False),
+                d["wallet_synced_at"],
+            ),
+        )
+
     def get_profile(self, user_id: str) -> Optional[UserProfile]:
         try:
             with self.connect() as conn:
@@ -89,23 +136,7 @@ class ProfilesRepository(Repository):
                 ).fetchone()
             if not row:
                 return None
-            rd = dict(row)
-            pos_raw = rd.get("wallet_positions_snapshot") or "{}"
-            tok_raw = rd.get("wallet_tokens_snapshot") or "{}"
-            return UserProfile(
-                user_id=row["user_id"],
-                coins=json.loads(row["coins"] or "[]"),
-                timeframe=row["timeframe"] or "",
-                risk_preference=row["risk_preference"] or "",
-                notes=row["notes"] or "",
-                wallet_connections=json.loads(row["wallet_connections"] or "[]"),
-                wallet_balance_snapshot=json.loads(
-                    row["wallet_balance_snapshot"] or "{}"
-                ),
-                wallet_positions_snapshot=json.loads(pos_raw or "{}"),
-                wallet_tokens_snapshot=json.loads(tok_raw or "{}"),
-                wallet_synced_at=row["wallet_synced_at"] or "",
-            )
+            return self._row_to_profile(row)
         except Exception as e:
             logger.debug(
                 "profile_read_failed exception_type=%s",
@@ -114,37 +145,22 @@ class ProfilesRepository(Repository):
             return None
 
     def set_profile(self, profile: UserProfile) -> None:
-        d = asdict(profile)
         with self.connect() as conn:
-            conn.execute(
-                """
-                INSERT OR REPLACE INTO user_profiles (
-                    user_id, coins, timeframe, risk_preference, notes,
-                    wallet_connections, wallet_balance_snapshot, wallet_positions_snapshot,
-                    wallet_tokens_snapshot, wallet_synced_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    profile.user_id,
-                    json.dumps(d["coins"], ensure_ascii=False),
-                    d["timeframe"],
-                    d["risk_preference"],
-                    d["notes"],
-                    json.dumps(d["wallet_connections"], ensure_ascii=False),
-                    json.dumps(d["wallet_balance_snapshot"], ensure_ascii=False),
-                    json.dumps(
-                        d.get("wallet_positions_snapshot", {}), ensure_ascii=False
-                    ),
-                    json.dumps(d.get("wallet_tokens_snapshot", {}), ensure_ascii=False),
-                    d["wallet_synced_at"],
-                ),
-            )
+            self._write_profile(conn, profile)
             conn.commit()
 
     def update_profile(self, user_id: str, **kwargs: Any) -> UserProfile:
-        profile = self.get_profile(user_id) or UserProfile(user_id=user_id)
-        for k, v in kwargs.items():
-            if hasattr(profile, k):
-                setattr(profile, k, v)
-        self.set_profile(profile)
+        with self.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT * FROM user_profiles WHERE user_id = ?", (user_id,)
+            ).fetchone()
+            profile = (
+                self._row_to_profile(row) if row is not None else UserProfile(user_id=user_id)
+            )
+            for k, v in kwargs.items():
+                if hasattr(profile, k):
+                    setattr(profile, k, v)
+            self._write_profile(conn, profile)
+            conn.commit()
         return profile

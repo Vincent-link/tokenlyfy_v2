@@ -120,6 +120,7 @@ class HelloAgentsLLM:
         # 显式服务地址比机器上残留的其它 provider 密钥更可靠。例如同时保存
         # OPENAI_API_KEY 与 DASHSCOPE_API_KEY 时，LLM_BASE_URL 指向百炼就必须走 Qwen。
         actual_base_url = base_url or os.getenv("LLM_BASE_URL")
+        actual_api_key = api_key or os.getenv("LLM_API_KEY")
         if actual_base_url:
             base_url_lower = actual_base_url.lower()
             if "api.openai.com" in base_url_lower:
@@ -134,6 +135,23 @@ class HelloAgentsLLM:
                 return "kimi"
             if "open.bigmodel.cn" in base_url_lower:
                 return "zhipu"
+            if "localhost" in base_url_lower or "127.0.0.1" in base_url_lower:
+                if ":11434" in base_url_lower or "ollama" in base_url_lower:
+                    return "ollama"
+                if ":8000" in base_url_lower and "vllm" in base_url_lower:
+                    return "vllm"
+                if ":8080" in base_url_lower or ":7860" in base_url_lower:
+                    return "local"
+                if actual_api_key and actual_api_key.lower() == "ollama":
+                    return "ollama"
+                if actual_api_key and actual_api_key.lower() == "vllm":
+                    return "vllm"
+                return "local"
+            if any(port in base_url_lower for port in [":8080", ":7860", ":5000"]):
+                return "local"
+            # Explicit custom remote endpoint: never hijack with residual
+            # OPENAI_API_KEY / provider-specific credentials from the environment.
+            return "custom"
 
         # 1. 检查特定提供商的环境变量
         if os.getenv("OPENAI_API_KEY"):
@@ -154,7 +172,6 @@ class HelloAgentsLLM:
             return "vllm"
 
         # 2. 根据API密钥格式判断
-        actual_api_key = api_key or os.getenv("LLM_API_KEY")
         if actual_api_key:
             actual_key_lower = actual_api_key.lower()
             if actual_api_key.startswith("ms-"):
@@ -172,42 +189,7 @@ class HelloAgentsLLM:
                 # 智谱AI的API密钥格式通常包含点号
                 return "zhipu"
 
-        # 3. 根据base_url判断
-        if actual_base_url:
-            base_url_lower = actual_base_url.lower()
-            if "api.openai.com" in base_url_lower:
-                return "openai"
-            elif "api.deepseek.com" in base_url_lower:
-                return "deepseek"
-            elif "dashscope.aliyuncs.com" in base_url_lower:
-                return "qwen"
-            elif "api-inference.modelscope.cn" in base_url_lower:
-                return "modelscope"
-            elif "api.moonshot.cn" in base_url_lower:
-                return "kimi"
-            elif "open.bigmodel.cn" in base_url_lower:
-                return "zhipu"
-            elif "localhost" in base_url_lower or "127.0.0.1" in base_url_lower:
-                # 本地部署检测 - 优先检查特定服务
-                if ":11434" in base_url_lower or "ollama" in base_url_lower:
-                    return "ollama"
-                elif ":8000" in base_url_lower and "vllm" in base_url_lower:
-                    return "vllm"
-                elif ":8080" in base_url_lower or ":7860" in base_url_lower:
-                    return "local"
-                else:
-                    # 根据API密钥进一步判断
-                    if actual_api_key and actual_api_key.lower() == "ollama":
-                        return "ollama"
-                    elif actual_api_key and actual_api_key.lower() == "vllm":
-                        return "vllm"
-                    else:
-                        return "local"
-            elif any(port in base_url_lower for port in [":8080", ":7860", ":5000"]):
-                # 常见的本地部署端口
-                return "local"
-
-        # 4. 默认返回auto，使用通用配置
+        # 3. 默认返回auto，使用通用配置
         return "auto"
 
     def _resolve_credentials(self, api_key: Optional[str], base_url: Optional[str]) -> tuple[str, str]:
@@ -345,12 +327,21 @@ class HelloAgentsLLM:
 
             # 处理流式响应
             print("✅ 大语言模型响应成功:")
-            for chunk in response:
-                content = chunk.choices[0].delta.content or ""
-                if content:
-                    print(content, end="", flush=True)
-                    yield content
-            print()  # 在流式输出结束后换行
+            try:
+                for chunk in response:
+                    choices = list(getattr(chunk, "choices", None) or [])
+                    if not choices:
+                        continue
+                    delta = getattr(choices[0], "delta", None)
+                    content = (getattr(delta, "content", None) or "") if delta is not None else ""
+                    if content:
+                        print(content, end="", flush=True)
+                        yield content
+                print()  # 在流式输出结束后换行
+            finally:
+                close = getattr(response, "close", None)
+                if callable(close):
+                    close()
 
         except Exception as e:
             logger.warning("llm_stream_failed exception_type=%s", type(e).__name__)
@@ -473,56 +464,58 @@ class HelloAgentsLLM:
             reasoning_parts: list[str] = []
             tool_parts: Dict[int, Dict[str, str]] = {}
 
-            for chunk in stream:
-                if cancel_check and cancel_check():
-                    close = getattr(stream, "close", None)
-                    if callable(close):
-                        close()
-                    break
-                choices = list(getattr(chunk, "choices", None) or [])
-                if not choices:
-                    continue
-                delta = getattr(choices[0], "delta", None)
-                if delta is None:
-                    continue
+            try:
+                for chunk in stream:
+                    if cancel_check and cancel_check():
+                        break
+                    choices = list(getattr(chunk, "choices", None) or [])
+                    if not choices:
+                        continue
+                    delta = getattr(choices[0], "delta", None)
+                    if delta is None:
+                        continue
 
-                content = getattr(delta, "content", None)
-                if isinstance(content, str) and content:
-                    content_parts.append(content)
-                    if on_content:
-                        on_content(content)
+                    content = getattr(delta, "content", None)
+                    if isinstance(content, str) and content:
+                        content_parts.append(content)
+                        if on_content:
+                            on_content(content)
 
-                reasoning = getattr(delta, "reasoning_content", None)
-                if isinstance(reasoning, str) and reasoning:
-                    reasoning_parts.append(reasoning)
-                    if on_reasoning:
-                        on_reasoning(reasoning)
+                    reasoning = getattr(delta, "reasoning_content", None)
+                    if isinstance(reasoning, str) and reasoning:
+                        reasoning_parts.append(reasoning)
+                        if on_reasoning:
+                            on_reasoning(reasoning)
 
-                for fallback_index, call_delta in enumerate(
-                    list(getattr(delta, "tool_calls", None) or [])
-                ):
-                    index = getattr(call_delta, "index", None)
-                    if not isinstance(index, int):
-                        index = fallback_index
-                    slot = tool_parts.setdefault(
-                        index,
-                        {"id": "", "type": "function", "name": "", "arguments": ""},
-                    )
-                    call_id = getattr(call_delta, "id", None)
-                    if isinstance(call_id, str) and call_id:
-                        slot["id"] = call_id
-                    call_type = getattr(call_delta, "type", None)
-                    if isinstance(call_type, str) and call_type:
-                        slot["type"] = call_type
-                    function = getattr(call_delta, "function", None)
-                    name = getattr(function, "name", None) if function is not None else None
-                    arguments = (
-                        getattr(function, "arguments", None) if function is not None else None
-                    )
-                    if isinstance(name, str) and name:
-                        slot["name"] += name
-                    if isinstance(arguments, str) and arguments:
-                        slot["arguments"] += arguments
+                    for fallback_index, call_delta in enumerate(
+                        list(getattr(delta, "tool_calls", None) or [])
+                    ):
+                        index = getattr(call_delta, "index", None)
+                        if not isinstance(index, int):
+                            index = fallback_index
+                        slot = tool_parts.setdefault(
+                            index,
+                            {"id": "", "type": "function", "name": "", "arguments": ""},
+                        )
+                        call_id = getattr(call_delta, "id", None)
+                        if isinstance(call_id, str) and call_id:
+                            slot["id"] = call_id
+                        call_type = getattr(call_delta, "type", None)
+                        if isinstance(call_type, str) and call_type:
+                            slot["type"] = call_type
+                        function = getattr(call_delta, "function", None)
+                        name = getattr(function, "name", None) if function is not None else None
+                        arguments = (
+                            getattr(function, "arguments", None) if function is not None else None
+                        )
+                        if isinstance(name, str) and name:
+                            slot["name"] += name
+                        if isinstance(arguments, str) and arguments:
+                            slot["arguments"] += arguments
+            finally:
+                close = getattr(stream, "close", None)
+                if callable(close):
+                    close()
 
             tool_calls = [
                 SimpleNamespace(

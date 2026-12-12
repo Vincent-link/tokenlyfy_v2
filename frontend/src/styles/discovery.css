@@ -60,6 +60,10 @@
   margin-bottom: 1.5rem;
 }
 
+.asset-discovery-head a.btn-primary-sm {
+  text-decoration: none;
+}
+
 .asset-discovery-head h1 {
   margin: 0.45rem 0;
   font-size: clamp(1.8rem, 4vw, 2.7rem);

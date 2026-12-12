@@ -480,6 +480,9 @@ class TradingStorage:
     ) -> List[Dict[str, Any]]:
         return self.alerts.list_price_alerts(user_id, limit=limit)
 
+    def list_open_price_alerts(self, user_id: str) -> List[Dict[str, Any]]:
+        return self.alerts.list_open_price_alerts(user_id)
+
     def list_active_price_alerts(self) -> List[Dict[str, Any]]:
         return self.alerts.list_active_price_alerts()
 

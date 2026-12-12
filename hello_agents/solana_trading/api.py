@@ -321,11 +321,17 @@ def build_solana_trading_router(
         identity = await auth(request, deadline=deadline)
         if isinstance(identity, JSONResponse):
             return identity
+        user_id, wallet_address = identity
+        if not limiter.allow(f"swap-preview:{user_id}", limit=30, window_seconds=60):
+            return JSONResponse(status_code=429, content={
+                "ok": False, "code": "RATE_LIMITED",
+                "error": "获取报价过于频繁，请稍后重试", "retryable": True,
+            })
         try:
             body = await request.json()
             payload = SwapOrderRequest.model_validate(_snake_swap_body(body))
             result = await quote_operation_with_deadline(
-                lambda: service.preview(payload, wallet_address=identity[1]),
+                lambda: service.preview(payload, wallet_address=wallet_address),
                 deadline=deadline,
                 timeout_seconds=request_budget.total_seconds,
             )

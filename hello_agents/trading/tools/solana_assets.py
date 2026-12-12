@@ -16,7 +16,6 @@ from typing import Any, Dict, List
 import httpx
 
 from hello_agents.solana_trading import (
-    JupiterClient,
     SolanaToken,
     assess_token_risk,
 )
@@ -31,7 +30,15 @@ from hello_agents.tools.base import Tool, ToolParameter
 class _SolanaAssetTool(Tool):
     def __init__(self, *, name: str, description: str) -> None:
         super().__init__(name=name, description=description, expandable=False)
-        self._jupiter = JupiterClient()
+        api_key = os.getenv("JUPITER_API_KEY", "").strip()
+        self._tokens_base_url = (
+            os.getenv("JUPITER_TOKENS_V2_URL") or "https://api.jup.ag/tokens/v2"
+        ).rstrip("/")
+        self._headers = {"x-api-key": api_key} if api_key else {}
+        try:
+            self._timeout_seconds = float(os.getenv("JUPITER_TIMEOUT_SECONDS", "15") or "15")
+        except ValueError:
+            self._timeout_seconds = 15.0
 
     def _get(self, path: str, params: Dict[str, Any] | None = None) -> Any:
         try:
@@ -43,10 +50,10 @@ class _SolanaAssetTool(Tool):
         for attempt in range(attempts):
             try:
                 response = httpx.get(
-                    f"{self._jupiter.tokens_base_url}/{path.lstrip('/')}",
+                    f"{self._tokens_base_url}/{path.lstrip('/')}",
                     params=params,
-                    headers=self._jupiter.headers,
-                    timeout=self._jupiter.timeout_seconds,
+                    headers=self._headers,
+                    timeout=self._timeout_seconds,
                 )
                 if response.status_code == 429 or response.status_code >= 500:
                     last_error = f"HTTP {response.status_code}"
@@ -377,8 +384,11 @@ class CompareSolanaTokensTool(_SolanaAssetTool):
         ]
 
     def run(self, parameters: Dict[str, Any]) -> str:
-        mints = [part.strip() for part in str(parameters.get("mints") or "").split(",") if part.strip()]
-        if not 2 <= len(mints) <= 5 or any(not 32 <= len(mint) <= 44 for mint in mints):
+        raw_mints = [part.strip() for part in str(parameters.get("mints") or "").split(",") if part.strip()]
+        mints = list(dict.fromkeys(raw_mints))
+        if not 2 <= len(mints) <= 5 or any(
+            not re.fullmatch(r"[1-9A-HJ-NP-Za-km-z]{32,44}", mint) for mint in mints
+        ):
             return "错误：请提供 2 到 5 个有效 mint，以英文逗号分隔"
         rows = self._get("search", {"query": ",".join(mints)})
         result = []
@@ -386,7 +396,10 @@ class CompareSolanaTokensTool(_SolanaAssetTool):
         for raw in rows if isinstance(rows, list) else []:
             if not isinstance(raw, dict):
                 continue
-            token = SolanaToken.from_jupiter(raw)
+            try:
+                token = SolanaToken.from_jupiter(raw)
+            except (TypeError, ValueError):
+                continue
             risk = assess_token_risk(token)
             result.append(
                 {

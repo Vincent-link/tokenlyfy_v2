@@ -178,12 +178,25 @@ class SessionsRepository(Repository):
         message_id: int,
         patch: Dict[str, Any],
     ) -> bool:
-        message = self.get_message(session_id, message_id)
-        if not message or message.get("role") != "assistant":
-            return False
-        meta = dict(message.get("meta") or {})
-        meta.update(patch or {})
         with self.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                """
+                SELECT role, meta
+                FROM chat_messages
+                WHERE id = ? AND session_id = ?
+                """,
+                (int(message_id), session_id),
+            ).fetchone()
+            if not row or row["role"] != "assistant":
+                conn.rollback()
+                return False
+            try:
+                existing_meta = json.loads(row["meta"] or "{}")
+            except Exception:
+                existing_meta = {}
+            meta = dict(existing_meta if isinstance(existing_meta, dict) else {})
+            meta.update(patch or {})
             cursor = conn.execute(
                 "UPDATE chat_messages SET meta = ? WHERE id = ? AND session_id = ?",
                 (json.dumps(meta, ensure_ascii=False), int(message_id), session_id),

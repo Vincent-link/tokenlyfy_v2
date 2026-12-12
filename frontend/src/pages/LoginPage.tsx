@@ -4,6 +4,11 @@ import { useTradingContext } from '../context/TradingContext';
 import { useWeb3Login } from '../hooks/useWeb3Login';
 import { normalizeChatAssets } from '../lib/chatAssets';
 
+function safeRedirectPath(raw: string | null): string {
+  if (!raw || !raw.startsWith('/') || raw.startsWith('//')) return '/chat';
+  return raw;
+}
+
 /** Solana Wallet Standard login: Phantom, Backpack and compatible wallets. */
 export function LoginPage() {
   const navigate = useNavigate();
@@ -12,7 +17,7 @@ export function LoginPage() {
   const returnState = draft && typeof draft.draftMessage === 'string'
     ? { draftMessage: draft.draftMessage, selected_assets: normalizeChatAssets(draft.selected_assets) } : undefined;
   const [params] = useSearchParams();
-  const from = params.get('from') || '/chat';
+  const from = safeRedirectPath(params.get('from'));
   const { isLoggedIn, authReady, authError, retryAuth, authNotice, clearAuthNotice, onWeb3Login } = useTradingContext();
   const {
     loginWithSignature,
@@ -26,7 +31,7 @@ export function LoginPage() {
 
   useEffect(() => {
     if (authReady && isLoggedIn) {
-      navigate(from.startsWith('/') ? from : '/chat', { replace: true, state: returnState });
+      navigate(from, { replace: true, state: returnState });
     }
   }, [authReady, isLoggedIn, from, navigate, location.state]);
 
@@ -35,7 +40,7 @@ export function LoginPage() {
     const res = await loginWithSignature(walletName);
     if (res) {
       onWeb3Login?.(res.userId);
-      navigate(from.startsWith('/') ? from : '/chat', { replace: true, state: returnState });
+      navigate(from, { replace: true, state: returnState });
     }
     setActiveWallet(null);
   };

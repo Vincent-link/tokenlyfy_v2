@@ -264,17 +264,24 @@ def markdown_citation(fact: ProtocolFact) -> str:
 
 def build_system_fact_context(
     facts: Optional[Sequence[ProtocolFact]] = None,
+    *,
+    as_of: Optional[date] = None,
 ) -> str:
     """Build the compact evidence contract appended to the system prompt."""
 
     registry = load_fact_registry()
     selected: Iterable[ProtocolFact] = facts if facts is not None else registry.facts
+    fresh_facts = [
+        fact
+        for fact in selected
+        if registry.validate_reference(fact.id, as_of=as_of).valid
+    ]
     lines = [
         f"【官方事实注册表 {registry.content_version} · 核验日 {registry.generated_at.isoformat()}】",
         "以下仅是协议机制事实，不是实时行情。回答相关机制问题时不得调用余额、资产发现、代币风险或交易工具；直接回答并附对应官方链接。",
         "只能在每条 scope 内使用事实；legacy 事实必须注明版本。注册表没有覆盖或已过复核期的结论要明确说尚未核验，不得凭记忆补全。",
     ]
-    for fact in selected:
+    for fact in fresh_facts:
         lifecycle = "" if fact.source.lifecycle == "current" else f"; {fact.source.lifecycle}"
         lines.append(
             f"- [{fact.id}] {fact.statement_zh} "

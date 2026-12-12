@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from decimal import Decimal
 import os
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -28,9 +29,11 @@ DECIMALS_SELECTOR = "0x313ce567"
 def _wei_to_human(wei: int, decimals: int = 18) -> str:
     if wei == 0:
         return "0"
-    frac = min(decimals, 18)
-    s = f"{wei / (10 ** decimals):.{frac}f}".rstrip("0").rstrip(".")
-    return s
+    scale = Decimal(10) ** max(0, int(decimals))
+    text = format(Decimal(wei) / scale, "f")
+    if "." in text:
+        text = text.rstrip("0").rstrip(".")
+    return text or "0"
 
 
 def _encode_address(addr: str) -> str:
@@ -193,7 +196,11 @@ class EVMBalanceFetcher(ChainBalanceFetcher):
             if amt == 0:
                 continue
             out.append((ca, amt))
-        out.sort(key=lambda x: x[1], reverse=True)
+        preset = preset_map_for_chain(self._chain_id)
+        out.sort(
+            key=lambda item: (item[0].lower() in preset, item[1]),
+            reverse=True,
+        )
         return out[: self._max_alchemy]
 
     def _merged_contracts(self) -> List[str]:

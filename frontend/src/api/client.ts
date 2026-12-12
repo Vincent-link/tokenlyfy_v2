@@ -155,6 +155,7 @@ export async function apiPostNdjson<TEvent = unknown>(
   let idleTimer: ReturnType<typeof globalThis.setTimeout> | undefined;
   let totalTimer: ReturnType<typeof globalThis.setTimeout> | undefined;
   let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+  let streamCompleted = false;
 
   const abortWith = (reason: ApiRequestAbortReason) => {
     if (!requestController.signal.aborted) {
@@ -233,7 +234,10 @@ export async function apiPostNdjson<TEvent = unknown>(
       const lines = buffer.split('\n');
       buffer = lines.pop() || '';
       for (const line of lines) emitLine(line);
-      if (done) break;
+      if (done) {
+        streamCompleted = true;
+        break;
+      }
     }
     if (buffer.trim()) emitLine(buffer);
   } catch (error) {
@@ -249,8 +253,18 @@ export async function apiPostNdjson<TEvent = unknown>(
     clearTimer(idleTimer);
     clearTimer(totalTimer);
     options?.signal?.removeEventListener('abort', handleExternalAbort);
-    if (requestController.signal.aborted && reader) {
-      void reader.cancel(requestController.signal.reason).catch(() => undefined);
+    if (reader) {
+      if (!streamCompleted) {
+        const cancelReason = requestController.signal.aborted
+          ? requestController.signal.reason
+          : undefined;
+        void reader.cancel(cancelReason).catch(() => undefined);
+      }
+      try {
+        reader.releaseLock();
+      } catch {
+        /* reader may already be released after cancel */
+      }
     }
   }
 }

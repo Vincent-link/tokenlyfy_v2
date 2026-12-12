@@ -133,36 +133,6 @@ def create_app():
         redoc_url=None if production else "/redoc",
         openapi_url=None if production else "/openapi.json",
     )
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=configuration_module._cors_origins(),
-        allow_credentials=True,
-        allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
-        allow_headers=["*"],
-    )
-    # Add this after CORS so it is the outermost user middleware. Host attacks
-    # are rejected before CORS, authentication, rate limiting or route work.
-    app.add_middleware(
-        TrustedHostMiddleware,
-        allowed_hosts=trusted_hosts,
-        www_redirect=False,
-    )
-    app.include_router(
-        build_solana_trading_router(
-            solana_trading,
-            auth_store,
-            rate_limiter,
-            client_ip_resolver=lambda request: (
-                chat_runtime_module.client_ip_for_rate_limit(request, chat_runtime)
-            ),
-        )
-    )
-    _llm_probe_error = configuration_module._probe_llm_api_key()
-    if _llm_probe_error:
-        print(f"[trading-api] WARNING: {_llm_probe_error}", flush=True)
-    else:
-        print("[trading-api] LLM API key probe: ok", flush=True)
-
     @app.middleware("http")
     async def set_request_context(request: Request, call_next):
         if request.method.upper() in {
@@ -186,6 +156,9 @@ def create_app():
                 response.headers["X-Content-Type-Options"] = "nosniff"
                 response.headers["X-Frame-Options"] = "DENY"
                 response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+                response.headers["Permissions-Policy"] = (
+                    "camera=(), microphone=(), geolocation=()"
+                )
                 return response
         token = request_context_module._current_request.set(request)
         try:
@@ -207,6 +180,38 @@ def create_app():
             return response
         finally:
             request_context_module._current_request.reset(token)
+
+    # Starlette prepends middleware on each add_middleware call, so register
+    # from innermost (set_request_context) to outermost (TrustedHostMiddleware).
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=configuration_module._cors_origins(),
+        allow_credentials=True,
+        allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+        allow_headers=["*"],
+    )
+    # Outermost user middleware: reject Host attacks before CORS, CSRF,
+    # authentication, rate limiting, or route work.
+    app.add_middleware(
+        TrustedHostMiddleware,
+        allowed_hosts=trusted_hosts,
+        www_redirect=False,
+    )
+    app.include_router(
+        build_solana_trading_router(
+            solana_trading,
+            auth_store,
+            rate_limiter,
+            client_ip_resolver=lambda request: (
+                chat_runtime_module.client_ip_for_rate_limit(request, chat_runtime)
+            ),
+        )
+    )
+    _llm_probe_error = configuration_module._probe_llm_api_key()
+    if _llm_probe_error:
+        print(f"[trading-api] WARNING: {_llm_probe_error}", flush=True)
+    else:
+        print("[trading-api] LLM API key probe: ok", flush=True)
 
     services = ApplicationServices(
         storage=_storage,

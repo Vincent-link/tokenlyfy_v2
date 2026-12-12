@@ -115,7 +115,14 @@ def _is_safe_https_origin(origin: str) -> bool:
 
 
 def _allow_local_dev_auth_bypass(req: Any, signature: str) -> bool:
-    """Only allow signature bypass for local development runs."""
+    """Only allow signature bypass for direct loopback local development runs."""
+    environment = (
+        (os.getenv("APP_ENV") or os.getenv("ENVIRONMENT") or "development")
+        .strip()
+        .lower()
+    )
+    if environment in {"production", "prod"}:
+        return False
     enabled = os.getenv("TRADING_DEV_AUTH_BYPASS_SIGNATURE", "0").lower() in (
         "1",
         "true",
@@ -124,7 +131,17 @@ def _allow_local_dev_auth_bypass(req: Any, signature: str) -> bool:
     if not enabled or signature != LOCAL_DEV_SIGNATURE:
         return False
     client_host = getattr(getattr(req, "client", None), "host", "")
-    return client_host in ("127.0.0.1", "::1", "localhost")
+    if client_host not in ("127.0.0.1", "::1", "localhost"):
+        return False
+    headers = getattr(req, "headers", None) or {}
+    for proxy_header in ("x-forwarded-for", "x-real-ip", "forwarded"):
+        raw = str(headers.get(proxy_header) or "").strip()
+        if not raw:
+            continue
+        first = raw.split(",", 1)[0].strip()
+        if first not in ("127.0.0.1", "::1", "localhost"):
+            return False
+    return True
 
 
 def _assert_safe_production_config() -> None:

@@ -55,7 +55,9 @@ export function AlertNotificationCenter() {
     )));
     announceAlertsChanged();
     setOpen(false);
-    navigate(String(item.payload?.url || '/alerts'));
+    const rawUrl = typeof item.payload?.url === 'string' ? item.payload.url.trim() : '';
+    const safeUrl = rawUrl.startsWith('/') && !rawUrl.startsWith('//') ? rawUrl : '/alerts';
+    navigate(safeUrl);
   };
 
   const markAllRead = async () => {

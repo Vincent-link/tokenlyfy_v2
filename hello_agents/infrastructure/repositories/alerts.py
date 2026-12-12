@@ -85,6 +85,30 @@ class AlertsRepository(Repository):
             conn.commit()
         return [dict(row) for row in rows]
 
+    def list_open_price_alerts(self, user_id: str) -> List[Dict[str, Any]]:
+        """List all active/paused alerts for a user without a 100-row history cap."""
+        now = _utc_now_iso()
+        with self.connect() as conn:
+            conn.execute(
+                """
+                UPDATE price_alerts
+                SET status = 'expired', consecutive_hits = 0, updated_at = ?
+                WHERE user_id = ? AND status IN ('active', 'paused')
+                  AND expires_at IS NOT NULL AND expires_at <= ?
+                """,
+                (now, user_id, now),
+            )
+            rows = conn.execute(
+                """
+                SELECT * FROM price_alerts
+                WHERE user_id = ? AND status IN ('active', 'paused')
+                ORDER BY created_at DESC
+                """,
+                (user_id,),
+            ).fetchall()
+            conn.commit()
+        return [dict(row) for row in rows]
+
     def list_active_price_alerts(self) -> List[Dict[str, Any]]:
         now = _utc_now_iso()
         with self.connect() as conn:

@@ -1,6 +1,7 @@
 """Noa alerts responsibilities."""
 
 from __future__ import annotations
+import asyncio
 import json
 import logging
 import math
@@ -23,6 +24,7 @@ def build(services: ApplicationServices):
     _storage = services.storage
     auth_store = services.auth_store
     push_service = services.push_service
+    rate_limiter = services.rate_limiter
 
     @app.get("/alerts")
     async def list_price_alerts():
@@ -44,9 +46,21 @@ def build(services: ApplicationServices):
         )
         if err:
             return JSONResponse(status_code=401, content={"ok": False, "error": err})
+        if not rate_limiter.allow(f"price-alert-create:{user_id}", limit=20, window_seconds=60):
+            return JSONResponse(
+                status_code=429,
+                content={
+                    "ok": False,
+                    "code": "RATE_LIMITED",
+                    "error": "创建价格提醒过于频繁，请稍后重试",
+                    "retryable": True,
+                },
+            )
         try:
             body = await req.json() if req is not None else {}
         except Exception:
+            body = {}
+        if not isinstance(body, dict):
             body = {}
         mint = str(body.get("mint") or "").strip()
         symbol = str(body.get("symbol") or "").strip().upper()[:20]
@@ -75,12 +89,11 @@ def build(services: ApplicationServices):
             return JSONResponse(
                 status_code=400, content={"ok": False, "error": "提醒条件不完整"}
             )
-        alerts = _storage.list_price_alerts(user_id)
+        open_alerts = _storage.list_open_price_alerts(user_id)
         duplicates = [
             row
-            for row in alerts
-            if row.get("status") in {"active", "paused"}
-            and row.get("mint") == mint
+            for row in open_alerts
+            if row.get("mint") == mint
             and row.get("direction") == direction
             and float(row.get("threshold_usd") or 0) == threshold
         ]
@@ -92,7 +105,7 @@ def build(services: ApplicationServices):
                     or alert
                 )
             return JSONResponse(content={"ok": True, "alert": alert, "existing": True})
-        if sum(row.get("status") in {"active", "paused"} for row in alerts) >= 50:
+        if len(open_alerts) >= 50:
             return JSONResponse(
                 status_code=409,
                 content={
@@ -101,7 +114,10 @@ def build(services: ApplicationServices):
                 },
             )
         try:
-            price = price_alerts_module.fetch_jupiter_prices_usd([mint]).get(mint)
+            prices = await asyncio.to_thread(
+                price_alerts_module.fetch_jupiter_prices_usd, [mint]
+            )
+            price = prices.get(mint)
         except Exception as exc:
             diagnostics_module._log_safe_failure("price_alert_validation_failed", exc)
             return JSONResponse(
@@ -139,9 +155,21 @@ def build(services: ApplicationServices):
         )
         if err:
             return JSONResponse(status_code=401, content={"ok": False, "error": err})
+        if not rate_limiter.allow(f"price-alert-create:{user_id}", limit=20, window_seconds=60):
+            return JSONResponse(
+                status_code=429,
+                content={
+                    "ok": False,
+                    "code": "RATE_LIMITED",
+                    "error": "创建价格提醒过于频繁，请稍后重试",
+                    "retryable": True,
+                },
+            )
         try:
             body = await req.json() if req is not None else {}
         except Exception:
+            body = {}
+        if not isinstance(body, dict):
             body = {}
         status_value = str(body.get("status") or "").strip().lower()
         alert = _storage.set_price_alert_status(user_id, alert_id, status_value)

@@ -53,10 +53,9 @@ export function useWeb3Login() {
       phase = 'challenge';
       setSigningIn(true);
       const address = connected.address;
-      const selected = walletContext.wallets.find(
-        ({ adapter }) => adapter.name === connected.walletName,
-      );
-      const adapter = selected?.adapter;
+      const adapter = connected.adapter ?? walletContext.wallets.find(
+        ({ adapter: candidate }) => candidate.name === connected.walletName,
+      )?.adapter;
       if (!adapter) throw new Error('无法读取已选择的钱包适配器');
 
       if (shouldUseLocalDevAuthBypass()) {

@@ -147,6 +147,25 @@ def load_chat_runtime_config() -> ChatRuntimeConfig:
     )
 
 
+def is_trusted_proxy_request(request: Any, config: ChatRuntimeConfig) -> bool:
+    """Return True only when the socket peer belongs to configured proxy CIDRs."""
+    peer_raw = str(
+        getattr(getattr(request, "client", None), "host", "") or ""
+    ).strip()
+    try:
+        peer_ip = ipaddress.ip_address(peer_raw)
+    except ValueError:
+        return False
+    for cidr in config.trusted_proxy_cidrs:
+        try:
+            network = ipaddress.ip_network(cidr, strict=False)
+        except ValueError:
+            continue
+        if peer_ip in network:
+            return True
+    return False
+
+
 def client_ip_for_rate_limit(request: Any, config: ChatRuntimeConfig) -> str:
     """Resolve a client IP without trusting caller-controlled forwarding headers.
 
@@ -163,14 +182,7 @@ def client_ip_for_rate_limit(request: Any, config: ChatRuntimeConfig) -> str:
     except ValueError:
         return peer_raw or "unknown"
 
-    trusted_networks = []
-    for cidr in config.trusted_proxy_cidrs:
-        try:
-            trusted_networks.append(ipaddress.ip_network(cidr, strict=False))
-        except ValueError:
-            # A typo must fail closed: it never grants trust to a broader range.
-            continue
-    if not any(peer_ip in network for network in trusted_networks):
+    if not is_trusted_proxy_request(request, config):
         return peer_ip.compressed
 
     forwarded = str(request.headers.get("x-real-ip") or "").strip()

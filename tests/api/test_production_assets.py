@@ -145,3 +145,22 @@ def test_production_error_boundary_does_not_render_raw_exception_fields() -> Non
     assert "{this.state.error.message}" not in app_source
     assert "{this.state.error.stack}" not in app_source
     assert "buildErrorPresentation(this.state.error, import.meta.env.DEV)" in app_source
+
+
+def test_https_compose_runs_nginx_entrypoint_and_healthcheck_sends_app_domain() -> None:
+    https_compose = (REPOSITORY_ROOT / "compose.https.yaml").read_text(encoding="utf-8")
+    frontend_dockerfile = (REPOSITORY_ROOT / "deploy/frontend.Dockerfile").read_text(
+        encoding="utf-8"
+    )
+    dockerignore = (REPOSITORY_ROOT / ".dockerignore").read_text(encoding="utf-8")
+    https_template = (REPOSITORY_ROOT / "deploy/nginx.https.conf.template").read_text(
+        encoding="utf-8"
+    )
+
+    assert "exec /docker-entrypoint.sh nginx -g 'daemon off;'" in https_compose
+    assert '--header="Host: ${APP_DOMAIN:-localhost}"' in frontend_dockerfile
+    assert "**/.env" in dockerignore
+    assert "**/.env.*" in dockerignore
+    assert "!frontend/.env.example" in dockerignore
+    api_location = https_template.split("location /api/ {", maxsplit=1)[1].split("}", maxsplit=1)[0]
+    assert "Strict-Transport-Security" in api_location

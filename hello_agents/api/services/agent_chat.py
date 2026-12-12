@@ -125,8 +125,14 @@ async def run_agent_chat(
             reported_tools: set[str] = set()
 
             def run_on_loop(coro: Any) -> None:
+                if cancel_check and cancel_check():
+                    coro.close()
+                    return
                 future = asyncio.run_coroutine_threadsafe(coro, loop)
-                future.result(timeout=10)
+                try:
+                    future.result(timeout=10)
+                except Exception:
+                    future.cancel()
 
             def on_token(delta: str) -> None:
                 nonlocal stream_started
@@ -364,6 +370,8 @@ async def run_agent_chat(
             "recalled_events": len(memory_context.get("events") or []),
         },
     }
+    if cancel_check and cancel_check():
+        raise asyncio.CancelledError()
     assistant_meta = json.dumps(meta_obj, ensure_ascii=False)
     inserted_ids = await asyncio.to_thread(
         _storage.append_messages,

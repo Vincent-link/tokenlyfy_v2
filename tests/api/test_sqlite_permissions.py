@@ -82,3 +82,32 @@ def test_permission_helper_only_touches_named_sqlite_artifacts(tmp_path):
     assert _mode(tmp_path / "app.db-wal") == 0o600
     assert _mode(tmp_path / "app.db-shm") == 0o600
     assert _mode(unrelated) == 0o644
+
+
+def test_permission_helper_works_without_follow_symlinks_chmod_like_linux(
+    tmp_path, monkeypatch
+):
+    data_directory = tmp_path / "linux-sim"
+    data_directory.mkdir(mode=0o777)
+    db_path = data_directory / "linux.db"
+    db_path.touch(mode=0o666)
+    os.chmod(data_directory, 0o777)
+    os.chmod(db_path, 0o666)
+
+    real_chmod = os.chmod
+
+    def linux_chmod(path, mode, *, follow_symlinks=True, **kwargs):
+        if not follow_symlinks:
+            raise NotImplementedError("chmod: follow_symlinks unavailable on this platform")
+        return real_chmod(path, mode, **kwargs)
+
+    monkeypatch.setattr(os, "chmod", linux_chmod)
+
+    prepare_sqlite_storage(str(db_path))
+    assert _mode(data_directory) == 0o700
+    assert _mode(db_path) == 0o600
+
+    symlink_db = data_directory / "symlink.db"
+    symlink_db.symlink_to(db_path)
+    with pytest.raises(OSError):
+        secure_sqlite_artifacts(str(symlink_db))

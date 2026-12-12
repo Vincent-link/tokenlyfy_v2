@@ -268,9 +268,13 @@ class ToolRegistry:
             except Exception:
                 params = []
             for p in params:
-                properties[p.name] = {"type": _map_parameter_type(p.type), "description": p.description or ""}
+                param_type = _map_parameter_type(p.type)
+                prop: Dict[str, Any] = {"type": param_type, "description": p.description or ""}
+                if param_type == "array":
+                    prop["items"] = {"type": "string"}
                 if getattr(p, "default", None) is not None:
-                    properties[p.name]["default"] = p.default
+                    prop["default"] = p.default
+                properties[p.name] = prop
                 if getattr(p, "required", True):
                     required.append(p.name)
             schema: Dict[str, Any] = {

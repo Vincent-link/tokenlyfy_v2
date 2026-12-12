@@ -77,7 +77,13 @@ def _inspect_payload(row: Any) -> dict[str, Any] | None:
         if resolution.get("method") == "exact_mint" and resolution.get("query") != mint:
             return None
         if resolution.get("method") not in {
-            "exact_mint", "exact_symbol", "exact_name", "verified_exact_symbol", "verified_exact_name",
+            "exact_mint",
+            "exact_symbol",
+            "exact_name",
+            "unique_exact_symbol",
+            "unique_exact_name",
+            "verified_exact_symbol",
+            "verified_exact_name",
         }:
             return None
     return payload

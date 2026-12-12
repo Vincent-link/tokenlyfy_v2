@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { WalletReadyState, type WalletName } from '@solana/wallet-adapter-base';
+import { WalletReadyState, type Adapter, type WalletName } from '@solana/wallet-adapter-base';
 import { useWallet } from '@solana/wallet-adapter-react';
 import {
   beginWalletConnection,
@@ -23,6 +23,7 @@ function connectBlockReason(): string | null {
 export interface ConnectedWalletResult {
   address: string;
   walletName: string;
+  adapter: Adapter;
 }
 
 /** Single source of truth for Phantom, Backpack and other Wallet Standard wallets. */
@@ -96,7 +97,7 @@ export function useSolanaWalletConnect() {
             : null;
         });
         if (!address) throw new Error(`${String(name)} 未返回钱包地址`);
-        return { address, walletName: String(name) };
+        return { address, walletName: String(name), adapter: target.adapter };
       } catch (error) {
         const message = walletLoginErrorMessage(error, 'connect', String(name));
         setConnectError(message);
@@ -104,7 +105,7 @@ export function useSolanaWalletConnect() {
       } finally {
         setConnectingName(null);
       }
-    }, [availableWallets, context],
+    }, [context],
   );
 
   return {
