@@ -24,6 +24,11 @@
   margin: 0;
 }
 
+.exec-guard-head .btn-primary-sm {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
 .exec-preset-strip {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
