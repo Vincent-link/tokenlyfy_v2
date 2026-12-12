@@ -109,8 +109,8 @@ def test_concrete_transaction_context_is_excluded_from_static_facts(question):
 def test_checked_in_registry_is_versioned_and_official():
     registry = load_fact_registry()
     assert registry.schema_version == 1
-    assert registry.content_version == "2026.09.25-v2"
-    assert registry.generated_at == date(2026, 9, 25)
+    assert registry.content_version == "2026.12.12-v3"
+    assert registry.generated_at == date(2026, 12, 12)
     assert len(registry.facts) >= 6
     assert len({fact.id for fact in registry.facts}) == len(registry.facts)
 
@@ -150,7 +150,7 @@ def test_reference_validation_is_scope_and_freshness_aware():
     current = registry.validate_reference(
         "solana.token.delegate",
         scope="solana/token-program",
-        as_of=date(2026, 9, 7),
+        as_of=date(2026, 12, 12),
     )
     assert current.valid is True
     assert current.status == "current"
@@ -158,7 +158,7 @@ def test_reference_validation_is_scope_and_freshness_aware():
     wrong_scope = registry.validate_reference(
         "solana.token.delegate",
         scope="ethereum/erc20",
-        as_of=date(2026, 9, 7),
+        as_of=date(2026, 12, 12),
     )
     assert wrong_scope.valid is False
     assert wrong_scope.status == "scope_mismatch"
@@ -166,7 +166,7 @@ def test_reference_validation_is_scope_and_freshness_aware():
 
     stale = registry.validate_reference(
         "solana.transaction.fees",
-        as_of=date(2027, 1, 1),
+        as_of=date(2027, 4, 1),
     )
     assert stale.valid is False
     assert stale.status == "stale"
@@ -175,7 +175,7 @@ def test_reference_validation_is_scope_and_freshness_aware():
     legacy = registry.validate_reference(
         "jupiter.metis-v1.quote-semantics",
         scope="jupiter/metis-swap-api-v1/quote",
-        as_of=date(2026, 9, 7),
+        as_of=date(2026, 12, 12),
     )
     assert legacy.valid is True
     assert legacy.status == "legacy"
@@ -198,7 +198,7 @@ def test_markdown_citation_uses_canonical_official_source():
 
 def test_system_prompt_includes_fact_version_scope_sources_and_no_tool_contract():
     context = build_system_fact_context()
-    assert "官方事实注册表 2026.09.25-v2" in context
+    assert "官方事实注册表 2026.12.12-v3" in context
     assert "scope: solana/token-program" in context
     assert "source: https://solana.com/docs/core/fees/fee-structure" in context
     assert "jupiter/metis-swap-api-v1/quote" in context
