@@ -132,8 +132,13 @@ frontend/*.tsbuildinfo
 memory_data/*.db
 memory_data/*.db-*
 memory_data/session_id
+memory_data/gradio_chat_sessions.json
+backups/
+encrypted.data
 nohup.out
 profile.stats
+=1.6.0
+=5.0.0
 
 # PyPI配置
 .pypirc
@@ -170,3 +175,7 @@ cython_debug/
 #.idea/
 .DS_Store
 .obsidian
+
+# Vite configuration is TypeScript-only
+frontend/vite.config.js
+frontend/vite.config.d.ts
