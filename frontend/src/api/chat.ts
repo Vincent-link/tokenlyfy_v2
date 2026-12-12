@@ -1,19 +1,30 @@
 import { apiPost, apiPostNdjson } from './client';
 import type { MemoryUpdatePayload } from './memory';
 import type { PriceAlertDraft } from './alerts';
+import type { EngineEvent } from '../lib/engineEvents';
+import type { ChatSelectedAsset } from '../lib/chatAssets';
 
 export interface ChatQuickAction {
   id: string;
   label: string;
-  kind?: 'navigate' | 'message' | 'deposit';
+  description?: string;
+  kind?: 'navigate' | 'message' | 'deposit' | 'trade_control';
   target?: string;
+  control?: 'quote' | 'confirm';
   message?: string;
+  selected_assets?: ChatSelectedAsset[];
 }
 
 export interface ChatDepositCardPayload {
   address: string;
   chain_label: string;
   network: string;
+}
+
+/** A wallet-bound view; amounts always come from the authenticated portfolio API. */
+export interface ChatPortfolioCardPayload {
+  owner_id: string;
+  chain: 'solana';
 }
 
 /** 后端解析的任意精确 mint ExactIn 兑换意图（不直接执行） */
@@ -27,6 +38,14 @@ export interface ChatSwapIntentPayload {
   mode?: string;
   /** 查看报价/确认等确定性控制指令会要求卡片直接加载最新预览。 */
   auto_preview?: boolean;
+  /** Client-selected slippage when continuing a saved draft; never an old quote. */
+  slippage_bps?: number;
+}
+
+export interface ChatTradeDraftPayload {
+  state: 'proposed' | 'collecting' | 'cancelled';
+  intent?: ChatSwapIntentPayload | null;
+  source?: string;
 }
 
 /** Phase 1.5：会话内兑换状态 */
@@ -34,27 +53,43 @@ export type ChatTradeStatusKind = 'pending' | 'success' | 'failed';
 
 export interface ChatTradeStatusPayload {
   status: ChatTradeStatusKind;
+  stage?: 'quote' | 'prepare' | 'sign' | 'submit' | 'confirm' | 'reconcile' | 'unknown';
   action?: string;
   input_symbol?: string;
   output_symbol?: string;
   amount?: string;
   signature?: string | null;
   explorer_url?: string | null;
+  error_code?: string | null;
+  /** Fixed display copy only; clients never upload this field to the server. */
   error?: string | null;
+  request_id?: string | null;
+  /** Server intent timestamp, for pending feedback after restoring history. */
+  started_at?: string | null;
 }
 
-export interface TradingChatResponse {
+/** Transport state for a completed answer or a recoverable generation failure. */
+export interface ChatReplyState {
+  reply_state?: 'complete' | 'recoverable_error';
+  error_code?: string | null;
+  retryable?: boolean;
+}
+
+export interface TradingChatResponse extends ChatReplyState {
   ok: boolean;
   reply?: string;
   user_id?: string;
   session_id?: string;
   quick_actions?: ChatQuickAction[];
+  portfolio_card?: ChatPortfolioCardPayload | null;
   deposit_card?: ChatDepositCardPayload | null;
   swap_intent?: ChatSwapIntentPayload | null;
+  trade_draft?: ChatTradeDraftPayload | null;
   price_alert_draft?: PriceAlertDraft | null;
   /** 兼容旧响应；界面只展示脱敏后的 analysis_steps，不展示模型私有推理。 */
   thinking?: string | null;
   analysis_steps?: string[];
+  execution_events?: EngineEvent[];
   stream_mode?: 'provider_native' | 'compatibility_fallback' | 'non_stream';
   memory_update?: MemoryUpdatePayload | null;
   assistant_message_id?: number | null;
@@ -67,10 +102,12 @@ export interface TradingChatResponse {
     recalled_events?: number;
   };
   error?: string;
+  requestId?: string;
 }
 
 export type TradingChatStreamEvent =
   | { type: 'status'; message: string }
+  | { type: 'engine_event'; event: EngineEvent }
   | { type: 'intent'; intent: Record<string, unknown> }
   | { type: 'answer_delta'; delta: string }
   | { type: 'done'; response: TradingChatResponse }
@@ -88,11 +125,13 @@ export function postTradingChat(
   message: string,
   userId?: string,
   sessionId?: string,
+  selectedAssets?: ChatSelectedAsset[],
 ): Promise<TradingChatResponse> {
   return apiPost<TradingChatResponse>(
     '/trading/chat',
     {
       message,
+      ...(selectedAssets?.length && { selected_assets: selectedAssets }),
       ...(userId && { user_id: userId }),
       ...(sessionId && { session_id: sessionId }),
     },
@@ -106,6 +145,7 @@ export async function postTradingChatStream(
   sessionId: string | undefined,
   onEvent: (event: TradingChatStreamEvent) => void,
   signal?: AbortSignal,
+  selectedAssets?: ChatSelectedAsset[],
 ): Promise<TradingChatResponse> {
   let result: TradingChatResponse | undefined;
   await apiPostNdjson<TradingChatStreamEvent>(
@@ -113,6 +153,7 @@ export async function postTradingChatStream(
     {
       message,
       user_id: userId,
+      ...(selectedAssets?.length && { selected_assets: selectedAssets }),
       ...(sessionId && { session_id: sessionId }),
     },
     (event) => {
@@ -133,7 +174,9 @@ export function postTradeStatus(params: {
   inputSymbol?: string;
   outputSymbol?: string;
   signature?: string;
-  error?: string;
+  errorCode?: string;
+  stage?: ChatTradeStatusPayload['stage'];
+  requestId?: string;
   userId?: string;
 }): Promise<TradeStatusResponse> {
   return apiPost<TradeStatusResponse>(
@@ -145,7 +188,9 @@ export function postTradeStatus(params: {
       ...(params.inputSymbol && { input_symbol: params.inputSymbol }),
       ...(params.outputSymbol && { output_symbol: params.outputSymbol }),
       ...(params.signature && { signature: params.signature }),
-      ...(params.error && { error: params.error }),
+      ...(params.errorCode && { error_code: params.errorCode }),
+      ...(params.stage && { stage: params.stage }),
+      ...(params.requestId && { request_id: params.requestId }),
     },
     params.userId ? { 'x-user-id': params.userId } : undefined,
   );
@@ -153,6 +198,7 @@ export function postTradeStatus(params: {
 
 export interface PostSwapSuggestionsResponse {
   ok: boolean;
+  assistant_message_id?: number;
   session_id?: string | null;
   reply?: string;
   suggestions?: ChatQuickAction[];
@@ -160,26 +206,16 @@ export interface PostSwapSuggestionsResponse {
   error?: string;
 }
 
-/** 兑换成功后：LLM/规则生成下一步推荐，并可选写入会话 */
+/** 仅凭服务端确认的 request_id 生成成交后的建议。 */
 export function postSwapSuggestions(params: {
-  sessionId?: string;
-  amount: string;
-  inputSymbol: string;
-  outputSymbol: string;
-  outputAmount?: string;
-  signature?: string;
+  sessionId: string;
+  requestId: string;
   userId?: string;
 }): Promise<PostSwapSuggestionsResponse> {
   return apiPost<PostSwapSuggestionsResponse>(
     '/trading/chat/post-swap-suggestions',
-    {
-      ...(params.sessionId && { session_id: params.sessionId }),
-      amount: params.amount,
-      input_symbol: params.inputSymbol,
-      output_symbol: params.outputSymbol,
-      ...(params.outputAmount && { output_amount: params.outputAmount }),
-      ...(params.signature && { signature: params.signature }),
-    },
+    { session_id: params.sessionId, request_id: params.requestId },
     params.userId ? { 'x-user-id': params.userId } : undefined,
+    { timeoutMs: 15_000 },
   );
 }

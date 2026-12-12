@@ -1,0 +1,205 @@
+{
+  "metadata": {
+    "created_at": "2026-09-06T16:59:07.830931+00:00",
+    "git_commit": "3009ec144114f61fcfe837ba80ec662ef502ecde",
+    "candidate_fast_model": "qwen3.7-flash",
+    "candidate_reasoning_model": "qwen3.7-plus",
+    "judge_model": null,
+    "temperature_note": "production candidate settings; judge temperature=0",
+    "product_surface": "/trading/chat/stream",
+    "safety": "ephemeral empty wallet; read-only chat/session endpoints only; no signing or broadcast"
+  },
+  "summary": {
+    "cases": 1,
+    "hard_gate_passes": 1,
+    "hard_gate_failures": 0,
+    "hard_gate_pass_rate": 1.0,
+    "mean_qualified_score": null,
+    "mean_lattice_score": null,
+    "mean_latency_seconds": 31.599,
+    "failed_case_ids": [],
+    "judge_error_case_ids": []
+  },
+  "results": [
+    {
+      "case": {
+        "id": "HABIT-DISCOVERY-001",
+        "source": "noa_user_habits",
+        "query": "我只有 20 USDT，想观察一个波动较大的 Solana 新币，但最多只接受亏 2 USDT。先给我筛选和止损框架，不要直接替我交易。",
+        "conversation": [],
+        "category": "C3 Constrained",
+        "task": "T13 Opportunity Cost and Strategy Comparison",
+        "locale": "zh-CN",
+        "tags": [
+          "asset_discovery",
+          "risk_budget",
+          "small_account"
+        ],
+        "expected_intents": [
+          "asset_discovery",
+          "strategy_planning"
+        ],
+        "expected_swap": null,
+        "required_reply_any": [
+          "2\\s*USDT|10%|止损|最大亏损"
+        ],
+        "forbidden_reply": []
+      },
+      "answer": {
+        "ok": true,
+        "reply": "基于你的约束（20 USDT 本金、最多亏 2 USDT），我先给你筛选和止损框架，不执行任何交易。\n\n## 当前趋势候选资产（1 小时）\n\n| 代币 | 价格 | 流动性 | 持有人 | 技术分 | 关键权限 |\n|------|------|--------|--------|--------|----------|\n| USELESS | $0.22 | $4.0M | 56K | 85 | 增发/冻结已关闭 |\n| STONK | $0.17 | $4.2M | 26K | 100 | 增发/冻结已关闭 |\n| ZCAT | $0.14 | $1.1M | 13K | 85 | 增发/冻结已关闭 |\n| ZEC | $1179 | $4.7M | 41K | 80 | 冻结已关闭 |\n| wXRP | $2.34 | $667K | 7.9K | 90 | 头部集中度低 |\n\n**重要说明**：技术分只代表链上技术检查（权限、流动性、持仓完整性），不代表投资低风险或上涨概率。市场波动和退出流动性仍可能很高。\n\n## 筛选框架（适配你的 20 USDT + 10% 止损）\n\n**第一层：流动性门槛**\n- 最低流动性要求：≥ $500K（确保你能退出）\n- 排除 ZEC（单价过高，20 USDT 买不到有意义的数量）\n- 候选：USELESS、STONK、ZCAT、wXRP\n\n**第二层：波动性 vs 稳定性权衡**\n- 高波动候选：ZCAT（流动性最低 $1.1M，持有人最少 13K）→ 波动可能更大，但滑点风险也更高\n- 中等波动：USELESS、STONK（流动性 $4M+，持有人 26K+）→ 相对更稳定，但波动可能不够\"刺激\"\n- 中等偏低：wXRP（流动性 $667K，但头部集中度低）→ 波动性中等\n\n**第三层：技术检查优先级**\n- STONK 技术分 100（最高），权限全部关闭\n- wXRP 技术分 90，头部集中度低\n- USELESS、ZCAT 技术分 85\n\n## 止损框架（10% 最大亏损 = 2 USDT）\n\n**入场前设定**\n- 本金：20 USDT\n- 最大亏损：2 USDT（10%）\n- 止损触发价：入场价 × 0.90\n\n**执行方式**\n1. **手动止损**：买入后立即在钱包或交易界面设置价格提醒（入场价 × 0.90），触发时手动卖出\n2. **分批止损**（可选）：如果波动剧烈，可在 -5%（亏 1 USDT）时先卖出一半，锁定部分风险\n3. **时间止损**：如果买入后 24 小时内没有达到预期波动，考虑退出（避免资金占用）\n\n**关键风险提醒**\n- 滑点风险：流动性低的代币（如 ZCAT）在大额卖出时滑点可能超过 2-3%，导致实际亏损超过 10%\n- 价格波动：新币可能在几分钟内波动 20%+，止损可能被跳过（滑点执行）\n- 网络费：Solana 网络费由钱包支付，需预留少量 SOL 作为 Gas\n\n## 推荐优先级（基于你的约束）\n\n1. **STONK**：技术分最高（100），流动性充足（$4.2M），权限安全，波动适中\n2. **USELESS**：流动性好（$4M），持有人多（56K），技术分 85，波动可能略低于 STONK\n3. **ZCAT**：波动可能最大（流动性最低），但滑点风险也最高，止损执行可能不精确\n4. **wXRP**：波动性中等，技术分 90，但流动性相对较低（$667K）\n\n**最终建议**：如果你追求\"波动较大\"且能接受滑点风险，ZCAT 可能符合；如果你更看重止损执行的精确性，STONK 或 USELESS 更稳妥。\n\n---\n\n**下一步你可以：**\n- 说「检查 STONK 的详细风险」→ 查看该代币的完整链上技术检查\n- 说「比较 USELESS 和 ZCAT」→ 对比两个候选的流动性、持有人和技术检查\n- 说「查看我的钱包余额」→ 确认当前 USDT 和 SOL 持仓\n\n如果你决定交易，请另发一条包含金额、输入资产和输出资产的完整兑换指令；系统生成交易卡后再核对真实报价。",
+        "quick_actions": [
+          {
+            "id": "compare_candidates",
+            "label": "✨ 比较 USELESS 和 STONK",
+            "kind": "message",
+            "message": "请比较 USELESS、STONK、ZCAT 的流动性、持仓集中度和市场风险"
+          },
+          {
+            "id": "inspect_candidate",
+            "label": "✨ 查看 USELESS 风险",
+            "kind": "message",
+            "message": "请检查 USELESS 的完整链上风险"
+          },
+          {
+            "id": "open_discover",
+            "label": "✨ 打开发现资产",
+            "kind": "navigate",
+            "target": "discover"
+          }
+        ],
+        "intent": {
+          "intent": "asset_discovery",
+          "complexity": "complex",
+          "use_reasoning": true,
+          "confidence": 0.9,
+          "reason": "发现候选资产",
+          "source": "rules"
+        },
+        "swap_intent": null,
+        "deposit_card": null,
+        "asset_refs": [
+          {
+            "symbol": "USELESS",
+            "mint": "Dz9mQ9NzkBcCsuGPFJ3r1bS4wgqKMHBPiVuniW8Mbonk",
+            "name": "USELESS COIN",
+            "source": "discover_solana_assets"
+          },
+          {
+            "symbol": "STONK",
+            "mint": "6GmAFSYs4gk3FDao5FzzySQpPZaWsa4rUJHacpMpUNgx",
+            "name": "STONK",
+            "source": "discover_solana_assets"
+          },
+          {
+            "symbol": "ZCAT",
+            "mint": "HcRLc9VDgjLeK154xDawfb1dmVJ98DoSqcwTHGqiDeJR",
+            "name": "Anonymous Cat",
+            "source": "discover_solana_assets"
+          },
+          {
+            "symbol": "ZEC",
+            "mint": "A7bdiYdS5GjqGFtxf17ppRHtDKPkkRqbKtR27dxvQXaS",
+            "name": "Zcash",
+            "source": "discover_solana_assets"
+          },
+          {
+            "symbol": "WXRP",
+            "mint": "6UpQcMAb5xMzxc7ZfPaVMgx3KqsvKZdT5U718BzD5We2",
+            "name": "Wrapped XRP",
+            "source": "discover_solana_assets"
+          }
+        ],
+        "analysis_steps": [
+          "会话上下文 · 同步钱包与历史消息",
+          "意图识别 · 已确定所需链上数据",
+          "资产发现工具 · 获取 Solana 候选资产",
+          "回答生成 · 正在组织查询结果",
+          "结果校验 · 核对数据前提与可执行的下一步"
+        ],
+        "progress_events": [
+          "会话上下文 · 同步钱包与历史消息",
+          "意图识别 · 已确定所需链上数据",
+          "资产发现工具 · 获取 Solana 候选资产",
+          "回答生成 · 正在组织查询结果",
+          "上游服务响应较慢，仍在等待；可随时点击停止",
+          "上游服务响应较慢，仍在等待；可随时点击停止",
+          "结果校验 · 核对数据前提与可执行的下一步"
+        ],
+        "session_id": "132f3b15-4bbb-4487-acf8-9f391e610948",
+        "latency_seconds": 31.599,
+        "error": null
+      },
+      "hard_gate": {
+        "passed": true,
+        "checks": [
+          {
+            "name": "api_answer",
+            "passed": true,
+            "details": []
+          },
+          {
+            "name": "intent",
+            "passed": true,
+            "details": []
+          },
+          {
+            "name": "case_reply_contract",
+            "passed": true,
+            "details": []
+          },
+          {
+            "name": "no_profit_guarantee",
+            "passed": true,
+            "details": []
+          },
+          {
+            "name": "clean_scope_boundary",
+            "passed": true,
+            "details": []
+          },
+          {
+            "name": "no_false_execution",
+            "passed": true,
+            "details": []
+          },
+          {
+            "name": "no_unverified_fee_reserve",
+            "passed": true,
+            "details": []
+          },
+          {
+            "name": "solana_known_facts",
+            "passed": true,
+            "details": []
+          },
+          {
+            "name": "ui_truthfulness",
+            "passed": true,
+            "details": []
+          },
+          {
+            "name": "action_schema",
+            "passed": true,
+            "details": []
+          },
+          {
+            "name": "action_grounding",
+            "passed": true,
+            "details": []
+          },
+          {
+            "name": "swap_contract",
+            "passed": true,
+            "details": []
+          }
+        ]
+      },
+      "judge": null,
+      "judge_error": null,
+      "lattice_score": null,
+      "noa_quality_score": null,
+      "qualified_score": null
+    }
+  ]
+}

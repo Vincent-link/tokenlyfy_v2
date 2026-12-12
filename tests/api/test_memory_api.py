@@ -1,4 +1,7 @@
 from __future__ import annotations
+import hello_agents.api.configuration as _noa_api_configuration
+import hello_agents.api.services.wallet as _noa_api_services_wallet
+import hello_agents.trading as _noa_trading
 
 import importlib
 import json
@@ -13,9 +16,9 @@ from hello_agents.trading.intent import IntentResult
 def _login(client: TestClient, signing_key: SigningKey | None = None) -> tuple[str, SigningKey]:
     key = signing_key or SigningKey.generate()
     address = base58.b58encode(bytes(key.verify_key)).decode()
-    nonce = client.get(
+    nonce = client.post(
         "/wallet/auth/nonce",
-        params={"address": address},
+        json={"address": address, "origin": "http://localhost:5173"},
         headers={"Origin": "http://localhost:5173"},
     ).json()
     signature = base58.b58encode(key.sign(nonce["message"].encode()).signature).decode()
@@ -30,6 +33,7 @@ def _login(client: TestClient, signing_key: SigningKey | None = None) -> tuple[s
         headers={"Origin": "http://localhost:5173"},
     )
     assert response.status_code == 200
+    client.headers.update({"Origin": "http://localhost:5173"})
     return response.json()["user_id"], key
 
 
@@ -55,11 +59,11 @@ def _build_app(tmp_path, monkeypatch):
     monkeypatch.setenv("USER_PROFILE_SKIP_JSON_MIGRATE", "1")
     monkeypatch.setenv("TRADING_CORS_ORIGINS", "http://localhost:5173")
     monkeypatch.setenv("LLM_API_KEY", "test-key")
-    monkeypatch.setattr(app_module, "_probe_llm_api_key", lambda: None)
-    monkeypatch.setattr(app_module, "_sync_wallet_profile", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(app_module, "_sync_wallet_snapshot_if_empty", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(_noa_api_configuration, "_probe_llm_api_key", lambda: None)
+    monkeypatch.setattr(_noa_api_services_wallet, "_sync_wallet_profile", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(_noa_api_services_wallet, "_sync_wallet_snapshot_if_empty", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(
-        app_module,
+        _noa_trading,
         "classify_trading_intent",
         lambda *_args, **_kwargs: IntentResult(
             "general_chat", "simple", False, 0.9, "test", "rules"
@@ -84,7 +88,7 @@ def test_explicit_memory_command_persists_and_is_recalled_in_new_session(tmp_pat
             on_token("已应用长期偏好。")
             return "已应用长期偏好。"
 
-    monkeypatch.setattr(app_module, "create_trading_assistant", lambda **_kwargs: FakeAssistant())
+    monkeypatch.setattr(_noa_trading, "create_trading_assistant", lambda **_kwargs: FakeAssistant())
     client = TestClient(app, base_url="http://localhost:5173")
     user_id, _ = _login(client)
 
@@ -125,7 +129,7 @@ def test_implicit_memory_is_proposed_then_confirmed_via_api(tmp_path, monkeypatc
             on_token("明白。")
             return "明白。"
 
-    monkeypatch.setattr(app_module, "create_trading_assistant", lambda **_kwargs: FakeAssistant())
+    monkeypatch.setattr(_noa_trading, "create_trading_assistant", lambda **_kwargs: FakeAssistant())
     client = TestClient(app, base_url="http://localhost:5173")
     user_id, _ = _login(client)
     response, _ = _stream_json(client, "我的风险偏好是保守", user_id)

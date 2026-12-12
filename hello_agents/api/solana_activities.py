@@ -44,9 +44,23 @@ def _account_keys_from_tx(tx: Dict[str, Any]) -> List[str]:
             out.append(k)
         elif isinstance(k, dict):
             pubkey = k.get("pubkey")
-            if isinstance(pubkey, str):
-                out.append(pubkey)
+            out.append(pubkey if isinstance(pubkey, str) else "")
+        else:
+            # Balance arrays use message account indexes. Do not shift a later
+            # wallet into the fee-payer slot if an earlier key is unavailable.
+            out.append("")
     return out
+
+
+def _fee_evidence(tx: Dict[str, Any], address: str) -> tuple[Optional[int], Optional[str], Optional[int]]:
+    """Return transaction fee, payer and this wallet's fee, preserving unknowns."""
+    meta = tx.get("meta")
+    raw_fee = meta.get("fee") if isinstance(meta, dict) else None
+    fee = raw_fee if type(raw_fee) is int and 0 <= raw_fee <= 2**64 - 1 else None
+    keys = _account_keys_from_tx(tx)
+    payer = keys[0].strip() or None if keys else None
+    wallet_fee = None if fee is None or payer is None else fee if payer == address else 0
+    return fee, payer, wallet_fee
 
 
 def _classify_activity(tx: Optional[Dict[str, Any]], has_err: bool) -> str:
@@ -111,6 +125,7 @@ def _wallet_asset_deltas(tx: Dict[str, Any], address: str) -> Dict[str, Decimal]
                 totals[mint] = totals.get(mint, Decimal(0)) + sign * _decimal_token_amount(row)
 
     keys = _account_keys_from_tx(tx)
+    _, _, wallet_fee = _fee_evidence(tx, address)
     if address in keys:
         index = keys.index(address)
         pre = meta.get("preBalances") or []
@@ -118,9 +133,10 @@ def _wallet_asset_deltas(tx: Dict[str, Any], address: str) -> Dict[str, Decimal]
         if index < len(pre) and index < len(post):
             try:
                 lamports = Decimal(str(post[index])) - Decimal(str(pre[index]))
-                # fee payer 的余额变化包含网络费；详情展示资产变化，手续费在 Solscan 中另看。
-                if index == 0 and lamports < 0:
-                    lamports += Decimal(str(meta.get("fee") or 0))
+                # Separate wallet-paid fees from asset movement on both buy
+                # and sell legs. Sponsored fees must never alter this wallet.
+                if wallet_fee is not None:
+                    lamports += Decimal(wallet_fee)
                 sol_delta = lamports / Decimal(1_000_000_000)
                 if sol_delta:
                     totals["So11111111111111111111111111111111111111112"] = (
@@ -185,6 +201,104 @@ def _structured_deltas(
     ]
 
 
+def _parse_activity_transaction(
+    activity: Dict[str, Any],
+    tx: Dict[str, Any],
+    address: str,
+    token_symbols: Optional[Dict[str, str]],
+) -> Dict[str, Any]:
+    """One parser for both newly discovered and persisted transaction rows."""
+    meta = tx.get("meta")
+    if not isinstance(meta, dict) or not isinstance(tx.get("transaction"), dict):
+        return activity
+    signature = str(activity.get("signature") or activity.get("id") or "")
+    has_err = bool(activity.get("err")) or activity.get("status") == "Failed" or meta.get("err") is not None
+    activity_type = _classify_activity(tx, has_err)
+    if activity_type == "Transaction":
+        deltas = _wallet_asset_deltas(tx, address)
+        if any(value < 0 for value in deltas.values()) and any(value > 0 for value in deltas.values()):
+            # Jupiter V2 may use new routing programs: opposing asset legs are
+            # stronger evidence than an inevitably incomplete program list.
+            activity_type = "Swap"
+    fee_lamports, fee_payer, wallet_fee_lamports = _fee_evidence(tx, address)
+    return {
+        **activity,
+        "type": activity_type,
+        "detail": _detail_from_tx(tx, signature, address, activity_type, token_symbols),
+        "status": "Failed" if has_err else "Success",
+        "err": has_err,
+        "asset_deltas": _structured_deltas(tx, address, token_symbols),
+        "fee_lamports": fee_lamports,
+        "fee_payer": fee_payer,
+        "wallet_fee_lamports": wallet_fee_lamports,
+        "fee_evidence_version": 1,
+    }
+
+
+def enrich_solana_activity_rows(
+    address: str,
+    activity_rows: List[Dict[str, Any]],
+    *,
+    rpc: Callable[[str, List[Any]], Any],
+    enrich_limit: int = 12,
+    enrich_workers: int = 4,
+    token_symbols: Optional[Dict[str, str]] = None,
+    deadline_seconds: Optional[float] = None,
+) -> List[Dict[str, Any]]:
+    """Reparse up to ``enrich_limit`` existing rows, without listing signatures.
+
+    Current-version rows are skipped. RPC failures, malformed results and a
+    total deadline preserve the input row, including any earlier evidence.
+    """
+    rows = [dict(row) for row in activity_rows if isinstance(row, dict)]
+    addr = (address or "").strip()
+    limit = max(0, min(int(enrich_limit), 50))
+    deadline_at = monotonic() + max(0.0, float(deadline_seconds)) if deadline_seconds is not None else None
+    if not addr or not limit or (deadline_at is not None and monotonic() >= deadline_at):
+        return rows
+    jobs: List[tuple[int, str]] = []
+    for i, row in enumerate(rows):
+        version = row.get("fee_evidence_version")
+        if type(version) is int and version >= 1:
+            continue
+        signature = str(row.get("signature") or row.get("id") or "").strip()
+        if signature:
+            jobs.append((i, signature))
+        if len(jobs) == limit:
+            break
+    if not jobs:
+        return rows
+
+    def fetch_and_parse(index: int, signature: str) -> Dict[str, Any]:
+        if deadline_at is not None and monotonic() >= deadline_at:
+            return rows[index]
+        try:
+            tx = rpc("getTransaction", [signature, {
+                "encoding": "jsonParsed", "maxSupportedTransactionVersion": 0,
+            }])
+            if isinstance(tx, dict):
+                return _parse_activity_transaction(rows[index], tx, addr, token_symbols)
+        except Exception:
+            pass
+        return rows[index]
+
+    # Even a single worker must respect the total deadline: a slow RPC cannot
+    # block the caller beyond it. Running requests finish under their RPC timeout.
+    executor = ThreadPoolExecutor(
+        max_workers=max(1, min(int(enrich_workers or 1), 8, len(jobs))),
+        thread_name_prefix="solana-activity",
+    )
+    futures = {executor.submit(fetch_and_parse, i, signature): i for i, signature in jobs}
+    remaining = max(0.0, deadline_at - monotonic()) if deadline_at is not None else None
+    completed, pending = wait(futures, timeout=remaining)
+    for future in completed:
+        rows[futures[future]] = future.result()
+    for future in pending:
+        future.cancel()
+    executor.shutdown(wait=False, cancel_futures=True)
+    return rows
+
+
 def fetch_solana_activities(
     address: str,
     *,
@@ -194,93 +308,22 @@ def fetch_solana_activities(
     enrich_workers: int = 1,
     token_symbols: Optional[Dict[str, str]] = None,
     deadline_seconds: Optional[float] = None,
+    before: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
-    """
-    拉取地址近期签名，并对前 enrich_limit 笔做 getTransaction 分类。
-    rpc(method, params) -> result
-    """
+    """List recent signatures and enrich a bounded subset with transaction data."""
     addr = (address or "").strip()
     if not addr:
         return []
     lim = max(1, min(int(limit or 20), 50))
-    enrich_n = max(0, min(int(enrich_limit or 12), lim))
-    deadline_at = (
-        monotonic() + max(0.1, float(deadline_seconds))
-        if deadline_seconds is not None
-        else None
-    )
-
-    sig_rows = rpc(
-        "getSignaturesForAddress",
-        [addr, {"limit": lim}],
-    ) or []
+    started_at = monotonic()
+    signature_options: Dict[str, Any] = {"limit": lim}
+    if before:
+        signature_options["before"] = str(before)
+    sig_rows = rpc("getSignaturesForAddress", [addr, signature_options]) or []
     if not isinstance(sig_rows, list):
-        sig_rows = []
-
-    def fetch_transaction(signature: str) -> Optional[Dict[str, Any]]:
-        try:
-            tx = rpc(
-                "getTransaction",
-                [
-                    signature,
-                    {
-                        "encoding": "jsonParsed",
-                        "maxSupportedTransactionVersion": 0,
-                    },
-                ],
-            )
-        except Exception:
-            return None
-        return tx if isinstance(tx, dict) else None
-
-    # getTransaction dominates the endpoint latency. Fetch a small, bounded
-    # number concurrently, then assemble the response in signature order.
-    # The default remains sequential for generic/test RPC callables; the API
-    # explicitly opts into concurrency for its stateless HTTP RPC client.
-    transactions: Dict[int, Dict[str, Any]] = {}
-    enrichment_jobs: List[tuple[int, str]] = []
-    for i, row in enumerate(sig_rows[:enrich_n]):
-        if not isinstance(row, dict):
-            continue
-        signature = str(row.get("signature") or "").strip()
-        if signature:
-            enrichment_jobs.append((i, signature))
-
-    worker_count = max(1, min(int(enrich_workers or 1), 8, len(enrichment_jobs) or 1))
-    if enrichment_jobs and (deadline_at is None or monotonic() < deadline_at):
-        if worker_count == 1:
-            for i, signature in enrichment_jobs:
-                if deadline_at is not None and monotonic() >= deadline_at:
-                    break
-                tx = fetch_transaction(signature)
-                if tx is not None:
-                    transactions[i] = tx
-        else:
-            executor = ThreadPoolExecutor(
-                max_workers=worker_count,
-                thread_name_prefix="solana-activity",
-            )
-            future_indexes = {
-                executor.submit(fetch_transaction, signature): i
-                for i, signature in enrichment_jobs
-            }
-            remaining = None
-            if deadline_at is not None:
-                remaining = max(0.0, deadline_at - monotonic())
-            completed, pending = wait(future_indexes, timeout=remaining)
-            for future in completed:
-                try:
-                    tx = future.result()
-                except Exception:
-                    tx = None
-                if tx is not None:
-                    transactions[future_indexes[future]] = tx
-            for future in pending:
-                future.cancel()
-            executor.shutdown(wait=False, cancel_futures=True)
-
-    activities: List[Dict[str, Any]] = []
-    for i, row in enumerate(sig_rows):
+        return []
+    activities = []
+    for row in sig_rows:
         if not isinstance(row, dict):
             continue
         signature = str(row.get("signature") or "").strip()
@@ -288,53 +331,19 @@ def fetch_solana_activities(
             continue
         has_err = row.get("err") is not None
         block_time = row.get("blockTime")
-        status = "Failed" if has_err else "Success"
-        activity_type = "Transaction"
-        detail = f"签名 {signature[:8]}…"
-        asset_deltas: List[Dict[str, str]] = []
-        fee_lamports = 0
-
-        if i < enrich_n:
-            tx = transactions.get(i)
-            if tx is not None:
-                activity_type = _classify_activity(tx, has_err)
-                if activity_type == "Transaction":
-                    deltas = _wallet_asset_deltas(tx, addr)
-                    if any(value < 0 for value in deltas.values()) and any(
-                        value > 0 for value in deltas.values()
-                    ):
-                        # Jupiter V2 可能经由新的路由程序执行；双向资产变化比维护
-                        # 一份易过期的 program id 白名单更可靠。
-                        activity_type = "Swap"
-                detail = _detail_from_tx(
-                    tx,
-                    signature,
-                    addr,
-                    activity_type,
-                    token_symbols,
-                )
-                asset_deltas = _structured_deltas(tx, addr, token_symbols)
-                try:
-                    fee_lamports = int((tx.get("meta") or {}).get("fee") or 0)
-                except (TypeError, ValueError):
-                    fee_lamports = 0
-
-        activities.append(
-            {
-                "id": signature,
-                "type": activity_type,
-                "detail": detail,
-                "status": status,
-                "signature": signature,
-                "explorer_url": f"https://solscan.io/tx/{signature}",
-                "block_time": block_time,
-                "time": _iso_from_block_time(block_time),
-                "err": bool(has_err),
-                "asset_deltas": asset_deltas,
-                "fee_lamports": fee_lamports,
-            }
-        )
-    return activities
+        activities.append({
+            "id": signature, "signature": signature, "type": "Transaction",
+            "detail": f"签名 {signature[:8]}…", "status": "Failed" if has_err else "Success",
+            "explorer_url": f"https://solscan.io/tx/{signature}",
+            "block_time": block_time, "time": _iso_from_block_time(block_time), "err": has_err,
+            "asset_deltas": [], "fee_lamports": None, "fee_payer": None,
+            "wallet_fee_lamports": None, "fee_evidence_version": None,
+        })
+    remaining = max(0.0, float(deadline_seconds) - (monotonic() - started_at)) if deadline_seconds is not None else None
+    return enrich_solana_activity_rows(
+        addr, activities, rpc=rpc, enrich_limit=enrich_limit, enrich_workers=enrich_workers,
+        token_symbols=token_symbols, deadline_seconds=remaining,
+    )
 
 
 def pick_solana_address(connections: List[Dict[str, Any]], user_id: str = "") -> str:

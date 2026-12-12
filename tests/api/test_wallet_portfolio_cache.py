@@ -1,4 +1,7 @@
 from __future__ import annotations
+import hello_agents.api.configuration as _noa_api_configuration
+import hello_agents.api.services.wallet as _noa_api_services_wallet
+import hello_agents.wallet as _noa_wallet
 
 import importlib
 
@@ -13,9 +16,9 @@ from hello_agents.wallet.balance_types import AggregatedBalance
 def _login(client: TestClient) -> str:
     signing_key = SigningKey.generate()
     address = base58.b58encode(bytes(signing_key.verify_key)).decode()
-    nonce = client.get(
+    nonce = client.post(
         "/wallet/auth/nonce",
-        params={"address": address},
+        json={"address": address, "origin": "http://localhost:5173"},
         headers={"Origin": "http://localhost:5173"},
     ).json()
     signature = base58.b58encode(
@@ -32,6 +35,7 @@ def _login(client: TestClient) -> str:
         headers={"Origin": "http://localhost:5173"},
     )
     assert response.status_code == 200
+    client.headers.update({"Origin": "http://localhost:5173"})
     return response.json()["user_id"]
 
 
@@ -41,8 +45,8 @@ def test_full_rpc_failure_keeps_last_successful_portfolio_snapshot(tmp_path, mon
     monkeypatch.setenv("USER_PROFILE_DB_PATH", str(db_path))
     monkeypatch.setenv("USER_PROFILE_SKIP_JSON_MIGRATE", "1")
     monkeypatch.setenv("TRADING_CORS_ORIGINS", "http://localhost:5173")
-    monkeypatch.setattr(app_module, "_probe_llm_api_key", lambda: None)
-    monkeypatch.setattr(app_module, "_sync_wallet_profile", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(_noa_api_configuration, "_probe_llm_api_key", lambda: None)
+    monkeypatch.setattr(_noa_api_services_wallet, "_sync_wallet_profile", lambda *_args, **_kwargs: None)
     app = app_module.create_app()
     client = TestClient(app, base_url="http://localhost:5173")
     user_id = _login(client)
@@ -74,7 +78,7 @@ def test_full_rpc_failure_keeps_last_successful_portfolio_snapshot(tmp_path, mon
         def fetch_all_chains(self, connections):
             return AggregatedBalance(connections=connections, errors=["Solana RPC 暂时不可用"])
 
-    monkeypatch.setattr(app_module, "create_default_registry", lambda: FailedRegistry())
+    monkeypatch.setattr(_noa_wallet, "create_default_registry", lambda: FailedRegistry())
     response = client.get(
         "/wallet/portfolio",
         params={"user_id": user_id, "refresh": 1},
@@ -83,9 +87,16 @@ def test_full_rpc_failure_keeps_last_successful_portfolio_snapshot(tmp_path, mon
     payload = response.json()
     assert payload["ok"] is True
     assert payload["from_cache"] is True
+    assert payload["sync_status"] == "error"
     assert payload["by_chain"] == {chain_key: "cached portfolio"}
     assert payload["by_chain_tokens"] == cached_tokens
     assert payload["synced_at"] == "2026-08-09T00:00:00+00:00"
+    assert payload["as_of"] == payload["synced_at"]
+    assert payload["coverage"] == {
+        "connection_count": 1,
+        "chain_count": 1,
+        "error_count": 1,
+    }
 
     stored = storage.get_profile(user_id)
     assert stored is not None

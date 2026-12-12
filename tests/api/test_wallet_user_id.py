@@ -2,7 +2,7 @@
 
 import pytest
 
-from hello_agents.api.app import _derive_user_id_from_connections
+from hello_agents.api.services.wallet import _derive_user_id_from_connections
 from hello_agents.wallet import ChainId, Connection
 
 

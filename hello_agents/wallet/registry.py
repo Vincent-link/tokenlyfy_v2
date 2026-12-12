@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import logging
 from typing import List, Dict, Optional
 from datetime import datetime
 
@@ -16,6 +17,32 @@ from .balance_types import (
     parse_chain_id,
 )
 from .fetcher import ChainBalanceFetcher
+
+
+logger = logging.getLogger(__name__)
+
+_CHAIN_LABELS: Dict[ChainId, str] = {
+    ChainId.SOLANA: "Solana",
+    ChainId.ETHEREUM: "Ethereum",
+    ChainId.BSC: "BSC",
+    ChainId.POLYGON: "Polygon",
+}
+
+
+def _public_fetch_error(chain_id: ChainId) -> str:
+    chain_label = _CHAIN_LABELS.get(chain_id, "当前")
+    return (
+        f"[WALLET_BALANCE_FETCH_FAILED] {chain_label} 链余额暂时无法获取，"
+        "请稍后重试。"
+    )
+
+
+def _public_configuration_error(chain_id: ChainId) -> str:
+    chain_label = _CHAIN_LABELS.get(chain_id, "当前")
+    return (
+        f"[WALLET_CHAIN_NOT_CONFIGURED] {chain_label} 链余额查询尚未配置，"
+        "请联系管理员。"
+    )
 
 
 def _connection_key(chain_id: ChainId, address: str) -> str:
@@ -49,14 +76,21 @@ class ChainFetcherRegistry:
             key = _connection_key(conn.chain_id, conn.address)
             fetcher = self.get_fetcher(conn.chain_id)
             if not fetcher:
-                result.errors.append(f"未支持的链: {conn.chain_id.value}")
+                result.errors.append(_public_configuration_error(conn.chain_id))
                 continue
             try:
                 balance = fetcher.fetch(conn.address)
                 balance.fetched_at = datetime.utcnow().isoformat() + "Z"
                 result.by_chain[key] = balance
-            except Exception as e:
-                result.errors.append(f"{conn.chain_id.value}:{conn.address} - {e}")
+            except Exception as exc:
+                # Never persist or return provider exception text. HTTP clients often
+                # include the full RPC URL (and therefore API keys) in that text.
+                logger.warning(
+                    "wallet_balance_fetch_failed chain=%s exception_type=%s",
+                    conn.chain_id.value,
+                    type(exc).__name__,
+                )
+                result.errors.append(_public_fetch_error(conn.chain_id))
         return result
 
 

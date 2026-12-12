@@ -1,67 +1,76 @@
-# Tokenlyfy Solana 交易助手 V1 架构与上线方案
+# Noa 当前架构与交易链路
 
-## 决策结论
+更新日期：2026-11-20。本文描述当前产品运行时；旧通用框架和投研教学模块已归档至 `legacy/helloagents`。
 
-- 不换语言：前端继续 TypeScript，API 与 Agent 编排继续 Python。
-- 架构改为模块化单体：V1 不拆微服务，先建立清晰领域边界、状态机和安全门。
-- 链上交易助手与加密投研助手必须逻辑隔离，但暂不物理拆成两个部署。
-- Agent 只负责理解意图、检索和解释；金额、代币、风险规则、订单状态与执行授权必须由确定性代码控制。
-- 所有真实交易均由当前已登录钱包签名；后端没有用户私钥，也不能执行任意客户端交易。
+## 部署与职责
 
-## 目标架构
+Noa 是 React / TypeScript 前端、FastAPI / Python API 和独立后台 worker 组成的模块化单体。API 与 worker 共享 SQLite；生产可使用 Redis 共享限流。数据库表和外部接口沿用现有契约。
 
 ```mermaid
-flowchart LR
-    UI["React 前端"] --> WS["Solana Wallet Standard"]
-    UI --> SIWS["SIWS 登录"]
-    UI --> CHAT["交易 Agent 编排"]
-    UI --> DISC["资产发现 API"]
-    CHAT --> READ["只读发现与风险工具"]
-    DISC --> RISK["确定性风险策略"]
-    READ --> RISK
-    UI --> ORDER["Jupiter V2 Order"]
-    ORDER --> RISK
-    ORDER --> INTENT["绑定用户与钱包的交易意图"]
-    INTENT --> SIGN["钱包展示并签名"]
-    SIGN --> EXEC["Jupiter V2 Execute"]
-    EXEC --> STATUS["确认状态与签名审计"]
-    RESEARCH["加密投研模块"] --> RESEARCH_TOOLS["行情 / 技术 / RAG"]
-    RESEARCH -. "无执行依赖" .-> READ
+flowchart TD
+    UI[React 页面与展示组件] --> CTRL[Chat / Portfolio / Swap controllers]
+    CTRL --> HTTP[FastAPI routers]
+    HTTP --> CHAT[对话 services]
+    CHAT --> INTENT[Flash 结构化意图与参数补全]
+    INTENT --> AGENT[原生 ToolUseAgent 与只读工具]
+    AGENT --> POLICY[证据校验与下一步动作]
+    HTTP --> TRADE[SolanaTradingService]
+    TRADE --> JUP[Jupiter 报价与订单]
+    TRADE --> CHECK[指令校验与 RPC 模拟]
+    CHECK --> WALLET[用户钱包确认签名]
+    WALLET --> SUBMIT[提交已验证的同一笔交易]
+    SUBMIT --> STATUS[持久化状态与链上核对]
+    WORKER[后台 worker] --> STATUS
+    CHAT --> STORE[TradingStorage 兼容门面]
+    STATUS --> STORE
+    STORE --> REPO[按领域划分的 repositories]
+    REPO --> DB[(SQLite)]
 ```
 
-## 领域边界
+`api/app.py` 负责资源创建、配置校验、中间件、生命周期和路由装配。`ApplicationServices` 显式向路由及服务传递资源，业务模块不反向导入应用入口。
 
-| 模块 | 可以做 | 明确禁止 |
-| --- | --- | --- |
-| `hello_agents/solana_trading` | Jupiter 数据、风险评分、订单与执行状态机 | 读取私钥、绕过钱包签名、信任客户端身份 |
-| `hello_agents/trading` | 意图识别、解释、只读工具调用 | 直接广播交易、让模型自由生成交易参数 |
-| 加密投研模块 | 行情、技术分析、知识检索、研究报告 | 导入交易执行器或产生可执行签名载荷 |
-| 前端 | 钱包选择、交易预览、用户确认与签名 | 用 `window.solana` 猜钱包、私自改变服务端订单 |
+`api/services/chat.py` 按顺序协调意图识别、上下文、确定性回复及 Agent；`chat_shortcuts.py` 处理记忆、已审阅事实、持仓卡、价格提醒和兑换控制，`agent_chat.py` 负责工具事件、证据政策、回复和动作落库。
 
-## Solana V1 产品闭环
+`TradingStorage` 保留原方法作为兼容门面。SQL 分入 profiles、sessions、recommendations、ledger、memory、alerts、metadata 七类 repository；`SQLiteDatabase.connect()` 统一提供提交、回滚和连接关闭。交易意图表由 `solana_trading` 自己维护，通过连接协议使用同一数据库。
 
-1. 用户通过 Wallet Standard 选择 Phantom 或 Backpack。
-2. 服务端按真实网页 origin 生成 SIWS challenge；钱包签名后服务端校验 ed25519 并写入 HttpOnly Cookie。
-3. 用户在“发现”页或对话中提出目标，系统从 Jupiter Tokens V2 获取候选资产。
-4. 风险引擎根据验证状态、铸币/冻结权限、持币集中度、流动性、池龄和 organic score 给出可解释的“技术风控分”；该分数不代表投资质量或上涨概率。
-5. 用户输入交易金额后，服务端生成报价预览；高风险与严重风险资产不能进入 V1 订单，同时检查价格影响和单笔美元上限。
-6. 确认时服务端用会话中的钱包地址创建 Jupiter 订单，并保存短期、单次、归属绑定的交易意图。
-7. 钱包签名服务端生成的 transaction；服务端只接受对应 `requestId` 的签名交易并交给 Jupiter 执行。
-8. 成功签名写入交易状态，状态查询只认可服务端确认的交易记录。
+前端 controller 管理网络请求、取消、钱包身份和状态；展示组件渲染对应区域。兑换继续使用 `swapDraftReducer`，没有引入第二套交易状态机。样式按区域拆分并保留原来的加载顺序。
 
-## 为什么暂不换语言或拆微服务
+## 对话到兑换
 
-当前瓶颈不是 Python 或 TypeScript 的吞吐，而是身份、交易状态、风控和模块耦合。换 Rust/Go 或立刻拆服务会增加接口、部署和一致性成本，无法提升第一版的核心质量。等出现独立扩容、团队所有权或故障隔离需求，再把已经稳定的 `solana_trading` 边界抽成服务。
+1. 钱包签名登录后，服务端将用户会话绑定到钱包。模型输入中的地址不能替换已绑定身份。
+2. 意图模型识别操作及缺失参数。币种使用已选资产或钱包持仓的可信 mint；数量缺失时继续澄清，全部或百分比数量使用实时余额确定。
+3. 报价服务检查金额、代币信息、风险规则和路由。回答层只能基于已核验结果解释，推荐动作只能选择允许的候选。
+4. 准备交易时校验交易指令、账户、资产流向、最低到账、权限变化及费用边界，再做 RPC 模拟。未知或不支持的路由不会放行。
+5. 用户在当前钱包确认签名。服务端比对准备时的消息内容，保存签名对应的交易意图，然后提交同一笔已签名交易。
+6. 浏览器与 worker 查询该签名的链上状态，并核验实际资产变化。恢复查询不创建新交易；允许重发时也仅重发保存的相同字节。
+7. 结果持久化后更新交易状态卡、活动与钱包信息。确认前阻止重复提交；终态不会被迟到的供应商响应覆盖。
 
-## HelloAgents 处理方式
+## 风控与模拟的边界
 
-V1 只保留它在 LLM 封装、工具调用和会话编排上的价值，交易安全不依赖框架。需要持续偿还的风险：
+| 层次 | 作用 |
+| --- | --- |
+| 资产与报价风险 | 权限、集中度、流动性、价格影响及金额限制等确定性检查 |
+| 交易内容校验 | 校验服务端准备的指令与用户意图一致，限制不支持的指令和资产流向 |
+| RPC 模拟 | 提交前试运行交易，检测执行错误及预期余额变化；不是实盘成交，也不是收益回测 |
+| 签名与状态绑定 | 防止更换钱包、替换消息、重复提交及用错误签名覆盖原交易 |
+| 回答证据政策 | 区分工具事实、估算、未知成本和未确认成交，避免模型虚构交易结果 |
 
-1. 根项目使用 CC BY-NC-SA 4.0，商业上线前必须取得商业授权，或把产品运行时重写/迁移到许可兼容的独立代码库。
-2. 框架覆盖多 Agent、RAG、评测和训练，产品运行时依赖面过大；生产镜像只安装核心与 `trading-api` 依赖。
-3. 同步模型调用会阻塞异步 API；关键聊天路径已移入工作线程，后续应增加任务队列、超时与取消。
-4. 模型输出不应成为交易协议；V1 已将可执行动作、风险政策和订单状态改为类型化确定性代码。
+本次精简没有改变风险阈值、路由允许范围、成本计算公式或模型配置。它也没有增加虚拟资金的模拟交易账户。
 
-## 后续拆分触发条件
+## 交易状态与开关
 
-出现任一条件时再物理拆分链上交易服务：独立扩容需求、多人团队独立发布、交易 API SLO 与聊天 SLO 冲突、引入多链执行、需要独立安全审计/合规边界。投研助手可更早成为独立应用入口，但必须继续共享只读数据契约而不是共享执行工具。
+- `submitted`：已有签名，等待链上确认。
+- `unknown`：提交结果不确定、供应商失败或恢复重试已用完；仍保留原签名继续核对，不能据此宣布失败或重新下单。
+- `confirmed`：链上确认且交易语义核验通过。
+- `failed`：原签名对应的链上执行明确报错。
+- `expired`：按有效期和链上查询规则证实未落链后过期。
+
+`SOLANA_TRADING_ENABLED` 与 `SOLANA_SUBMIT_ENABLED` 关闭时禁止新提交及恢复重发。`SOLANA_RECONCILE_ENABLED=1` 仍允许只读核对；关闭它才停止核对任务。`SOLANA_PREPARE_ENABLED`、`SOLANA_TRADE_PIPELINE_V2` 继续按现有规则控制准备流程。生产环境缺失必要开关时拒绝开放对应能力。
+
+## 保留与归档
+
+运行时保留模型封装、原生 Agent 引擎、工具注册、钱包适配、Solana 交易、SQLite、价格提醒和 Noa 评测所需的轻量追踪。EVM 余额适配仍作为只读能力保留；产品交易仍以 Solana 为范围。
+
+RAG、通用记忆框架、协议集成、训练、其他 Agent 范式、通用评测和旧示例保留在归档中。Noa 的实际长期记忆服务、FTS 索引及 `evals/noa` 未归档。归档目录不在生产导入链或安装包内。
+
+当独立扩容或独立发布成为实际需要时，再考虑沿现有领域边界拆服务；当前继续共享部署和数据契约。

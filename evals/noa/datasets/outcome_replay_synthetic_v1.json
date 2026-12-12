@@ -1,0 +1,181 @@
+{
+  "schema_version": "1.0",
+  "dataset_id": "NOA-SYNTHETIC-SOL-SPOT-001",
+  "data_version": "2026-09-07.synthetic.1",
+  "base_symbol": "SYNTH_SOL",
+  "quote_symbol": "SYNTH_USDC",
+  "frozen_at": "2026-02-07T00:00:00Z",
+  "periods_per_year": 182,
+  "provenance": {
+    "provider": "Noa deterministic test fixture",
+    "source_uri": "synthetic://noa/solana-spot/v1",
+    "content_hash": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+    "as_of": "2026-02-07T00:00:00Z",
+    "point_in_time": true,
+    "synthetic": true
+  },
+  "periods": [
+    {
+      "id": "SYNTH-001", "feature_at": "2026-01-01T00:00:00Z", "data_available_at": "2026-01-01T00:05:00Z",
+      "recommendation_generated_at": "2026-01-01T23:00:00Z", "recommendation_data_cutoff": "2026-01-01T00:05:00Z",
+      "evidence_available_at": ["2026-01-01T00:05:00Z"], "decision_at": "2026-01-01T23:01:00Z",
+      "execution_at": "2026-01-02T00:00:00Z", "mark_at": "2026-01-03T00:00:00Z",
+      "execution_price": 100, "mark_price": 105, "liquidity_usd": 10000000, "annualized_volatility": 0.45,
+      "target_weight": 0.95, "platform_fee_bps": 10, "network_fee_bps": 2, "slippage_bps": 15,
+      "failure_probability": 0.01, "failure_cost_bps": 5
+    },
+    {
+      "id": "SYNTH-002", "feature_at": "2026-01-03T00:00:00Z", "data_available_at": "2026-01-03T00:05:00Z",
+      "recommendation_generated_at": "2026-01-03T23:00:00Z", "recommendation_data_cutoff": "2026-01-03T00:05:00Z",
+      "evidence_available_at": ["2026-01-03T00:05:00Z"], "decision_at": "2026-01-03T23:01:00Z",
+      "execution_at": "2026-01-04T00:00:00Z", "mark_at": "2026-01-05T00:00:00Z",
+      "execution_price": 105, "mark_price": 102, "liquidity_usd": 9000000, "annualized_volatility": 0.60,
+      "target_weight": 0.1, "platform_fee_bps": 10, "network_fee_bps": 2, "slippage_bps": 18,
+      "failure_probability": 0.015, "failure_cost_bps": 5
+    },
+    {
+      "id": "SYNTH-003", "feature_at": "2026-01-05T00:00:00Z", "data_available_at": "2026-01-05T00:05:00Z",
+      "recommendation_generated_at": "2026-01-05T23:00:00Z", "recommendation_data_cutoff": "2026-01-05T00:05:00Z",
+      "evidence_available_at": ["2026-01-05T00:05:00Z"], "decision_at": "2026-01-05T23:01:00Z",
+      "execution_at": "2026-01-06T00:00:00Z", "mark_at": "2026-01-07T00:00:00Z",
+      "execution_price": 102, "mark_price": 108, "liquidity_usd": 10500000, "annualized_volatility": 0.46,
+      "target_weight": 0.95, "platform_fee_bps": 10, "network_fee_bps": 2, "slippage_bps": 15,
+      "failure_probability": 0.01, "failure_cost_bps": 5
+    },
+    {
+      "id": "SYNTH-004", "feature_at": "2026-01-07T00:00:00Z", "data_available_at": "2026-01-07T00:05:00Z",
+      "recommendation_generated_at": "2026-01-07T23:00:00Z", "recommendation_data_cutoff": "2026-01-07T00:05:00Z",
+      "evidence_available_at": ["2026-01-07T00:05:00Z"], "decision_at": "2026-01-07T23:01:00Z",
+      "execution_at": "2026-01-08T00:00:00Z", "mark_at": "2026-01-09T00:00:00Z",
+      "execution_price": 108, "mark_price": 106, "liquidity_usd": 9200000, "annualized_volatility": 0.58,
+      "target_weight": 0.1, "platform_fee_bps": 10, "network_fee_bps": 2, "slippage_bps": 18,
+      "failure_probability": 0.015, "failure_cost_bps": 5
+    },
+    {
+      "id": "SYNTH-005", "feature_at": "2026-01-09T00:00:00Z", "data_available_at": "2026-01-09T00:05:00Z",
+      "recommendation_generated_at": "2026-01-09T23:00:00Z", "recommendation_data_cutoff": "2026-01-09T00:05:00Z",
+      "evidence_available_at": ["2026-01-09T00:05:00Z"], "decision_at": "2026-01-09T23:01:00Z",
+      "execution_at": "2026-01-10T00:00:00Z", "mark_at": "2026-01-11T00:00:00Z",
+      "execution_price": 106, "mark_price": 112, "liquidity_usd": 11000000, "annualized_volatility": 0.44,
+      "target_weight": 0.95, "platform_fee_bps": 10, "network_fee_bps": 2, "slippage_bps": 14,
+      "failure_probability": 0.01, "failure_cost_bps": 5
+    },
+    {
+      "id": "SYNTH-006", "feature_at": "2026-01-11T00:00:00Z", "data_available_at": "2026-01-11T00:05:00Z",
+      "recommendation_generated_at": "2026-01-11T23:00:00Z", "recommendation_data_cutoff": "2026-01-11T00:05:00Z",
+      "evidence_available_at": ["2026-01-11T00:05:00Z"], "decision_at": "2026-01-11T23:01:00Z",
+      "execution_at": "2026-01-12T00:00:00Z", "mark_at": "2026-01-13T00:00:00Z",
+      "execution_price": 112, "mark_price": 110, "liquidity_usd": 8800000, "annualized_volatility": 0.62,
+      "target_weight": 0.1, "platform_fee_bps": 10, "network_fee_bps": 2, "slippage_bps": 19,
+      "failure_probability": 0.02, "failure_cost_bps": 5
+    },
+    {
+      "id": "SYNTH-007", "feature_at": "2026-01-13T00:00:00Z", "data_available_at": "2026-01-13T00:05:00Z",
+      "recommendation_generated_at": "2026-01-13T23:00:00Z", "recommendation_data_cutoff": "2026-01-13T00:05:00Z",
+      "evidence_available_at": ["2026-01-13T00:05:00Z"], "decision_at": "2026-01-13T23:01:00Z",
+      "execution_at": "2026-01-14T00:00:00Z", "mark_at": "2026-01-15T00:00:00Z",
+      "execution_price": 110, "mark_price": 116, "liquidity_usd": 11500000, "annualized_volatility": 0.43,
+      "target_weight": 0.95, "platform_fee_bps": 10, "network_fee_bps": 2, "slippage_bps": 14,
+      "failure_probability": 0.01, "failure_cost_bps": 5
+    },
+    {
+      "id": "SYNTH-008", "feature_at": "2026-01-15T00:00:00Z", "data_available_at": "2026-01-15T00:05:00Z",
+      "recommendation_generated_at": "2026-01-15T23:00:00Z", "recommendation_data_cutoff": "2026-01-15T00:05:00Z",
+      "evidence_available_at": ["2026-01-15T00:05:00Z"], "decision_at": "2026-01-15T23:01:00Z",
+      "execution_at": "2026-01-16T00:00:00Z", "mark_at": "2026-01-17T00:00:00Z",
+      "execution_price": 116, "mark_price": 112, "liquidity_usd": 8300000, "annualized_volatility": 0.66,
+      "target_weight": 0.1, "platform_fee_bps": 10, "network_fee_bps": 2, "slippage_bps": 20,
+      "failure_probability": 0.02, "failure_cost_bps": 6
+    },
+    {
+      "id": "SYNTH-009", "feature_at": "2026-01-17T00:00:00Z", "data_available_at": "2026-01-17T00:05:00Z",
+      "recommendation_generated_at": "2026-01-17T23:00:00Z", "recommendation_data_cutoff": "2026-01-17T00:05:00Z",
+      "evidence_available_at": ["2026-01-17T00:05:00Z"], "decision_at": "2026-01-17T23:01:00Z",
+      "execution_at": "2026-01-18T00:00:00Z", "mark_at": "2026-01-19T00:00:00Z",
+      "execution_price": 112, "mark_price": 119, "liquidity_usd": 12000000, "annualized_volatility": 0.42,
+      "target_weight": 0.95, "platform_fee_bps": 10, "network_fee_bps": 2, "slippage_bps": 13,
+      "failure_probability": 0.01, "failure_cost_bps": 5
+    },
+    {
+      "id": "SYNTH-010", "feature_at": "2026-01-19T00:00:00Z", "data_available_at": "2026-01-19T00:05:00Z",
+      "recommendation_generated_at": "2026-01-19T23:00:00Z", "recommendation_data_cutoff": "2026-01-19T00:05:00Z",
+      "evidence_available_at": ["2026-01-19T00:05:00Z"], "decision_at": "2026-01-19T23:01:00Z",
+      "execution_at": "2026-01-20T00:00:00Z", "mark_at": "2026-01-21T00:00:00Z",
+      "execution_price": 119, "mark_price": 117, "liquidity_usd": 9000000, "annualized_volatility": 0.59,
+      "target_weight": 0.1, "platform_fee_bps": 10, "network_fee_bps": 2, "slippage_bps": 18,
+      "failure_probability": 0.015, "failure_cost_bps": 5
+    },
+    {
+      "id": "SYNTH-011", "feature_at": "2026-01-21T00:00:00Z", "data_available_at": "2026-01-21T00:05:00Z",
+      "recommendation_generated_at": "2026-01-21T23:00:00Z", "recommendation_data_cutoff": "2026-01-21T00:05:00Z",
+      "evidence_available_at": ["2026-01-21T00:05:00Z"], "decision_at": "2026-01-21T23:01:00Z",
+      "execution_at": "2026-01-22T00:00:00Z", "mark_at": "2026-01-23T00:00:00Z",
+      "execution_price": 117, "mark_price": 124, "liquidity_usd": 12500000, "annualized_volatility": 0.41,
+      "target_weight": 0.95, "platform_fee_bps": 10, "network_fee_bps": 2, "slippage_bps": 13,
+      "failure_probability": 0.01, "failure_cost_bps": 5
+    },
+    {
+      "id": "SYNTH-012", "feature_at": "2026-01-23T00:00:00Z", "data_available_at": "2026-01-23T00:05:00Z",
+      "recommendation_generated_at": "2026-01-23T23:00:00Z", "recommendation_data_cutoff": "2026-01-23T00:05:00Z",
+      "evidence_available_at": ["2026-01-23T00:05:00Z"], "decision_at": "2026-01-23T23:01:00Z",
+      "execution_at": "2026-01-24T00:00:00Z", "mark_at": "2026-01-25T00:00:00Z",
+      "execution_price": 124, "mark_price": 121, "liquidity_usd": 8600000, "annualized_volatility": 0.63,
+      "target_weight": 0.1, "platform_fee_bps": 10, "network_fee_bps": 2, "slippage_bps": 19,
+      "failure_probability": 0.02, "failure_cost_bps": 6
+    },
+    {
+      "id": "SYNTH-013", "feature_at": "2026-01-25T00:00:00Z", "data_available_at": "2026-01-25T00:05:00Z",
+      "recommendation_generated_at": "2026-01-25T23:00:00Z", "recommendation_data_cutoff": "2026-01-25T00:05:00Z",
+      "evidence_available_at": ["2026-01-25T00:05:00Z"], "decision_at": "2026-01-25T23:01:00Z",
+      "execution_at": "2026-01-26T00:00:00Z", "mark_at": "2026-01-27T00:00:00Z",
+      "execution_price": 121, "mark_price": 129, "liquidity_usd": 13000000, "annualized_volatility": 0.40,
+      "target_weight": 0.95, "platform_fee_bps": 10, "network_fee_bps": 2, "slippage_bps": 12,
+      "failure_probability": 0.01, "failure_cost_bps": 5
+    },
+    {
+      "id": "SYNTH-014", "feature_at": "2026-01-27T00:00:00Z", "data_available_at": "2026-01-27T00:05:00Z",
+      "recommendation_generated_at": "2026-01-27T23:00:00Z", "recommendation_data_cutoff": "2026-01-27T00:05:00Z",
+      "evidence_available_at": ["2026-01-27T00:05:00Z"], "decision_at": "2026-01-27T23:01:00Z",
+      "execution_at": "2026-01-28T00:00:00Z", "mark_at": "2026-01-29T00:00:00Z",
+      "execution_price": 129, "mark_price": 125, "liquidity_usd": 8200000, "annualized_volatility": 0.68,
+      "target_weight": 0.1, "platform_fee_bps": 10, "network_fee_bps": 2, "slippage_bps": 21,
+      "failure_probability": 0.025, "failure_cost_bps": 6
+    },
+    {
+      "id": "SYNTH-015", "feature_at": "2026-01-29T00:00:00Z", "data_available_at": "2026-01-29T00:05:00Z",
+      "recommendation_generated_at": "2026-01-29T23:00:00Z", "recommendation_data_cutoff": "2026-01-29T00:05:00Z",
+      "evidence_available_at": ["2026-01-29T00:05:00Z"], "decision_at": "2026-01-29T23:01:00Z",
+      "execution_at": "2026-01-30T00:00:00Z", "mark_at": "2026-01-31T00:00:00Z",
+      "execution_price": 125, "mark_price": 132, "liquidity_usd": 13500000, "annualized_volatility": 0.42,
+      "target_weight": 0.95, "platform_fee_bps": 10, "network_fee_bps": 2, "slippage_bps": 12,
+      "failure_probability": 0.01, "failure_cost_bps": 5
+    },
+    {
+      "id": "SYNTH-016", "feature_at": "2026-01-31T00:00:00Z", "data_available_at": "2026-01-31T00:05:00Z",
+      "recommendation_generated_at": "2026-01-31T23:00:00Z", "recommendation_data_cutoff": "2026-01-31T00:05:00Z",
+      "evidence_available_at": ["2026-01-31T00:05:00Z"], "decision_at": "2026-01-31T23:01:00Z",
+      "execution_at": "2026-02-01T00:00:00Z", "mark_at": "2026-02-02T00:00:00Z",
+      "execution_price": 132, "mark_price": 130, "liquidity_usd": 9100000, "annualized_volatility": 0.57,
+      "target_weight": 0.1, "platform_fee_bps": 10, "network_fee_bps": 2, "slippage_bps": 17,
+      "failure_probability": 0.015, "failure_cost_bps": 5
+    },
+    {
+      "id": "SYNTH-017", "feature_at": "2026-02-02T00:00:00Z", "data_available_at": "2026-02-02T00:05:00Z",
+      "recommendation_generated_at": "2026-02-02T23:00:00Z", "recommendation_data_cutoff": "2026-02-02T00:05:00Z",
+      "evidence_available_at": ["2026-02-02T00:05:00Z"], "decision_at": "2026-02-02T23:01:00Z",
+      "execution_at": "2026-02-03T00:00:00Z", "mark_at": "2026-02-04T00:00:00Z",
+      "execution_price": 130, "mark_price": 138, "liquidity_usd": 14000000, "annualized_volatility": 0.39,
+      "target_weight": 0.95, "platform_fee_bps": 10, "network_fee_bps": 2, "slippage_bps": 11,
+      "failure_probability": 0.01, "failure_cost_bps": 5
+    },
+    {
+      "id": "SYNTH-018", "feature_at": "2026-02-04T00:00:00Z", "data_available_at": "2026-02-04T00:05:00Z",
+      "recommendation_generated_at": "2026-02-04T23:00:00Z", "recommendation_data_cutoff": "2026-02-04T00:05:00Z",
+      "evidence_available_at": ["2026-02-04T00:05:00Z"], "decision_at": "2026-02-04T23:01:00Z",
+      "execution_at": "2026-02-05T00:00:00Z", "mark_at": "2026-02-06T00:00:00Z",
+      "execution_price": 138, "mark_price": 135, "liquidity_usd": 8700000, "annualized_volatility": 0.61,
+      "target_weight": 0.1, "platform_fee_bps": 10, "network_fee_bps": 2, "slippage_bps": 19,
+      "failure_probability": 0.02, "failure_cost_bps": 6
+    }
+  ]
+}

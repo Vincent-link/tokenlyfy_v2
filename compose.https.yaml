@@ -1,7 +1,33 @@
 services:
+  api:
+    environment:
+      APP_ENV: production
+      # Nginx forwards APP_DOMAIN; loopback is only for the container healthcheck.
+      TRUSTED_HOSTS: ${TRUSTED_HOSTS:-${APP_DOMAIN:?set APP_DOMAIN to the public DNS name},localhost,127.0.0.1}
+      WALLET_AUTH_COOKIE_SECURE: "1"
+      # Production starts in read-only mode. Operators must explicitly open
+      # every execution stage after preflight and small-value mainnet UAT.
+      SOLANA_TRADING_ENABLED: ${SOLANA_TRADING_ENABLED:-0}
+      SOLANA_TRADE_PIPELINE_V2: ${SOLANA_TRADE_PIPELINE_V2:-0}
+      SOLANA_PREPARE_ENABLED: ${SOLANA_PREPARE_ENABLED:-0}
+      SOLANA_SUBMIT_ENABLED: ${SOLANA_SUBMIT_ENABLED:-0}
+      SOLANA_RECONCILE_ENABLED: ${SOLANA_RECONCILE_ENABLED:-0}
+
+  worker:
+    environment:
+      APP_ENV: production
+      SOLANA_TRADING_ENABLED: ${SOLANA_TRADING_ENABLED:-0}
+      SOLANA_TRADE_PIPELINE_V2: ${SOLANA_TRADE_PIPELINE_V2:-0}
+      SOLANA_PREPARE_ENABLED: ${SOLANA_PREPARE_ENABLED:-0}
+      SOLANA_SUBMIT_ENABLED: ${SOLANA_SUBMIT_ENABLED:-0}
+      SOLANA_RECONCILE_ENABLED: ${SOLANA_RECONCILE_ENABLED:-0}
+
   frontend:
+    environment:
+      APP_DOMAIN: ${APP_DOMAIN:?set APP_DOMAIN to the public DNS name}
+      NGINX_ENVSUBST_FILTER: ^APP_DOMAIN$
     volumes:
-      - ./deploy/nginx.https.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./deploy/nginx.https.conf.template:/etc/nginx/templates/default.conf.template:ro
       - certbot_certs:/etc/letsencrypt:ro
       - certbot_www:/var/www/certbot:ro
     ports:
@@ -16,16 +42,86 @@ services:
   certbot:
     image: ${CERTBOT_IMAGE:-certbot/certbot:latest}
     restart: unless-stopped
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=32m,mode=1777
+      - /var/lib/letsencrypt:rw,noexec,nosuid,nodev,size=64m,mode=0700
+      - /var/log/letsencrypt:rw,noexec,nosuid,nodev,size=32m,mode=0700
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    stop_grace_period: 30s
+    mem_limit: ${CERTBOT_MEMORY_LIMIT:-256m}
+    cpus: ${CERTBOT_CPUS_LIMIT:-0.50}
+    pids_limit: ${CERTBOT_PIDS_LIMIT:-128}
+    logging:
+      driver: json-file
+      options:
+        max-size: ${CONTAINER_LOG_MAX_SIZE:-10m}
+        max-file: ${CONTAINER_LOG_MAX_FILES:-5}
     entrypoint: /bin/sh
     command:
       - -c
       - >-
         trap exit TERM; while :; do certbot renew --webroot
-        --webroot-path /var/www/certbot --preferred-profile shortlived --quiet;
+        --webroot-path /var/www/certbot --quiet;
         sleep 43200 & wait $$!; done
     volumes:
       - certbot_certs:/etc/letsencrypt
       - certbot_www:/var/www/certbot
+
+  # One-shot first issuance. Run explicitly with:
+  # docker compose -f compose.yaml -f compose.https.yaml \
+  #   --profile tls-bootstrap run --rm --service-ports certbot-bootstrap
+  # Port 80 on the host maps to an unprivileged container port, so the process
+  # needs no NET_BIND_SERVICE capability.
+  certbot-bootstrap:
+    profiles:
+      - tls-bootstrap
+    image: ${CERTBOT_IMAGE:-certbot/certbot:latest}
+    restart: "no"
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=32m,mode=1777
+      - /var/lib/letsencrypt:rw,noexec,nosuid,nodev,size=64m,mode=0700
+      - /var/log/letsencrypt:rw,noexec,nosuid,nodev,size=32m,mode=0700
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    stop_grace_period: 30s
+    mem_limit: ${CERTBOT_MEMORY_LIMIT:-256m}
+    cpus: ${CERTBOT_CPUS_LIMIT:-0.50}
+    pids_limit: ${CERTBOT_PIDS_LIMIT:-128}
+    logging:
+      driver: json-file
+      options:
+        max-size: ${CONTAINER_LOG_MAX_SIZE:-10m}
+        max-file: ${CONTAINER_LOG_MAX_FILES:-5}
+    environment:
+      APP_DOMAIN: ${APP_DOMAIN:?set APP_DOMAIN to the public DNS name}
+      LETSENCRYPT_EMAIL: ${LETSENCRYPT_EMAIL:?set LETSENCRYPT_EMAIL for ACME notices}
+    command:
+      - certonly
+      - --standalone
+      - --http-01-port
+      - "8080"
+      - --preferred-challenges
+      - http
+      - --non-interactive
+      - --agree-tos
+      - --keep-until-expiring
+      - --email
+      - ${LETSENCRYPT_EMAIL:?set LETSENCRYPT_EMAIL for ACME notices}
+      - --domain
+      - ${APP_DOMAIN:?set APP_DOMAIN to the public DNS name}
+    ports:
+      - "${APP_HTTP_PORT:-80}:8080"
+    volumes:
+      - certbot_certs:/etc/letsencrypt
 
 volumes:
   certbot_certs:

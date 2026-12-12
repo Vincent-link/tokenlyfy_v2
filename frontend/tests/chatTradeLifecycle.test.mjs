@@ -1,0 +1,42 @@
+import assert from 'node:assert/strict';
+import { tradeCardInvalidationReason, latestTradeStatuses, mergeTradeStatus, tradeStatusCardIndexes, sameTradeStatus, withContinuedSwapDraft } from '../src/lib/chatTradeLifecycle.ts';
+
+const intent = { action: 'swap', amount: '10', input_symbol: 'JUP', output_symbol: 'USDC', input_mint: 'JUP-MINT', output_mint: 'USDC-MINT' };
+const card = { role: 'assistant', swap_intent: intent };
+const cancel = { role: 'assistant', trade_draft: { state: 'cancelled' } };
+const modify = { role: 'assistant', trade_draft: { state: 'collecting' } };
+assert.equal(tradeCardInvalidationReason([card], 0), undefined);
+assert.match(tradeCardInvalidationReason([card, cancel], 0), /取消/);
+assert.match(tradeCardInvalidationReason([card, modify], 0), /替代/);
+assert.match(tradeCardInvalidationReason([card, card], 0), /替代/);
+assert.equal(tradeCardInvalidationReason([card, card], 1), undefined, 'new card stays usable');
+assert.equal(tradeCardInvalidationReason([card, { role: 'assistant', content: '取消交易是一个选项' }], 0), undefined, 'never derive cancellation from prose');
+assert.equal(tradeCardInvalidationReason([card, { role: 'user', trade_draft: { state: 'cancelled' } }], 0), undefined);
+assert.equal(tradeCardInvalidationReason([cancel, card], 1), undefined, 'old cancellation does not disable a new request');
+assert.match(tradeCardInvalidationReason([card, { role: 'assistant', trade_status: { status: 'success' } }], 0), /已完成/);
+
+const pending = { status: 'pending', stage: 'reconcile', request_id: 'one' };
+const success = { status: 'success', stage: 'confirm', request_id: 'one', signature: 'verified' };
+const event = trade_status => ({ role: 'assistant', trade_status });
+assert.deepEqual(latestTradeStatuses([event(pending), event(success)]).get('one'), success);
+assert.deepEqual(latestTradeStatuses([event(success), event(pending)]).get('one'), success, 'late old pending must not reopen a confirmed trade');
+assert.deepEqual(mergeTradeStatus(success, pending), success, 'a late pending callback must not overwrite success in place');
+assert.deepEqual(mergeTradeStatus(success, { ...pending, status: 'failed' }), success);
+const other = { ...pending, request_id: 'two' };
+assert.equal(latestTradeStatuses([event(success), event(other)]).size, 2, 'different intents remain independent');
+const unknownLegacy = { ...pending, status: 'failed', error_code: 'EXECUTION_STATUS_UNKNOWN' };
+assert.deepEqual(latestTradeStatuses([event(unknownLegacy), event(pending)]).get('one'), pending);
+assert.deepEqual([...tradeStatusCardIndexes([event(pending), event(other), event(pending), event(success)])].sort(), [1, 3]);
+assert.deepEqual([...tradeStatusCardIndexes([event({status:'failed'}), event({status:'failed'})])].sort(), [0, 1], 'unbound failures are distinct');
+const expired = { ...pending, status: 'failed', error_code: 'TRANSACTION_EXPIRED' };
+assert.deepEqual(mergeTradeStatus(expired, pending), expired, 'a delayed pending response cannot relock an expired swap');
+assert.equal(sameTradeStatus(pending, { ...pending, started_at: '2026-11-07' }), true, 'a timestamp update is not a new chat event');
+assert.equal(sameTradeStatus(pending, expired), false);
+
+const draft = { amount: '5', slippageBps: 100 };
+const fresh = { ...intent, amount: '5' };
+assert.equal(withContinuedSwapDraft(fresh, intent, draft).slippage_bps, 100);
+assert.equal(withContinuedSwapDraft({ ...fresh, output_mint: 'OTHER' }, intent, draft).slippage_bps, undefined);
+assert.equal(withContinuedSwapDraft(intent, intent, draft).slippage_bps, undefined, 'do not apply edited settings to a different amount');
+assert.equal(withContinuedSwapDraft(fresh, intent, { ...draft, slippageBps: NaN }).slippage_bps, undefined);
+console.log('chatTradeLifecycle: cancellation, superseding, request recovery and continued draft cases passed');

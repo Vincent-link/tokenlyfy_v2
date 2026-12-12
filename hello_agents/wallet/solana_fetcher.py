@@ -287,10 +287,14 @@ class SolanaBalanceFetcher(ChainBalanceFetcher):
                         continue
                 resp.raise_for_status()
                 data = resp.json()
+                if not isinstance(data, dict):
+                    raise RuntimeError(
+                        "[WALLET_RPC_INVALID_RESPONSE] 链上节点返回无效数据，请稍后重试。"
+                    )
                 if "error" in data:
-                    error = data["error"]
-                    message = error.get("message", str(error)) if isinstance(error, dict) else str(error)
-                    raise RuntimeError(f"Solana RPC 返回错误：{message}")
+                    raise RuntimeError(
+                        "[WALLET_RPC_REJECTED] Solana 节点拒绝了余额查询，请稍后重试。"
+                    )
                 return data.get("result")
             except RuntimeError:
                 raise
@@ -299,7 +303,11 @@ class SolanaBalanceFetcher(ChainBalanceFetcher):
                 last_error = type(exc).__name__
                 if attempt + 1 < attempts:
                     time.sleep(0.25 * (2**attempt))
-        raise RuntimeError(f"Solana RPC 暂时不可用（连续 {attempts} 次请求失败：{last_error}）")
+        raise RuntimeError(
+            "[WALLET_RPC_UNAVAILABLE] "
+            f"Solana 节点暂时不可用（连续 {attempts} 次请求失败：{last_error}），"
+            "请稍后重试。"
+        )
 
     def _collect_spl_accounts(self, owner: str) -> List[Tuple[str, int, int]]:
         rows: List[Tuple[str, int, int]] = []

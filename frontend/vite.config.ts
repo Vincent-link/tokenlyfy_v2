@@ -3,6 +3,14 @@ import react from '@vitejs/plugin-react'
 
 export default defineConfig({
   plugins: [react()],
+  resolve: {
+    alias: {
+      // @solana/web3.js imports Node's `buffer` package when serializing
+      // transactions. Force Vite to bundle the browser implementation instead
+      // of replacing it with its runtime "browser external" shim.
+      buffer: 'buffer/',
+    },
+  },
   build: {
     rollupOptions: {
       output: {

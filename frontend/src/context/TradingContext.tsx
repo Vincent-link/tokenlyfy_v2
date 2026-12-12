@@ -4,8 +4,14 @@ export interface TradingContextValue {
   userId?: string;
   /** 会话校验是否完成（避免闪烁） */
   authReady: boolean;
+  /** 服务暂时不可用时保留会话，校验成功前不开放受保护操作。 */
+  authError?: string;
+  retryAuth: () => Promise<void>;
   /** 已完成 Web3 签名登录（非仅钱包连接） */
   isLoggedIn: boolean;
+  /** 闲置锁定或登录过期后的用户提示 */
+  authNotice?: string;
+  clearAuthNotice: () => void;
   /** 当前聊天页激活的 session_id（侧栏高亮） */
   activeSessionId?: string;
   setActiveSessionId: (sessionId: string | undefined) => void;

@@ -4,11 +4,7 @@ export {
   getStoredTradingUserId,
   setStoredTradingUserId,
   clearStoredTradingUserId,
-  getStoredAuthToken,
-  setStoredAuthToken,
-  clearStoredAuthToken,
   clearWeb3Auth,
-  hasWeb3Auth,
 } from './walletAuthStorage';
 
 /** 清理旧版邮箱/Google 登录留下的 localStorage */

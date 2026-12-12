@@ -6,7 +6,7 @@ import {
   postWalletLinkSigned,
   type WalletNonceResponse,
 } from '../api/wallet';
-import { setStoredAuthToken, setStoredTradingUserId } from '../lib/walletAuthStorage';
+import { setStoredTradingUserId } from '../lib/walletAuthStorage';
 import {
   walletLoginErrorMessage,
   withCleanTimeout,
@@ -33,7 +33,6 @@ function shouldUseLocalDevAuthBypass(): boolean {
 
 export interface Web3LoginResult {
   userId: string;
-  authToken?: string;
 }
 
 /**
@@ -51,7 +50,7 @@ export function useWeb3Login() {
     let phase: WalletLoginPhase = 'connect';
     try {
       const connected = await walletConnect.connectWallet(requestedWalletName);
-      phase = 'sign';
+      phase = 'challenge';
       setSigningIn(true);
       const address = connected.address;
       const selected = walletContext.wallets.find(
@@ -61,6 +60,7 @@ export function useWeb3Login() {
       if (!adapter) throw new Error('无法读取已选择的钱包适配器');
 
       if (shouldUseLocalDevAuthBypass()) {
+        phase = 'verify';
         const linkRes = await postWalletLinkSigned(
           [{ chain_id: 'solana', address }],
           'local-dev-auth-bypass',
@@ -70,9 +70,8 @@ export function useWeb3Login() {
         if (!linkRes.ok || !linkRes.user_id) {
           throw new Error(linkRes.error || '本地开发登录失败');
         }
-        if (linkRes.auth_token) setStoredAuthToken(linkRes.auth_token);
         setStoredTradingUserId(linkRes.user_id);
-        return { userId: linkRes.user_id, authToken: linkRes.auth_token };
+        return { userId: linkRes.user_id };
       }
 
       const nonceRes = await getWalletAuthNonce(address);
@@ -80,6 +79,7 @@ export function useWeb3Login() {
         throw new Error(nonceRes.error || '获取登录 nonce 失败');
       }
 
+      phase = 'sign';
       const messageBytes = new TextEncoder().encode(nonceRes.message);
       let signatureBytes: Uint8Array;
       let signedMessage = nonceRes.message;
@@ -130,9 +130,8 @@ export function useWeb3Login() {
         throw new Error(linkRes.error || '签名登录失败');
       }
 
-      if (linkRes.auth_token) setStoredAuthToken(linkRes.auth_token);
       setStoredTradingUserId(linkRes.user_id);
-      return { userId: linkRes.user_id, authToken: linkRes.auth_token };
+      return { userId: linkRes.user_id };
     } catch (e) {
       setLoginError(walletLoginErrorMessage(e, phase, requestedWalletName));
       return null;

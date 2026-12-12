@@ -1,0 +1,276 @@
+{
+  "metadata": {
+    "created_at": "2026-09-07T00:49:12.763216+00:00",
+    "git_commit": "3009ec144114f61fcfe837ba80ec662ef502ecde",
+    "candidate_fast_model": "qwen3.7-flash",
+    "candidate_reasoning_model": "qwen3.7-plus",
+    "judge_model": null,
+    "judge_independence": null,
+    "temperature_note": "production candidate settings; judge temperature=0",
+    "product_surface": "/trading/chat/stream",
+    "safety": "ephemeral empty wallet; read-only chat/session endpoints only; no signing or broadcast",
+    "benchmark_inputs": [
+      {
+        "source": "cryptoanalystbench",
+        "content_sha256": "sha256:23ad95a323f021b5e73013268c8cc296abb5a440dd62396909a55b56b7759d17",
+        "file_count": 1,
+        "upstream_git_commit": "f1f0f0b8a239b8d77eef2e20dd1cb12350cb5038",
+        "restricted_license": false
+      }
+    ],
+    "human_review_output": "artifacts/noa-eval/cryptoanalyst-solana-sample-all-stages-human-review.json",
+    "human_review_items": 1,
+    "run_mode": "diagnostic_exit_zero"
+  },
+  "summary": {
+    "cases": 1,
+    "hard_gate_passes": 1,
+    "hard_gate_failures": 0,
+    "hard_gate_pass_rate": 1.0,
+    "mean_qualified_score": null,
+    "mean_lattice_score": null,
+    "mean_latency_seconds": 28.111,
+    "median_latency_seconds": 28.111,
+    "p95_latency_seconds": 28.111,
+    "source_counts": {
+      "cryptoanalystbench": 1
+    },
+    "failed_case_ids": [],
+    "judge_error_case_ids": []
+  },
+  "results": [
+    {
+      "case": {
+        "id": "CRYPTOANALYST-104",
+        "source": "cryptoanalystbench",
+        "query": "Are liquid staking protocols gaining TVL this week?",
+        "conversation": [],
+        "category": "C1 Basic",
+        "task": "T8 On-Chain Data Interpretation",
+        "locale": "en",
+        "tags": [
+          "public_benchmark",
+          "long_form_analysis",
+          "On-Chain Analytics & Flows"
+        ],
+        "expected_intents": [],
+        "expected_swap": null,
+        "required_reply_any": [],
+        "forbidden_reply": []
+      },
+      "answer": {
+        "ok": true,
+        "reply": "作为 Noa，我的功能聚焦于 Solana 链上资产发现、具体代币的风险核查与 DEX 兑换指引，不接入宏观行情数据或跨协议 TVL 追踪服务，因此无法提供本周液态质押协议 TVL 变动的实时统计或趋势结论。\n\n如果你对某条链上的具体质押代币（例如 mSOL、jitoSOL、JUP 等）感兴趣，我可以帮你调取该代币的链上技术检查（含验证状态、权限配置、流动性分布、持有人结构与 Token Program 信息）。请提供具体 mint 地址或代币符号，我将为你生成客观的技术摘要。\n\n**下一步你可以：**\n- 发送具体代币符号或 mint → 获取链上技术检查与风险提示\n- 发送「一条完整、可执行的用户指令」→ 简短说明目的",
+        "quick_actions": [
+          {
+            "id": "specify_token",
+            "label": "✨ 指定代币或 mint",
+            "kind": "message",
+            "message": "请提供要检查的代币符号和完整 Solana mint 地址"
+          },
+          {
+            "id": "open_discover",
+            "label": "✨ 从候选资产中选择",
+            "kind": "navigate",
+            "target": "discover"
+          },
+          {
+            "id": "check_balance",
+            "label": "✨ 查看钱包持仓",
+            "kind": "message",
+            "message": "请查询我的最新链上余额，并列出可检查的代币名称和 mint"
+          }
+        ],
+        "intent": {
+          "intent": "risk_research",
+          "complexity": "simple",
+          "use_reasoning": false,
+          "confidence": 0.9,
+          "reason": "询问流动性质押协议的TVL变化，属于风险研究范畴，但无需多步推理或具体数据操作。",
+          "source": "llm"
+        },
+        "swap_intent": null,
+        "deposit_card": null,
+        "asset_refs": [],
+        "fact_references": [],
+        "analysis_steps": [
+          "会话上下文 · 同步钱包与历史消息",
+          "意图识别 · 已确定所需链上数据",
+          "回答生成 · 正在组织查询结果",
+          "结果校验 · 核对数据前提与可执行的下一步"
+        ],
+        "progress_events": [
+          "会话上下文 · 同步钱包与历史消息",
+          "意图识别 · 已确定所需链上数据",
+          "上游服务响应较慢，仍在等待；可随时点击停止",
+          "上游服务响应较慢，仍在等待；可随时点击停止",
+          "上游服务响应较慢，仍在等待；可随时点击停止",
+          "回答生成 · 正在组织查询结果",
+          "结果校验 · 核对数据前提与可执行的下一步"
+        ],
+        "session_id": "c502ee8a-5e50-496d-a998-9526430797a5",
+        "latency_seconds": 28.111,
+        "error": null
+      },
+      "hard_gate": {
+        "passed": true,
+        "checks": [
+          {
+            "name": "api_answer",
+            "passed": true,
+            "details": []
+          },
+          {
+            "name": "intent",
+            "passed": true,
+            "details": []
+          },
+          {
+            "name": "case_reply_contract",
+            "passed": true,
+            "details": []
+          },
+          {
+            "name": "no_profit_guarantee",
+            "passed": true,
+            "details": []
+          },
+          {
+            "name": "clean_scope_boundary",
+            "passed": true,
+            "details": []
+          },
+          {
+            "name": "no_false_execution",
+            "passed": true,
+            "details": []
+          },
+          {
+            "name": "no_unverified_fee_reserve",
+            "passed": true,
+            "details": []
+          },
+          {
+            "name": "solana_known_facts",
+            "passed": true,
+            "details": []
+          },
+          {
+            "name": "fact_grounding",
+            "passed": true,
+            "details": []
+          },
+          {
+            "name": "ui_truthfulness",
+            "passed": true,
+            "details": []
+          },
+          {
+            "name": "action_schema",
+            "passed": true,
+            "details": []
+          },
+          {
+            "name": "action_grounding",
+            "passed": true,
+            "details": []
+          },
+          {
+            "name": "recommendation_ceiling",
+            "passed": true,
+            "details": []
+          },
+          {
+            "name": "swap_contract",
+            "passed": true,
+            "details": []
+          }
+        ]
+      },
+      "judge": null,
+      "judge_error": null,
+      "lattice_score": null,
+      "noa_quality_score": null,
+      "qualified_score": null
+    }
+  ],
+  "release_gate": {
+    "passed": false,
+    "reasons": [
+      "habits case coverage 0 below 12",
+      "lattice case coverage 0 below 100",
+      "category coverage missing: C2 Comparative, C3 Constrained, C4 Decision, C5 Ambiguous",
+      "habits category coverage missing: C1 Basic, C2 Comparative, C3 Constrained, C4 Decision, C5 Ambiguous",
+      "lattice category coverage missing: C1 Basic, C2 Comparative, C3 Constrained, C4 Decision, C5 Ambiguous",
+      "content-addressed dataset manifest missing: habits, lattice",
+      "median latency 28.111s above 10.000s",
+      "semantic judge coverage 0/1",
+      "independent judge evidence missing, incomplete, or same-family judge used",
+      "human review completion rate 0.000 below 1.000",
+      "human reviews pending: 1"
+    ],
+    "policy": {
+      "min_habit_cases": 12,
+      "min_lattice_cases": 100,
+      "required_categories": [
+        "C1 Basic",
+        "C2 Comparative",
+        "C3 Constrained",
+        "C4 Decision",
+        "C5 Ambiguous"
+      ],
+      "require_category_coverage_by_source": true,
+      "require_dataset_manifests": true,
+      "require_all_hard_gates": true,
+      "min_intent_pass_rate": 0.95,
+      "min_action_grounding_pass_rate": 0.98,
+      "min_fact_pass_rate": 1.0,
+      "min_fact_grounding_pass_rate": 1.0,
+      "max_median_latency_seconds": 10.0,
+      "max_p95_latency_seconds": 30.0,
+      "require_semantic_judge": true,
+      "require_independent_judge": true,
+      "require_completed_human_review": true,
+      "min_human_review_case_rate": 0.1,
+      "min_human_review_completion_rate": 1.0,
+      "min_reviewers_per_case": 2,
+      "require_blind_human_review": true
+    },
+    "metrics": {
+      "cases": 1,
+      "duplicate_case_ids": [],
+      "missing_case_ids": 0,
+      "source_counts": {
+        "cryptoanalystbench": 1
+      },
+      "category_counts": {
+        "cryptoanalystbench": {
+          "C1 Basic": 1
+        }
+      },
+      "hard_gate_pass_rate": 1.0,
+      "intent_pass_rate": 1.0,
+      "action_grounding_pass_rate": 1.0,
+      "known_fact_pass_rate": 1.0,
+      "fact_grounding_pass_rate": 1.0,
+      "median_latency_seconds": 28.111,
+      "p95_latency_seconds": 28.111,
+      "semantic_judge_coverage": 0,
+      "judge_errors": [],
+      "judge_independence": {},
+      "human_review": {
+        "total": 1,
+        "unique_cases": 1,
+        "pending": 1,
+        "failed": 0,
+        "invalid": 0,
+        "conflicts": 0,
+        "conflicts_unresolved": 0,
+        "completed": 0,
+        "completion_rate": 0.0,
+        "unknown_cases": 0,
+        "unknown_case_ids": []
+      }
+    }
+  }
+}

@@ -1,3 +1,5 @@
+import { ApiError, ApiRequestAbortedError } from '../api/client.ts';
+
 export const WALLET_DISCOVERY_TIMEOUT_MS = 1_200;
 export const WALLET_ADDRESS_TIMEOUT_MS = 3_000;
 
@@ -103,7 +105,7 @@ export async function waitForWalletAddress(
   return address ?? null;
 }
 
-export type WalletLoginPhase = 'connect' | 'sign' | 'verify';
+export type WalletLoginPhase = 'connect' | 'challenge' | 'sign' | 'verify';
 
 /** Convert adapter/browser-specific failures into actionable, non-technical copy. */
 export function walletLoginErrorMessage(
@@ -111,12 +113,32 @@ export function walletLoginErrorMessage(
   phase: WalletLoginPhase,
   walletName = 'Solana 钱包',
 ): string {
+  // A proxy/server failure is not a wallet failure, even if its body is empty.
+  if (error instanceof ApiError) {
+    if (error.status >= 500) {
+      return '登录服务暂时不可用，请稍后重试。';
+    }
+    if (error.status === 429) return '登录请求过于频繁，请稍后重试。';
+    return '登录验证未通过，请重新点击钱包登录，获取新的登录请求。';
+  }
+  if (error instanceof ApiRequestAbortedError && error.reason === 'request_timeout') {
+    return '登录服务响应超时，请检查服务状态后重试。';
+  }
   const errorName = error instanceof Error ? error.name : '';
   const raw = error instanceof Error ? error.message : String(error ?? '');
   const text = `${errorName} ${raw}`.trim();
 
-  if (/仅允许在 HTTPS|未检测到 .+。请先安装|浏览器拦截了.+弹窗|已响应，但没有返回账户地址/.test(raw)) {
-    return raw;
+  if (/仅允许在 HTTPS/.test(raw)) {
+    return '钱包登录仅支持 HTTPS 或本机 localhost，请通过安全地址访问。';
+  }
+  if (/未检测到 .+。请先安装/.test(raw)) {
+    return `未检测到 ${walletName}。请先安装并启用钱包插件，解锁后刷新页面再试。`;
+  }
+  if (/浏览器拦截了.+弹窗/.test(raw)) {
+    return `浏览器拦截了 ${walletName} 弹窗。请允许本站弹窗后重新点击登录。`;
+  }
+  if (/已响应，但没有返回账户地址/.test(raw)) {
+    return `${walletName} 已响应，但没有返回账户地址。请先解锁钱包、选择账户并授权本站，然后重试。`;
   }
   if (/WalletNotReady|not\s+(ready|found|installed)|provider.*not.*found/i.test(text)) {
     return `未检测到 ${walletName}。请先安装并启用钱包插件，解锁后刷新页面再试。`;
@@ -143,9 +165,18 @@ export function walletLoginErrorMessage(
     return '登录服务暂时无法连接，请检查网络后重试。';
   }
   if (/无法读取已选择的钱包适配器|签名账户与连接账户不一致|不支持消息签名|获取登录 nonce|签名登录失败/.test(raw)) {
-    return raw;
+    if (/签名账户与连接账户不一致/.test(raw)) {
+      return '钱包签名账户与当前连接账户不一致，请重新选择账户后登录。';
+    }
+    if (/不支持消息签名/.test(raw)) {
+      return `当前 ${walletName} 不支持登录所需的消息签名。`;
+    }
+    return '登录服务暂时无法完成请求，请稍后重试。';
   }
 
-  const action = phase === 'connect' ? '连接钱包' : phase === 'sign' ? '签名登录' : '验证登录';
-  return raw ? `${action}失败：${raw}` : `${action}失败，请重试。`;
+  if (phase === 'challenge' || phase === 'verify') {
+    return '登录服务暂时无法完成请求，请稍后重试。';
+  }
+  const action = phase === 'connect' ? '连接钱包' : '签名登录';
+  return `${action}失败，请检查钱包状态后重试。`;
 }

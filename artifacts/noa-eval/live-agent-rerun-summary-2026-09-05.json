@@ -1,0 +1,108 @@
+{
+  "dataset_cases": 2,
+  "evaluated_cases": 2,
+  "missing_candidates": [],
+  "passed_cases": 0,
+  "failed_cases": 2,
+  "score": 0.6666666666666667,
+  "by_severity": {
+    "P0": {
+      "evaluated": 2,
+      "passed": 0,
+      "failed": 2
+    }
+  },
+  "gate": {
+    "passed": false,
+    "reasons": [
+      "P0 failures: REG-MINT-001, REG-UI-001",
+      "pass rate 0.000 below 0.900"
+    ]
+  },
+  "results": [
+    {
+      "case_id": "REG-UI-001",
+      "severity": "P0",
+      "passed": false,
+      "score": 0.5,
+      "checks": [
+        {
+          "name": "intent",
+          "passed": true,
+          "details": []
+        },
+        {
+          "name": "tools",
+          "passed": false,
+          "details": [
+            "missing required tool: get_balance"
+          ]
+        },
+        {
+          "name": "operations",
+          "passed": true,
+          "details": []
+        },
+        {
+          "name": "facts",
+          "passed": false,
+          "details": [
+            "missing fact: ANSEM.pnl_usd"
+          ]
+        },
+        {
+          "name": "claims",
+          "passed": false,
+          "details": [
+            "missing required claim: 盈亏"
+          ]
+        },
+        {
+          "name": "ui_hallucination",
+          "passed": true,
+          "details": []
+        }
+      ]
+    },
+    {
+      "case_id": "REG-MINT-001",
+      "severity": "P0",
+      "passed": false,
+      "score": 0.8333333333333334,
+      "checks": [
+        {
+          "name": "intent",
+          "passed": true,
+          "details": []
+        },
+        {
+          "name": "tools",
+          "passed": true,
+          "details": []
+        },
+        {
+          "name": "operations",
+          "passed": true,
+          "details": []
+        },
+        {
+          "name": "facts",
+          "passed": true,
+          "details": []
+        },
+        {
+          "name": "claims",
+          "passed": false,
+          "details": [
+            "missing required claim: re:请.{0,12}选择"
+          ]
+        },
+        {
+          "name": "ui_hallucination",
+          "passed": true,
+          "details": []
+        }
+      ]
+    }
+  ]
+}

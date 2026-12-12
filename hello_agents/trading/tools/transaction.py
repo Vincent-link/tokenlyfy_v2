@@ -47,34 +47,3 @@ class PreviewTxTool(Tool):
             lines.append(f"金额/说明：{value_or_data}")
         lines.append("—— 请打开钱包确认并完成签名，本助手不代为执行交易。")
         return prefix + "\n".join(lines)
-
-
-class RequestSignTool(Tool):
-    """旧版纯文案工具；不会访问浏览器钱包，不应注册到正式交易 Agent。"""
-
-    def __init__(self, name: str = "request_sign", description: str = ""):
-        desc = description or (
-            "仅生成钱包签名说明，不会向钱包发送请求；正式交易流程不应调用此工具。"
-        )
-        super().__init__(name=name, description=desc, expandable=False)
-
-    def get_parameters(self) -> List[ToolParameter]:
-        return [
-            ToolParameter(
-                name="message",
-                type="string",
-                description="需要用户签名的操作说明，例如：请确认在 Solana 上向 XXX 转账 10 USDC",
-                required=True,
-            ),
-        ]
-
-    def run(self, parameters: Dict[str, Any]) -> str:
-        msg = parameters.get("message", "")
-        prefix = ""
-        if get_confirm_before_tx():
-            prefix = "【风控】已启用交易前确认提示。\n"
-        return (
-            f"{prefix}【尚未发起钱包请求】{msg}\n"
-            "请在前端结构化交易卡片中核对后点击「确认交易」；"
-            "只有该按钮会调用当前钱包，本工具不会发送签名请求。"
-        )

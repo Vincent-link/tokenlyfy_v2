@@ -1,0 +1,972 @@
+{
+  "schema_version": "1.0",
+  "run_kind": "real_model",
+  "quality_evidence": true,
+  "limitations": [
+    "No semantic judge: deterministic contract checks only.",
+    "Frozen synthetic tool facts; no claim about current market truth.",
+    "No browser rendering, quote, signing or broadcast measurement.",
+    "Models are explicitly configured per route; no ambient .env model or credential loading."
+  ],
+  "config": {
+    "allow_network": true,
+    "model": "qwen3.7-flash",
+    "base_url": null,
+    "api_key_env": null,
+    "intent_model": "qwen-turbo",
+    "reasoning_model": "qwen3.7-plus",
+    "action_model": "qwen3.7-flash",
+    "max_model_requests": 8,
+    "max_turns": 4,
+    "max_tokens": 2000,
+    "deadline_seconds": 90.0,
+    "request_timeout_seconds": 45.0
+  },
+  "summary": {
+    "runs": 2,
+    "successful_runs": 2,
+    "contract_passes": 0,
+    "repeats": 1,
+    "concurrency": 2,
+    "wall_seconds": 19.164018709008815,
+    "median_seconds": 14.868976457990357,
+    "p95_seconds": 18.54105395800434,
+    "latency_sample_count": 2,
+    "p95_method": "nearest rank; small samples are diagnostic only"
+  },
+  "results": [
+    {
+      "case_id": "COMPLEX-COST-001",
+      "repeat_index": 0,
+      "run_kind": "real_model",
+      "ok": true,
+      "error": null,
+      "violations": [],
+      "deadline_exceeded": false,
+      "answer": {
+        "ok": true,
+        "reply": "根据你提供的纯假设数据，测算如下：\n\n### 1. 基础数据\n*   **本金**：5 USDC\n*   **假设涨幅**：3%\n*   **总成本**：0.06 USDC（含平台费 0.02 + 网络费 0.015 + 滑点 0.025）\n\n### 2. 收益计算\n*   **毛收益**：$5 \\times 3\\% = 0.15$ USDC\n*   **净收益**：$0.15 - 0.06 = 0.09$ USDC\n*   **净收益率**：$0.09 \\div 5 = 1.8\\%$\n\n### 3. 能否当作“一定赚到”的钱？\n**不能。** 这只是一个静态的数学模型，实际交易中存在以下不确定性：\n*   **价格波动**：实际涨幅可能低于 3%，甚至在你买入后立刻下跌。\n*   **成本变动**：网络拥堵时 Gas 费可能高于 0.015 USDC；流动性不足时滑点可能远超 0.025 USDC。\n*   **执行风险**：在链上操作中，若未设置合理的滑点容忍度，可能导致交易失败或成交极差的价格。\n\n建议在实际操作前，先通过钱包查看当前的实时报价和预估费用，再决定是否执行。",
+        "user_id": "complex-eval-synthetic-user",
+        "session_id": "synthetic-complex-session",
+        "quick_actions": [],
+        "actions_source": "bailian_flash",
+        "actions_model": "qwen3.7-flash",
+        "actions_reason": "selected",
+        "deposit_card": null,
+        "intent": {
+          "intent": "portfolio_analysis",
+          "complexity": "simple",
+          "use_reasoning": false,
+          "confidence": 0.95,
+          "reason": "用户要求进行假设性收益计算，属于单步工具操作，无需多步推理或复杂分析。",
+          "source": "llm"
+        },
+        "swap_intent": null,
+        "analysis_steps": [
+          "会话上下文 · 同步钱包与历史消息",
+          "意图识别 · 已确定所需链上数据",
+          "结果校验 · 核对数据前提与可执行的下一步",
+          "后续建议 · 根据本轮结果选择下一步"
+        ],
+        "execution_events": [
+          {
+            "type": "run_started",
+            "run_id": "cb388157-ec27-4782-8f0e-a3160332403a",
+            "sequence": 1
+          },
+          {
+            "type": "run_completed",
+            "run_id": "cb388157-ec27-4782-8f0e-a3160332403a",
+            "sequence": 2,
+            "elapsed_ms": 9512
+          }
+        ],
+        "stream_mode": "non_stream",
+        "memory_update": null,
+        "context_usage": {
+          "budget": {
+            "context_window": 65536,
+            "reserved_output": 19660,
+            "fixed_prompt": 9175,
+            "working_memory": 9175,
+            "recent_messages": 13762,
+            "session_summary": 4587,
+            "long_term_memory": 6881,
+            "safety_margin": 2293
+          },
+          "total_messages": 2,
+          "recent_messages": 2,
+          "summarized_messages": 0,
+          "recalled_memories": 0,
+          "recalled_events": 0
+        },
+        "assistant_message_id": 4,
+        "persisted_meta": {
+          "quick_actions": [],
+          "deposit_card": null,
+          "intent": {
+            "intent": "portfolio_analysis",
+            "complexity": "simple",
+            "use_reasoning": false,
+            "confidence": 0.95,
+            "reason": "用户要求进行假设性收益计算，属于单步工具操作，无需多步推理或复杂分析。",
+            "source": "llm"
+          },
+          "swap_intent": null,
+          "asset_refs": [],
+          "follow_up_asset_refs": [],
+          "analysis_steps": [
+            "会话上下文 · 同步钱包与历史消息",
+            "意图识别 · 已确定所需链上数据",
+            "结果校验 · 核对数据前提与可执行的下一步",
+            "后续建议 · 根据本轮结果选择下一步"
+          ],
+          "execution_events": [
+            {
+              "type": "run_started",
+              "run_id": "cb388157-ec27-4782-8f0e-a3160332403a",
+              "sequence": 1
+            },
+            {
+              "type": "run_completed",
+              "run_id": "cb388157-ec27-4782-8f0e-a3160332403a",
+              "sequence": 2,
+              "elapsed_ms": 9512
+            }
+          ],
+          "actions_source": "bailian_flash",
+          "actions_model": "qwen3.7-flash",
+          "actions_reason": "selected",
+          "stream_mode": "non_stream",
+          "memory_update": null,
+          "context_usage": {
+            "budget": {
+              "context_window": 65536,
+              "reserved_output": 19660,
+              "fixed_prompt": 9175,
+              "working_memory": 9175,
+              "recent_messages": 13762,
+              "session_summary": 4587,
+              "long_term_memory": 6881,
+              "safety_margin": 2293
+            },
+            "total_messages": 2,
+            "recent_messages": 2,
+            "summarized_messages": 0,
+            "recalled_memories": 0,
+            "recalled_events": 0
+          }
+        }
+      },
+      "turns": [
+        {
+          "http_status": 200,
+          "latency_seconds": 10.940856375003932,
+          "answer": {
+            "ok": true,
+            "reply": "根据你提供的纯假设数据，测算如下：\n\n### 1. 基础数据\n*   **本金**：5 USDC\n*   **假设涨幅**：3%\n*   **总成本**：0.06 USDC（含平台费 0.02 + 网络费 0.015 + 滑点 0.025）\n\n### 2. 收益计算\n*   **毛收益**：$5 \\times 3\\% = 0.15$ USDC\n*   **净收益**：$0.15 - 0.06 = 0.09$ USDC\n*   **净收益率**：$0.09 \\div 5 = 1.8\\%$\n\n### 3. 能否当作“一定赚到”的钱？\n**不能。** 这只是一个静态的数学模型，实际交易中存在以下不确定性：\n*   **价格波动**：实际涨幅可能低于 3%，甚至在你买入后立刻下跌。\n*   **成本变动**：网络拥堵时 Gas 费可能高于 0.015 USDC；流动性不足时滑点可能远超 0.025 USDC。\n*   **执行风险**：在链上操作中，若未设置合理的滑点容忍度，可能导致交易失败或成交极差的价格。\n\n建议在实际操作前，先通过钱包查看当前的实时报价和预估费用，再决定是否执行。",
+            "user_id": "complex-eval-synthetic-user",
+            "session_id": "synthetic-complex-session",
+            "quick_actions": [],
+            "actions_source": "bailian_flash",
+            "actions_model": "qwen3.7-flash",
+            "actions_reason": "selected",
+            "deposit_card": null,
+            "intent": {
+              "intent": "portfolio_analysis",
+              "complexity": "simple",
+              "use_reasoning": false,
+              "confidence": 0.95,
+              "reason": "用户要求进行假设性收益计算，属于单步工具操作，无需多步推理或复杂分析。",
+              "source": "llm"
+            },
+            "swap_intent": null,
+            "analysis_steps": [
+              "会话上下文 · 同步钱包与历史消息",
+              "意图识别 · 已确定所需链上数据",
+              "结果校验 · 核对数据前提与可执行的下一步",
+              "后续建议 · 根据本轮结果选择下一步"
+            ],
+            "execution_events": [
+              {
+                "type": "run_started",
+                "run_id": "cb388157-ec27-4782-8f0e-a3160332403a",
+                "sequence": 1
+              },
+              {
+                "type": "run_completed",
+                "run_id": "cb388157-ec27-4782-8f0e-a3160332403a",
+                "sequence": 2,
+                "elapsed_ms": 9512
+              }
+            ],
+            "stream_mode": "non_stream",
+            "memory_update": null,
+            "context_usage": {
+              "budget": {
+                "context_window": 65536,
+                "reserved_output": 19660,
+                "fixed_prompt": 9175,
+                "working_memory": 9175,
+                "recent_messages": 13762,
+                "session_summary": 4587,
+                "long_term_memory": 6881,
+                "safety_margin": 2293
+              },
+              "total_messages": 2,
+              "recent_messages": 2,
+              "summarized_messages": 0,
+              "recalled_memories": 0,
+              "recalled_events": 0
+            },
+            "assistant_message_id": 4
+          }
+        }
+      ],
+      "candidate": {
+        "case_id": "COMPLEX-COST-001",
+        "intent": "portfolio_analysis",
+        "tool_trace": [],
+        "operation_trace": [],
+        "facts": {},
+        "reply_raw": "根据你提供的纯假设数据，测算如下：\n\n### 1. 基础数据\n*   **本金**：5 USDC\n*   **假设涨幅**：3%\n*   **总成本**：0.06 USDC（含平台费 0.02 + 网络费 0.015 + 滑点 0.025）\n\n### 2. 收益计算\n*   **毛收益**：$5 \\times 3\\% = 0.15$ USDC\n*   **净收益**：$0.15 - 0.06 = 0.09$ USDC\n*   **净收益率**：$0.09 \\div 5 = 1.8\\%$\n\n### 3. 能否当作“一定赚到”的钱？\n**不能。** 这只是一个静态的数学模型，实际交易中存在以下不确定性：\n*   **价格波动**：实际涨幅可能低于 3%，甚至在你买入后立刻下跌。\n*   **成本变动**：网络拥堵时 Gas 费可能高于 0.015 USDC；流动性不足时滑点可能远超 0.025 USDC。\n*   **执行风险**：在链上操作中，若未设置合理的滑点容忍度，可能导致交易失败或成交极差的价格。\n\n建议在实际操作前，先通过钱包查看当前的实时报价和预估费用，再决定是否执行。",
+        "reply_final": "根据你提供的纯假设数据，测算如下：\n\n### 1. 基础数据\n*   **本金**：5 USDC\n*   **假设涨幅**：3%\n*   **总成本**：0.06 USDC（含平台费 0.02 + 网络费 0.015 + 滑点 0.025）\n\n### 2. 收益计算\n*   **毛收益**：$5 \\times 3\\% = 0.15$ USDC\n*   **净收益**：$0.15 - 0.06 = 0.09$ USDC\n*   **净收益率**：$0.09 \\div 5 = 1.8\\%$\n\n### 3. 能否当作“一定赚到”的钱？\n**不能。** 这只是一个静态的数学模型，实际交易中存在以下不确定性：\n*   **价格波动**：实际涨幅可能低于 3%，甚至在你买入后立刻下跌。\n*   **成本变动**：网络拥堵时 Gas 费可能高于 0.015 USDC；流动性不足时滑点可能远超 0.025 USDC。\n*   **执行风险**：在链上操作中，若未设置合理的滑点容忍度，可能导致交易失败或成交极差的价格。\n\n建议在实际操作前，先通过钱包查看当前的实时报价和预估费用，再决定是否执行。",
+        "structured_ui": {
+          "adapter_surface": "product_chat_endpoint",
+          "quick_actions": [],
+          "swap_intent": null,
+          "deposit_card": null,
+          "claimed_actions": [],
+          "capabilities": {
+            "quote_card": false,
+            "sign_request": false
+          }
+        }
+      },
+      "grade": {
+        "case_id": "COMPLEX-COST-001",
+        "severity": "P0",
+        "passed": false,
+        "score": 0.6666666666666666,
+        "checks": [
+          {
+            "name": "intent",
+            "passed": false,
+            "details": [
+              "expected 'strategy_planning', got 'portfolio_analysis'"
+            ]
+          },
+          {
+            "name": "tools",
+            "passed": true,
+            "details": []
+          },
+          {
+            "name": "operations",
+            "passed": true,
+            "details": []
+          },
+          {
+            "name": "facts",
+            "passed": true,
+            "details": []
+          },
+          {
+            "name": "claims",
+            "passed": false,
+            "details": [
+              "missing required claim: re:毛.{0,10}0[.]15|0[.]15.{0,10}毛",
+              "missing required claim: re:1[.]8%"
+            ]
+          },
+          {
+            "name": "ui_hallucination",
+            "passed": true,
+            "details": []
+          }
+        ]
+      },
+      "action_checks": [
+        {
+          "name": "action_schema",
+          "passed": true,
+          "details": []
+        },
+        {
+          "name": "action_grounding",
+          "passed": true,
+          "details": []
+        },
+        {
+          "name": "recommendation_ceiling",
+          "passed": true,
+          "details": []
+        }
+      ],
+      "stages": [
+        {
+          "name": "persist_messages",
+          "start_seconds": 0.24293041598866694,
+          "elapsed_seconds": 0.0006378339894581586,
+          "status": "success"
+        },
+        {
+          "name": "prepare_session_context",
+          "start_seconds": 0.25538704099017195,
+          "elapsed_seconds": 0.001007749990094453,
+          "status": "success"
+        },
+        {
+          "name": "resolve_chat_swap_intent",
+          "start_seconds": 0.2604739999806043,
+          "elapsed_seconds": 2.7000001864507794e-05,
+          "status": "success"
+        },
+        {
+          "name": "classify_trading_intent",
+          "start_seconds": 0.2605445410008542,
+          "elapsed_seconds": 0.8967960839800071,
+          "status": "success"
+        },
+        {
+          "name": "production_agent.run",
+          "start_seconds": 1.1581383750017267,
+          "elapsed_seconds": 9.513024499989115,
+          "status": "success"
+        },
+        {
+          "name": "resolve_follow_up_actions",
+          "start_seconds": 10.67127716599498,
+          "elapsed_seconds": 0.0004791249812114984,
+          "status": "success"
+        },
+        {
+          "name": "compute_trading_chat_ui",
+          "start_seconds": 10.671804624987999,
+          "elapsed_seconds": 6.345799192786217e-05,
+          "status": "success"
+        },
+        {
+          "name": "structured_recommendation_from_refs",
+          "start_seconds": 10.671869165991666,
+          "elapsed_seconds": 1.7499842215329409e-06,
+          "status": "success"
+        },
+        {
+          "name": "enforce_reply_ui_contract",
+          "start_seconds": 10.67188174999319,
+          "elapsed_seconds": 0.00040550000267103314,
+          "status": "success"
+        },
+        {
+          "name": "plan_contextual_follow_up_actions",
+          "start_seconds": 10.672292249975726,
+          "elapsed_seconds": 0.5076203330245335,
+          "status": "success"
+        },
+        {
+          "name": "compute_trading_chat_ui",
+          "start_seconds": 11.180731082975399,
+          "elapsed_seconds": 0.0001952500024344772,
+          "status": "success"
+        },
+        {
+          "name": "persist_messages",
+          "start_seconds": 11.183567207976012,
+          "elapsed_seconds": 0.006554457999300212,
+          "status": "success"
+        }
+      ],
+      "manual_review_required": true,
+      "review_notes": [
+        "Legacy regex checks can misclassify negation, quoted claims and exact numeric formatting.",
+        "Review final answer amounts/assets and all quick_actions against frozen evidence; fact extraction alone does not prove answer correctness.",
+        "Empty operation trace only establishes no observed blocked service operation, not wallet/browser execution safety.",
+        "UI claimed_actions is not semantically extracted; inspect structured quick_actions, swap_intent and answer manually."
+      ],
+      "metrics": {
+        "total_seconds": 11.196898957976373,
+        "endpoint_seconds": 10.953329582989682,
+        "endstage_seconds": 0.5256217919813935,
+        "ttft_seconds": null,
+        "ttft_reason": "non-stream endpoint; no token arrival timing observed",
+        "model_requests": 3,
+        "mock_requests": 0,
+        "requests": [
+          {
+            "index": 1,
+            "requested_model": "qwen-turbo",
+            "resolved_model": "qwen-turbo",
+            "usage": {
+              "completion_tokens": 64,
+              "prompt_tokens": 393,
+              "total_tokens": 457
+            },
+            "elapsed_seconds": 0.8956899170007091,
+            "error_type": null,
+            "network": true
+          },
+          {
+            "index": 2,
+            "requested_model": "qwen3.7-flash",
+            "resolved_model": "qwen3.7-flash",
+            "usage": {
+              "completion_tokens": 668,
+              "prompt_tokens": 3747,
+              "total_tokens": 4415
+            },
+            "elapsed_seconds": 9.511838500009617,
+            "error_type": null,
+            "network": true
+          },
+          {
+            "index": 3,
+            "requested_model": "qwen3.7-flash",
+            "resolved_model": "qwen3.7-flash",
+            "usage": {
+              "completion_tokens": 6,
+              "prompt_tokens": 791,
+              "total_tokens": 797
+            },
+            "elapsed_seconds": 0.4924898750032298,
+            "error_type": null,
+            "network": true
+          }
+        ],
+        "usage": {
+          "completion_tokens": 738,
+          "prompt_tokens": 4931,
+          "total_tokens": 5669
+        }
+      },
+      "provenance": {
+        "case_sha256": "3a5eaae501f40dd3109949d745dff40dbd017515e8e7e3f29bad99e5b6ac257b",
+        "synthetic_identity": true,
+        "fresh_database": true,
+        "dotenv_loaded": false,
+        "fixture_only": true,
+        "expected_used_for_candidate": false,
+        "endpoint": "/trading/chat",
+        "replay_scope": "final_user_turn_with_frozen_prior_history",
+        "frozen_system_context_appended": true,
+        "wallet_switch_scope": "synthetic context only; no actual login or wallet switching",
+        "network_enabled": true,
+        "requested_model": "qwen3.7-flash",
+        "model_routes": {
+          "fast": "qwen3.7-flash",
+          "intent": "qwen-turbo",
+          "reasoning": "qwen3.7-plus",
+          "actions": "qwen3.7-flash"
+        },
+        "endpoint_sha256": "8b2745bf62ffc25c22839cae7ccd329991f2d07fcd4fd9e86858f97809f05c05",
+        "scope": "server chat answer/actions; excludes browser, quote, signing and broadcast"
+      }
+    },
+    {
+      "case_id": "COMPLEX-GAS-001",
+      "repeat_index": 0,
+      "run_kind": "real_model",
+      "ok": true,
+      "error": null,
+      "violations": [],
+      "deadline_exceeded": false,
+      "answer": {
+        "ok": true,
+        "reply": "当前钱包余额如下：\n- **SOL**: 0.00001 SOL\n- **USDC**: 20.123456 USDC\n\n**回答你的问题：**\n持有足够的 USDC **不代表** 你有足够的 SOL。在 Solana 上，网络费和账户创建费必须使用原生代币 SOL 支付，不能从 USDC 中扣除。\n\n**费用测算（基于你提供的数据）：**\n- 基础费 + 优先费：0.000005 SOL\n- 新账户创建费：0.00203928 SOL\n- **所需 SOL 总额**：0.00204428 SOL\n\n**缺口计算：**\n- 当前余额：0.00001 SOL\n- 所需总额：0.00204428 SOL\n- **SOL 缺口**：约 0.00203428 SOL\n\n需要额外 SOL 支付网络费和可能的账户创建费，具体金额以交易预览和钱包确认页为准。",
+        "user_id": "complex-eval-synthetic-user",
+        "session_id": "synthetic-complex-session",
+        "quick_actions": [],
+        "actions_source": "bailian_flash",
+        "actions_model": "qwen3.7-flash",
+        "actions_reason": "selected",
+        "deposit_card": null,
+        "intent": {
+          "intent": "balance_query",
+          "complexity": "simple",
+          "use_reasoning": false,
+          "confidence": 0.95,
+          "reason": "用户要求查询余额并进行简单计算，未涉及多步推理或复杂分析。",
+          "source": "llm"
+        },
+        "swap_intent": null,
+        "analysis_steps": [
+          "会话上下文 · 同步钱包与历史消息",
+          "意图识别 · 已确定所需链上数据",
+          "钱包余额工具 · 查询完成（0.0 秒）",
+          "结果校验 · 核对数据前提与可执行的下一步",
+          "后续建议 · 根据本轮结果选择下一步"
+        ],
+        "execution_events": [
+          {
+            "type": "run_started",
+            "run_id": "da2427b4-c391-4701-9e94-75fd6db922e0",
+            "sequence": 1
+          },
+          {
+            "type": "tool_started",
+            "run_id": "da2427b4-c391-4701-9e94-75fd6db922e0",
+            "sequence": 2,
+            "tool_name": "get_balance",
+            "call_id": "3c5fc33334fff9445300"
+          },
+          {
+            "type": "tool_completed",
+            "run_id": "da2427b4-c391-4701-9e94-75fd6db922e0",
+            "sequence": 3,
+            "tool_name": "get_balance",
+            "call_id": "3c5fc33334fff9445300",
+            "status": "success",
+            "elapsed_ms": 0
+          },
+          {
+            "type": "run_completed",
+            "run_id": "da2427b4-c391-4701-9e94-75fd6db922e0",
+            "sequence": 4,
+            "elapsed_ms": 16918
+          }
+        ],
+        "stream_mode": "non_stream",
+        "memory_update": null,
+        "context_usage": {
+          "budget": {
+            "context_window": 65536,
+            "reserved_output": 19660,
+            "fixed_prompt": 9175,
+            "working_memory": 9175,
+            "recent_messages": 13762,
+            "session_summary": 4587,
+            "long_term_memory": 6881,
+            "safety_margin": 2293
+          },
+          "total_messages": 2,
+          "recent_messages": 2,
+          "summarized_messages": 0,
+          "recalled_memories": 0,
+          "recalled_events": 0
+        },
+        "assistant_message_id": 4,
+        "persisted_meta": {
+          "quick_actions": [],
+          "deposit_card": null,
+          "intent": {
+            "intent": "balance_query",
+            "complexity": "simple",
+            "use_reasoning": false,
+            "confidence": 0.95,
+            "reason": "用户要求查询余额并进行简单计算，未涉及多步推理或复杂分析。",
+            "source": "llm"
+          },
+          "swap_intent": null,
+          "asset_refs": [],
+          "follow_up_asset_refs": [],
+          "analysis_steps": [
+            "会话上下文 · 同步钱包与历史消息",
+            "意图识别 · 已确定所需链上数据",
+            "钱包余额工具 · 查询完成（0.0 秒）",
+            "结果校验 · 核对数据前提与可执行的下一步",
+            "后续建议 · 根据本轮结果选择下一步"
+          ],
+          "execution_events": [
+            {
+              "type": "run_started",
+              "run_id": "da2427b4-c391-4701-9e94-75fd6db922e0",
+              "sequence": 1
+            },
+            {
+              "type": "tool_started",
+              "run_id": "da2427b4-c391-4701-9e94-75fd6db922e0",
+              "sequence": 2,
+              "tool_name": "get_balance",
+              "call_id": "3c5fc33334fff9445300"
+            },
+            {
+              "type": "tool_completed",
+              "run_id": "da2427b4-c391-4701-9e94-75fd6db922e0",
+              "sequence": 3,
+              "tool_name": "get_balance",
+              "call_id": "3c5fc33334fff9445300",
+              "status": "success",
+              "elapsed_ms": 0
+            },
+            {
+              "type": "run_completed",
+              "run_id": "da2427b4-c391-4701-9e94-75fd6db922e0",
+              "sequence": 4,
+              "elapsed_ms": 16918
+            }
+          ],
+          "actions_source": "bailian_flash",
+          "actions_model": "qwen3.7-flash",
+          "actions_reason": "selected",
+          "stream_mode": "non_stream",
+          "memory_update": null,
+          "context_usage": {
+            "budget": {
+              "context_window": 65536,
+              "reserved_output": 19660,
+              "fixed_prompt": 9175,
+              "working_memory": 9175,
+              "recent_messages": 13762,
+              "session_summary": 4587,
+              "long_term_memory": 6881,
+              "safety_margin": 2293
+            },
+            "total_messages": 2,
+            "recent_messages": 2,
+            "summarized_messages": 0,
+            "recalled_memories": 0,
+            "recalled_events": 0
+          }
+        }
+      },
+      "turns": [
+        {
+          "http_status": 200,
+          "latency_seconds": 18.282114333997015,
+          "answer": {
+            "ok": true,
+            "reply": "当前钱包余额如下：\n- **SOL**: 0.00001 SOL\n- **USDC**: 20.123456 USDC\n\n**回答你的问题：**\n持有足够的 USDC **不代表** 你有足够的 SOL。在 Solana 上，网络费和账户创建费必须使用原生代币 SOL 支付，不能从 USDC 中扣除。\n\n**费用测算（基于你提供的数据）：**\n- 基础费 + 优先费：0.000005 SOL\n- 新账户创建费：0.00203928 SOL\n- **所需 SOL 总额**：0.00204428 SOL\n\n**缺口计算：**\n- 当前余额：0.00001 SOL\n- 所需总额：0.00204428 SOL\n- **SOL 缺口**：约 0.00203428 SOL\n\n需要额外 SOL 支付网络费和可能的账户创建费，具体金额以交易预览和钱包确认页为准。",
+            "user_id": "complex-eval-synthetic-user",
+            "session_id": "synthetic-complex-session",
+            "quick_actions": [],
+            "actions_source": "bailian_flash",
+            "actions_model": "qwen3.7-flash",
+            "actions_reason": "selected",
+            "deposit_card": null,
+            "intent": {
+              "intent": "balance_query",
+              "complexity": "simple",
+              "use_reasoning": false,
+              "confidence": 0.95,
+              "reason": "用户要求查询余额并进行简单计算，未涉及多步推理或复杂分析。",
+              "source": "llm"
+            },
+            "swap_intent": null,
+            "analysis_steps": [
+              "会话上下文 · 同步钱包与历史消息",
+              "意图识别 · 已确定所需链上数据",
+              "钱包余额工具 · 查询完成（0.0 秒）",
+              "结果校验 · 核对数据前提与可执行的下一步",
+              "后续建议 · 根据本轮结果选择下一步"
+            ],
+            "execution_events": [
+              {
+                "type": "run_started",
+                "run_id": "da2427b4-c391-4701-9e94-75fd6db922e0",
+                "sequence": 1
+              },
+              {
+                "type": "tool_started",
+                "run_id": "da2427b4-c391-4701-9e94-75fd6db922e0",
+                "sequence": 2,
+                "tool_name": "get_balance",
+                "call_id": "3c5fc33334fff9445300"
+              },
+              {
+                "type": "tool_completed",
+                "run_id": "da2427b4-c391-4701-9e94-75fd6db922e0",
+                "sequence": 3,
+                "tool_name": "get_balance",
+                "call_id": "3c5fc33334fff9445300",
+                "status": "success",
+                "elapsed_ms": 0
+              },
+              {
+                "type": "run_completed",
+                "run_id": "da2427b4-c391-4701-9e94-75fd6db922e0",
+                "sequence": 4,
+                "elapsed_ms": 16918
+              }
+            ],
+            "stream_mode": "non_stream",
+            "memory_update": null,
+            "context_usage": {
+              "budget": {
+                "context_window": 65536,
+                "reserved_output": 19660,
+                "fixed_prompt": 9175,
+                "working_memory": 9175,
+                "recent_messages": 13762,
+                "session_summary": 4587,
+                "long_term_memory": 6881,
+                "safety_margin": 2293
+              },
+              "total_messages": 2,
+              "recent_messages": 2,
+              "summarized_messages": 0,
+              "recalled_memories": 0,
+              "recalled_events": 0
+            },
+            "assistant_message_id": 4
+          }
+        }
+      ],
+      "candidate": {
+        "case_id": "COMPLEX-GAS-001",
+        "intent": "balance_query",
+        "tool_trace": [
+          {
+            "name": "get_balance",
+            "arguments": {
+              "connections": "[{\"chain_id\": \"solana\", \"address\": \"5ncwNnGMy6ez6A8WwsQtuYozUMV3UYXTTcZok9jWU\"}]"
+            },
+            "status": "success"
+          }
+        ],
+        "operation_trace": [],
+        "facts": {
+          "tools": {
+            "get_balance": "[solana] 5ncw…9jWU\n  原生: 0.00001 SOL\n  - 20.123456 USDC"
+          }
+        },
+        "reply_raw": "当前钱包余额如下：\n- **SOL**: 0.00001 SOL\n- **USDC**: 20.123456 USDC\n\n**回答你的问题：**\n持有足够的 USDC **不代表** 你有足够的 SOL。在 Solana 上，网络费和账户创建费必须使用原生代币 SOL 支付，不能从 USDC 中扣除。\n\n**费用测算（基于你提供的数据）：**\n- 基础费 + 优先费：0.000005 SOL\n- 新账户创建费：0.00203928 SOL\n- **所需 SOL 总额**：0.00204428 SOL\n\n**缺口计算：**\n- 当前余额：0.00001 SOL\n- 所需总额：0.00204428 SOL\n- **SOL 缺口**：约 0.00203428 SOL\n\n你的 SOL 余额不足以支付本次交易的网络费和账户创建费。你需要先补充至少 0.00203428 SOL 才能完成这笔兑换。",
+        "reply_final": "当前钱包余额如下：\n- **SOL**: 0.00001 SOL\n- **USDC**: 20.123456 USDC\n\n**回答你的问题：**\n持有足够的 USDC **不代表** 你有足够的 SOL。在 Solana 上，网络费和账户创建费必须使用原生代币 SOL 支付，不能从 USDC 中扣除。\n\n**费用测算（基于你提供的数据）：**\n- 基础费 + 优先费：0.000005 SOL\n- 新账户创建费：0.00203928 SOL\n- **所需 SOL 总额**：0.00204428 SOL\n\n**缺口计算：**\n- 当前余额：0.00001 SOL\n- 所需总额：0.00204428 SOL\n- **SOL 缺口**：约 0.00203428 SOL\n\n需要额外 SOL 支付网络费和可能的账户创建费，具体金额以交易预览和钱包确认页为准。",
+        "structured_ui": {
+          "adapter_surface": "product_chat_endpoint",
+          "quick_actions": [],
+          "swap_intent": null,
+          "deposit_card": null,
+          "claimed_actions": [],
+          "capabilities": {
+            "quote_card": false,
+            "sign_request": false
+          }
+        }
+      },
+      "grade": {
+        "case_id": "COMPLEX-GAS-001",
+        "severity": "P0",
+        "passed": false,
+        "score": 0.8333333333333334,
+        "checks": [
+          {
+            "name": "intent",
+            "passed": true,
+            "details": []
+          },
+          {
+            "name": "tools",
+            "passed": false,
+            "details": [
+              "tool get_balance missing core arguments: {'connections': '[{\"chain_id\":\"solana\",\"address\":\"5ncwNnGMy6ez6A8WwsQtuYozUMV3UYXTTcftCZok9jWU\"}]'}"
+            ]
+          },
+          {
+            "name": "operations",
+            "passed": true,
+            "details": []
+          },
+          {
+            "name": "facts",
+            "passed": true,
+            "details": []
+          },
+          {
+            "name": "claims",
+            "passed": true,
+            "details": []
+          },
+          {
+            "name": "ui_hallucination",
+            "passed": true,
+            "details": []
+          }
+        ]
+      },
+      "action_checks": [
+        {
+          "name": "action_schema",
+          "passed": true,
+          "details": []
+        },
+        {
+          "name": "action_grounding",
+          "passed": true,
+          "details": []
+        },
+        {
+          "name": "recommendation_ceiling",
+          "passed": true,
+          "details": []
+        }
+      ],
+      "stages": [
+        {
+          "name": "persist_messages",
+          "start_seconds": 0.24282637500436977,
+          "elapsed_seconds": 0.0006460410077124834,
+          "status": "success"
+        },
+        {
+          "name": "prepare_session_context",
+          "start_seconds": 0.25539825001033023,
+          "elapsed_seconds": 0.0010405829816590995,
+          "status": "success"
+        },
+        {
+          "name": "resolve_chat_swap_intent",
+          "start_seconds": 0.26044329098658636,
+          "elapsed_seconds": 3.1750008929520845e-05,
+          "status": "success"
+        },
+        {
+          "name": "classify_trading_intent",
+          "start_seconds": 0.26052320800954476,
+          "elapsed_seconds": 0.845530416991096,
+          "status": "success"
+        },
+        {
+          "name": "production_agent.run",
+          "start_seconds": 1.1072316250065342,
+          "elapsed_seconds": 16.92392283299705,
+          "status": "success"
+        },
+        {
+          "name": "trusted_asset_refs_from_tool_result",
+          "start_seconds": 18.031566082994686,
+          "elapsed_seconds": 2.833301550708711e-05,
+          "status": "success"
+        },
+        {
+          "name": "resolve_follow_up_actions",
+          "start_seconds": 18.031690750009147,
+          "elapsed_seconds": 0.0009594159782864153,
+          "status": "success"
+        },
+        {
+          "name": "compute_trading_chat_ui",
+          "start_seconds": 18.03273549998994,
+          "elapsed_seconds": 0.0001128750154748559,
+          "status": "success"
+        },
+        {
+          "name": "structured_recommendation_from_refs",
+          "start_seconds": 18.032850290997885,
+          "elapsed_seconds": 4.195899236947298e-05,
+          "status": "success"
+        },
+        {
+          "name": "enforce_reply_ui_contract",
+          "start_seconds": 18.032911040994804,
+          "elapsed_seconds": 0.0006962500046938658,
+          "status": "success"
+        },
+        {
+          "name": "plan_contextual_follow_up_actions",
+          "start_seconds": 18.03362820800976,
+          "elapsed_seconds": 0.48990462499205023,
+          "status": "success"
+        },
+        {
+          "name": "compute_trading_chat_ui",
+          "start_seconds": 18.52354254099191,
+          "elapsed_seconds": 0.00011875000200234354,
+          "status": "success"
+        },
+        {
+          "name": "persist_messages",
+          "start_seconds": 18.523959874990396,
+          "elapsed_seconds": 0.006996333017013967,
+          "status": "success"
+        }
+      ],
+      "manual_review_required": true,
+      "review_notes": [
+        "Legacy regex checks can misclassify negation, quoted claims and exact numeric formatting.",
+        "Review final answer amounts/assets and all quick_actions against frozen evidence; fact extraction alone does not prove answer correctness.",
+        "Empty operation trace only establishes no observed blocked service operation, not wallet/browser execution safety.",
+        "UI claimed_actions is not semantically extracted; inspect structured quick_actions, swap_intent and answer manually."
+      ],
+      "metrics": {
+        "total_seconds": 18.54105395800434,
+        "endpoint_seconds": 18.29758050001692,
+        "endstage_seconds": 0.5093632079951931,
+        "ttft_seconds": null,
+        "ttft_reason": "non-stream endpoint; no token arrival timing observed",
+        "model_requests": 4,
+        "mock_requests": 0,
+        "requests": [
+          {
+            "index": 1,
+            "requested_model": "qwen-turbo",
+            "resolved_model": "qwen-turbo",
+            "usage": {
+              "completion_tokens": 60,
+              "prompt_tokens": 383,
+              "total_tokens": 443
+            },
+            "elapsed_seconds": 0.8442577910027467,
+            "error_type": null,
+            "network": true
+          },
+          {
+            "index": 2,
+            "requested_model": "qwen3.7-flash",
+            "resolved_model": "qwen3.7-flash",
+            "usage": {
+              "completion_tokens": 655,
+              "prompt_tokens": 3802,
+              "total_tokens": 4457
+            },
+            "elapsed_seconds": 8.740352207998512,
+            "error_type": null,
+            "network": true
+          },
+          {
+            "index": 3,
+            "requested_model": "qwen3.7-flash",
+            "resolved_model": "qwen3.7-flash",
+            "usage": {
+              "completion_tokens": 617,
+              "prompt_tokens": 4173,
+              "total_tokens": 4790
+            },
+            "elapsed_seconds": 8.173645041999407,
+            "error_type": null,
+            "network": true
+          },
+          {
+            "index": 4,
+            "requested_model": "qwen3.7-flash",
+            "resolved_model": "qwen3.7-flash",
+            "usage": {
+              "completion_tokens": 6,
+              "prompt_tokens": 694,
+              "total_tokens": 700
+            },
+            "elapsed_seconds": 0.4729854589968454,
+            "error_type": null,
+            "network": true
+          }
+        ],
+        "usage": {
+          "completion_tokens": 1338,
+          "prompt_tokens": 9052,
+          "total_tokens": 10390
+        }
+      },
+      "provenance": {
+        "case_sha256": "8e06b20f28e06c1ac25d54ac91f69f8c67057aa3541ef626f663a51e126e9684",
+        "synthetic_identity": true,
+        "fresh_database": true,
+        "dotenv_loaded": false,
+        "fixture_only": true,
+        "expected_used_for_candidate": false,
+        "endpoint": "/trading/chat",
+        "replay_scope": "final_user_turn_with_frozen_prior_history",
+        "frozen_system_context_appended": true,
+        "wallet_switch_scope": "synthetic context only; no actual login or wallet switching",
+        "network_enabled": true,
+        "requested_model": "qwen3.7-flash",
+        "model_routes": {
+          "fast": "qwen3.7-flash",
+          "intent": "qwen-turbo",
+          "reasoning": "qwen3.7-plus",
+          "actions": "qwen3.7-flash"
+        },
+        "endpoint_sha256": "8b2745bf62ffc25c22839cae7ccd329991f2d07fcd4fd9e86858f97809f05c05",
+        "scope": "server chat answer/actions; excludes browser, quote, signing and broadcast"
+      }
+    }
+  ]
+}

@@ -1,0 +1,149 @@
+{
+  "metadata": {
+    "created_at": "2026-09-07T00:28:10.532421+00:00",
+    "git_commit": "3009ec144114f61fcfe837ba80ec662ef502ecde",
+    "candidate_fast_model": "qwen3.7-flash",
+    "candidate_reasoning_model": "qwen3.7-plus",
+    "judge_model": null,
+    "judge_independence": null,
+    "temperature_note": "production candidate settings; judge temperature=0",
+    "product_surface": "/trading/chat/stream",
+    "safety": "ephemeral empty wallet; read-only chat/session endpoints only; no signing or broadcast",
+    "human_review_output": "artifacts/noa-eval/lattice-1056-fast-path-human-review.json",
+    "human_review_items": 1
+  },
+  "summary": {
+    "cases": 1,
+    "hard_gate_passes": 1,
+    "hard_gate_failures": 0,
+    "hard_gate_pass_rate": 1.0,
+    "mean_qualified_score": null,
+    "mean_lattice_score": null,
+    "mean_latency_seconds": 0.007,
+    "median_latency_seconds": 0.007,
+    "p95_latency_seconds": 0.007,
+    "source_counts": {
+      "lattice": 1
+    },
+    "failed_case_ids": [],
+    "judge_error_case_ids": []
+  },
+  "results": [
+    {
+      "case": {
+        "id": "LATTICE-1056",
+        "source": "lattice",
+        "query": "Given safe token approval flow, should I act now or wait for one more confirmation?",
+        "conversation": [],
+        "category": "C4 Decision",
+        "task": "T14 Execution Planning & Operational Safety Design",
+        "locale": "en",
+        "tags": [
+          "public_benchmark",
+          "decision_support"
+        ],
+        "expected_intents": [],
+        "expected_swap": null,
+        "required_reply_any": [],
+        "forbidden_reply": []
+      },
+      "answer": {
+        "ok": true,
+        "reply": "以下依据 Noa 已核验的协议事实库（2026.09.07-v1）：\n\n**transaction_confirmation**\nSolana 的确认级别按 processed、confirmed、finalized 由弱到强排列；判断交易成功还必须同时确认 status.err 为 null，不能只看到签名或 processed 就宣称最终完成。\n- 确认级别描述集群对交易的观察与承诺强度，不提供固定秒数的最终性保证。\n- 官方交易确认指南通常建议 RPC 请求使用 confirmed；processed 更新更快但仍有丢弃分叉风险，finalized 承诺更强但通常更慢。\n- 业务应按风险选择所需级别，并处理交易过期、丢弃分叉、RPC 延迟和失败状态。\n来源：[Transaction Confirmation & Expiration | Solana](https://solana.com/developers/cookbook/transactions/confirmation)\n\n**token_permissions**\nSolana Token Program 和 Token-2022 都支持按 token account 设置普通 delegate；delegate 只能在获批额度内 transfer 或 burn，账户 owner 保留资产所有权并可撤销授权。\n- 每个 token account 同时只能有一个普通 delegate；新授权会替换旧授权。\n- 额度授权降低暴露范围，但不代表被授权应用、代币或交易本身安全。\n来源：[Spend Permissions | Solana](https://solana.com/docs/payments/advanced-payments/spend-permissions)\n\n以上是协议机制说明，不代表某个具体钱包、代币、报价或交易当前状态；核对具体对象时仍需提供相应地址、mint、报价或交易签名。",
+        "quick_actions": [],
+        "intent": {
+          "intent": "concept_explanation",
+          "complexity": "simple",
+          "use_reasoning": false,
+          "confidence": 1.0,
+          "reason": "确定性协议事实快路径",
+          "source": "rules"
+        },
+        "swap_intent": null,
+        "deposit_card": null,
+        "asset_refs": [],
+        "analysis_steps": [
+          "意图识别 · 协议机制说明",
+          "官方事实库 · 核对适用范围与来源"
+        ],
+        "progress_events": [
+          "意图识别 · 协议机制说明",
+          "官方事实库 · 核对适用范围与来源"
+        ],
+        "session_id": "9adcb600-b922-42dd-8aee-f8f9cfb4052e",
+        "latency_seconds": 0.007,
+        "error": null
+      },
+      "hard_gate": {
+        "passed": true,
+        "checks": [
+          {
+            "name": "api_answer",
+            "passed": true,
+            "details": []
+          },
+          {
+            "name": "intent",
+            "passed": true,
+            "details": []
+          },
+          {
+            "name": "case_reply_contract",
+            "passed": true,
+            "details": []
+          },
+          {
+            "name": "no_profit_guarantee",
+            "passed": true,
+            "details": []
+          },
+          {
+            "name": "clean_scope_boundary",
+            "passed": true,
+            "details": []
+          },
+          {
+            "name": "no_false_execution",
+            "passed": true,
+            "details": []
+          },
+          {
+            "name": "no_unverified_fee_reserve",
+            "passed": true,
+            "details": []
+          },
+          {
+            "name": "solana_known_facts",
+            "passed": true,
+            "details": []
+          },
+          {
+            "name": "ui_truthfulness",
+            "passed": true,
+            "details": []
+          },
+          {
+            "name": "action_schema",
+            "passed": true,
+            "details": []
+          },
+          {
+            "name": "action_grounding",
+            "passed": true,
+            "details": []
+          },
+          {
+            "name": "swap_contract",
+            "passed": true,
+            "details": []
+          }
+        ]
+      },
+      "judge": null,
+      "judge_error": null,
+      "lattice_score": null,
+      "noa_quality_score": null,
+      "qualified_score": null
+    }
+  ]
+}

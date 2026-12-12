@@ -67,7 +67,7 @@ active/paused -> cancelled
 
 价格来自 [Jupiter Price API V3](https://developers.jup.ag/docs/price)。官方接口单次最多查询 50 个 mint；监控器会去重并分批请求。Jupiter 可能因流动性或价格可靠性不足而省略某些资产，这种情况不会错误触发，后续采样会继续重试。
 
-首版部署建议使用一个监控进程。多 API worker 场景下，数据库事务仍能避免重复通知，但会产生重复行情请求；下一阶段应将监控器拆成独立 worker，并使用 Redis 租约或任务队列保证单实例调度。
+监控器已拆到 Compose 的独立 `worker` 服务；API 进程默认不启动监控循环。生产环境只应运行一个该 worker 实例。数据库事务用于避免重复通知，但 SQLite 仍是单主机方案；扩展为多个 worker 或多个主机前，应迁移到托管数据库并增加分布式租约或任务队列。
 
 ## 后续演进
 

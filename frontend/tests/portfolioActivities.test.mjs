@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { selectWalletActivities } from '../src/lib/portfolioActivities.ts';
+import {
+  mergeWalletActivities,
+  selectWalletActivities,
+} from '../src/lib/portfolioActivities.ts';
 
 function makeActivity(index, source = 'external') {
   return {
@@ -49,4 +52,46 @@ test('expanded activity returns all filtered rows and keeps source attribution',
 test('a positive collapse limit never turns a non-empty response into an empty view', () => {
   const result = selectWalletActivities([makeActivity(1)], 'all', false, 5);
   assert.equal(result.displayed.length, 1);
+});
+
+test('activity pages append without duplicating refreshed signatures', () => {
+  const current = [
+    { ...makeActivity(1), block_time: 100 },
+    { ...makeActivity(2), block_time: 90 },
+  ];
+  const incoming = [
+    { ...makeActivity(2), detail: 'refreshed activity 2', block_time: 110 },
+    { ...makeActivity(3), block_time: 105 },
+  ];
+
+  const merged = mergeWalletActivities(current, incoming);
+
+  assert.deepEqual(merged.map((row) => row.id), [
+    'activity-2',
+    'activity-3',
+    'activity-1',
+  ]);
+  assert.equal(merged[0].detail, 'refreshed activity 2');
+});
+
+test('activities fall back to ISO time and keep missing-time rows stable', () => {
+  const current = [
+    { ...makeActivity(1), time: null },
+    { ...makeActivity(2), time: '2026-09-20T08:00:00Z' },
+    { ...makeActivity(3), time: null },
+  ];
+  const incoming = [
+    { ...makeActivity(4), time: '2026-09-21T08:00:00Z' },
+    { ...makeActivity(1), detail: 'authoritative refresh', time: null },
+  ];
+
+  const merged = mergeWalletActivities(current, incoming);
+
+  assert.deepEqual(merged.map((row) => row.id), [
+    'activity-4',
+    'activity-2',
+    'activity-1',
+    'activity-3',
+  ]);
+  assert.equal(merged[2].detail, 'authoritative refresh');
 });

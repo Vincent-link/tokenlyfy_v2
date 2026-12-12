@@ -31,11 +31,8 @@ export function getPhantomConnectBlockReason(): string | null {
   if (!isLocal && !isHttps) {
     return (
       'Phantom 无法在当前地址连接（仅支持 HTTPS 或 localhost）。\n\n' +
-      '【方案一 · 最快】在你电脑上打开终端，执行：\n' +
-      'ssh -L 5173:127.0.0.1:5173 root@38.246.253.74\n' +
-      '然后浏览器访问 http://localhost:5173/chat\n\n' +
-      '【方案二 · 正式】在域名 DNS 添加 tokenlyfy.zzwanwu.cn → 38.246.253.74，' +
-      '在 1Panel 创建该网站并开启 HTTPS，再访问 https://tokenlyfy.zzwanwu.cn/chat'
+      '请通过项目配置的 HTTPS 域名访问；本地开发请使用 http://localhost。' +
+      '如果页面由远程服务器提供，请联系管理员为该域名启用有效 TLS 证书。'
     );
   }
   if (!getPhantomProvider()) {

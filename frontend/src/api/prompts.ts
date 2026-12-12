@@ -21,10 +21,14 @@ export interface RecommendedPromptsResponse {
   cooldown_relaxed?: boolean;
 }
 
-export function getRecommendedPrompts(userId?: string): Promise<RecommendedPromptsResponse> {
+export function getRecommendedPrompts(
+  userId?: string,
+  options?: { signal?: AbortSignal },
+): Promise<RecommendedPromptsResponse> {
   return apiGet<RecommendedPromptsResponse>(
     '/prompts/recommended',
     userId ? { user_id: userId } : undefined,
     userId ? { 'x-user-id': userId } : undefined,
+    options,
   );
 }

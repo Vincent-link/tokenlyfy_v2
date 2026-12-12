@@ -1,7 +1,7 @@
 # 交易助手工具
 
 from .chain_balance import ChainBalanceTool
-from .transaction import PreviewTxTool, RequestSignTool
+from .transaction import PreviewTxTool
 from .solana_assets import (
     CompareSolanaTokensTool,
     DiscoverSolanaAssetsTool,
@@ -14,5 +14,4 @@ __all__ = [
     "DiscoverSolanaAssetsTool",
     "InspectSolanaTokenRiskTool",
     "PreviewTxTool",
-    "RequestSignTool",
 ]

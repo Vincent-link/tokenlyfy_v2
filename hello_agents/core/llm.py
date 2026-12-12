@@ -1,11 +1,29 @@
 """HelloAgents统一LLM接口 - 基于OpenAI原生API"""
 
+import logging
 import os
 from types import SimpleNamespace
 from typing import Any, Callable, Dict, Literal, Optional, Iterator
 from openai import OpenAI
 
 from .exceptions import HelloAgentsException
+
+logger = logging.getLogger(__name__)
+
+
+def _safe_provider_failure(exc: Exception, *, streaming: bool = False) -> HelloAgentsException:
+    """Return a useful provider error without reflecting upstream bodies or URLs."""
+    raw = str(exc).lower()
+    if any(marker in raw for marker in ("401", "403", "api key", "apikey", "unauthorized", "authentication")):
+        category = "authentication failed"
+    elif any(marker in raw for marker in ("429", "rate limit", "quota", "insufficient balance")):
+        category = "quota or rate limit"
+    elif any(marker in raw for marker in ("timeout", "timed out")):
+        category = "request timeout"
+    else:
+        category = "provider unavailable"
+    operation = "LLM流式调用失败" if streaming else "LLM调用失败"
+    return HelloAgentsException(f"{operation}: {category}")
 
 # 支持的LLM提供商
 SUPPORTED_PROVIDERS = Literal[
@@ -99,6 +117,24 @@ class HelloAgentsLLM:
         3. 根据base_url判断
         4. 默认返回通用配置
         """
+        # 显式服务地址比机器上残留的其它 provider 密钥更可靠。例如同时保存
+        # OPENAI_API_KEY 与 DASHSCOPE_API_KEY 时，LLM_BASE_URL 指向百炼就必须走 Qwen。
+        actual_base_url = base_url or os.getenv("LLM_BASE_URL")
+        if actual_base_url:
+            base_url_lower = actual_base_url.lower()
+            if "api.openai.com" in base_url_lower:
+                return "openai"
+            if "api.deepseek.com" in base_url_lower:
+                return "deepseek"
+            if "dashscope.aliyuncs.com" in base_url_lower:
+                return "qwen"
+            if "api-inference.modelscope.cn" in base_url_lower:
+                return "modelscope"
+            if "api.moonshot.cn" in base_url_lower:
+                return "kimi"
+            if "open.bigmodel.cn" in base_url_lower:
+                return "zhipu"
+
         # 1. 检查特定提供商的环境变量
         if os.getenv("OPENAI_API_KEY"):
             return "openai"
@@ -137,7 +173,6 @@ class HelloAgentsLLM:
                 return "zhipu"
 
         # 3. 根据base_url判断
-        actual_base_url = base_url or os.getenv("LLM_BASE_URL")
         if actual_base_url:
             base_url_lower = actual_base_url.lower()
             if "api.openai.com" in base_url_lower:
@@ -318,8 +353,8 @@ class HelloAgentsLLM:
             print()  # 在流式输出结束后换行
 
         except Exception as e:
-            print(f"❌ 调用LLM API时发生错误: {e}")
-            raise HelloAgentsException(f"LLM调用失败: {str(e)}")
+            logger.warning("llm_stream_failed exception_type=%s", type(e).__name__)
+            raise _safe_provider_failure(e, streaming=True) from e
 
     @staticmethod
     def extract_reasoning_content(message: object) -> str:
@@ -350,7 +385,8 @@ class HelloAgentsLLM:
             )
             return response.choices[0].message
         except Exception as e:
-            raise HelloAgentsException(f"LLM调用失败: {str(e)}")
+            logger.warning("llm_invoke_failed exception_type=%s", type(e).__name__)
+            raise _safe_provider_failure(e) from e
 
     def invoke(self, messages: list[dict[str, str]], **kwargs) -> str:
         """
@@ -394,7 +430,8 @@ class HelloAgentsLLM:
             )
             return response.choices[0].message
         except Exception as e:
-            raise HelloAgentsException(f"LLM调用失败: {str(e)}")
+            logger.warning("llm_tool_invoke_failed exception_type=%s", type(e).__name__)
+            raise _safe_provider_failure(e) from e
 
     def _invoke_message_stream(
         self,
@@ -504,7 +541,8 @@ class HelloAgentsLLM:
                 tool_calls=tool_calls,
             )
         except Exception as e:
-            raise HelloAgentsException(f"LLM流式调用失败: {str(e)}") from e
+            logger.warning("llm_native_stream_failed exception_type=%s", type(e).__name__)
+            raise _safe_provider_failure(e, streaming=True) from e
 
     def invoke_message_stream(
         self,

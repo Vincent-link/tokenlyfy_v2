@@ -13,7 +13,7 @@ import {
 /** heyelsa 风格顶栏：未登录显示 Login；已登录显示缩写地址 */
 export function UnifiedWalletBar() {
   const { publicKey, connected, disconnect, wallet } = useWallet();
-  const { isLoggedIn, userId, logout } = useTradingContext();
+  const { isLoggedIn, userId, logout, authReady, authError, retryAuth } = useTradingContext();
   const { connectWallet, connecting, connectError } = useSolanaWalletConnect();
   const navigate = useNavigate();
   const location = useLocation();
@@ -62,6 +62,14 @@ export function UnifiedWalletBar() {
       /* connectError is rendered as the button title */
     }
   };
+
+  if (!authReady) {
+    return <div className="wallet-pill wallet-pill-actions" role="status">
+      <span title={authError}>{authError ? '登录服务暂不可用' : '正在验证登录…'}</span>
+      {authError && <button type="button" className="wallet-pill-connect"
+        onClick={() => void retryAuth()}>重试验证</button>}
+    </div>;
+  }
 
   if (isLoggedIn && userId) {
     const sessionAddress = addressFromTradingUserId(userId) ?? userId;

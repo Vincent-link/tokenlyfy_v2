@@ -7,6 +7,7 @@ import { UnifiedWalletBar } from './components/UnifiedWalletBar';
 import { AlertNotificationCenter } from './components/AlertNotificationCenter';
 import { RequireAuth } from './components/RequireAuth';
 import { TradingProvider } from './context/TradingProvider';
+import { buildErrorPresentation } from './lib/errorPresentation';
 import './App.css';
 
 const queryClient = new QueryClient();
@@ -35,17 +36,36 @@ class ErrorBoundary extends Component<{ children: React.ReactNode }, { hasError:
   }
 
   componentDidCatch(error: Error, info: React.ErrorInfo) {
-    console.error('[Noa] ErrorBoundary caught:', error, info);
+    if (import.meta.env.DEV) {
+      console.error('[Noa] ErrorBoundary caught:', error, info);
+      return;
+    }
+    console.error('[Noa] 页面渲染失败');
   }
 
   render() {
     if (this.state.hasError && this.state.error) {
+      const presentation = buildErrorPresentation(this.state.error, import.meta.env.DEV);
       return (
-        <div className="error-boundary-dark">
-          <h2>页面加载出错</h2>
-          <p>{this.state.error.message}</p>
-          <pre>{this.state.error.stack}</pre>
-          <p>请检查 Solana 钱包是否已安装，以及 .env 中 VITE_SOLANA_RPC_URL 等配置。</p>
+        <div className="error-boundary-dark" role="alert" aria-live="assertive">
+          <div className="error-boundary-icon" aria-hidden>!</div>
+          <p className="error-boundary-eyebrow">NOA RECOVERY</p>
+          <h2>{presentation.title}</h2>
+          <p>{presentation.message}</p>
+          {presentation.diagnostics ? (
+            <details>
+              <summary>开发诊断信息</summary>
+              <pre>{presentation.diagnostics}</pre>
+            </details>
+          ) : null}
+          <div className="error-boundary-actions">
+            <button type="button" className="primary" onClick={() => window.location.reload()}>
+              重新加载
+            </button>
+            <button type="button" onClick={() => window.location.assign('/chat')}>
+              返回对话
+            </button>
+          </div>
         </div>
       );
     }

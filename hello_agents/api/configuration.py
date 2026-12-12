@@ -1,0 +1,305 @@
+"""Startup configuration checks, origin policies and model connectivity."""
+
+from __future__ import annotations
+import ipaddress
+import logging
+import os
+import re
+from typing import Any, Dict, List, Optional
+from urllib.parse import urlparse
+import requests
+import hello_agents.solana_trading.capabilities as solana_trading_capabilities_module
+
+logger = logging.getLogger(__name__)
+
+
+LOCAL_DEV_SIGNATURE = "__local_dev_bypass__"
+
+
+def _cors_origins() -> List[str]:
+    raw = os.getenv(
+        "TRADING_CORS_ORIGINS",
+        "http://localhost:5173,http://127.0.0.1:5173",
+    )
+    return [o.strip() for o in raw.split(",") if o.strip()]
+
+
+def _wallet_auth_origins() -> List[str]:
+    raw = os.getenv("WALLET_AUTH_ALLOWED_ORIGINS", "").strip()
+    if not raw:
+        return _cors_origins()
+    return [origin.strip() for origin in raw.split(",") if origin.strip()]
+
+
+def _trusted_hosts(*, production: bool) -> List[str]:
+    """Return the exact Host header allowlist used by TrustedHostMiddleware.
+
+    Development keeps Starlette's permissive default unless the operator opts
+    into an allowlist. Production must provide explicit, non-wildcard hosts and
+    at least one non-loopback entry; otherwise a typo could either expose Host
+    header attacks or make an apparently healthy deployment unreachable.
+    """
+
+    raw = (os.getenv("TRUSTED_HOSTS") or "").strip()
+    if not raw:
+        if production:
+            raise RuntimeError("生产环境必须显式配置非通配的 TRUSTED_HOSTS")
+        return ["*"]
+
+    hosts: List[str] = []
+    for item in raw.split(","):
+        host = item.strip().lower()
+        if not host:
+            continue
+        if host == "*" and not production:
+            return ["*"]
+        if (
+            "*" in host
+            or "://" in host
+            or "/" in host
+            or "@" in host
+            or ":" in host
+            or host.endswith(".")
+            or any(char.isspace() for char in host)
+        ):
+            raise RuntimeError("TRUSTED_HOSTS 只能包含逗号分隔的精确主机名或 IPv4 地址")
+        try:
+            ipaddress.ip_address(host)
+        except ValueError:
+            labels = host.split(".")
+            if any(
+                not label
+                or len(label) > 63
+                or not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?", label)
+                for label in labels
+            ):
+                raise RuntimeError("TRUSTED_HOSTS 包含无效主机名")
+        if host not in hosts:
+            hosts.append(host)
+
+    if not hosts:
+        raise RuntimeError("TRUSTED_HOSTS 必须包含至少一个精确主机名")
+    if production:
+        has_non_loopback = False
+        for host in hosts:
+            if host == "localhost":
+                continue
+            try:
+                if ipaddress.ip_address(host).is_loopback:
+                    continue
+            except ValueError:
+                pass
+            has_non_loopback = True
+            break
+        if not has_non_loopback:
+            raise RuntimeError("生产环境 TRUSTED_HOSTS 必须包含实际对外服务主机名")
+    return hosts
+
+
+def _is_safe_https_origin(origin: str) -> bool:
+    """Accept only a literal HTTPS origin, never a URL with credentials/path."""
+    try:
+        parsed = urlparse(origin.strip())
+    except ValueError:
+        return False
+    return bool(
+        parsed.scheme == "https"
+        and parsed.hostname
+        and not parsed.username
+        and not parsed.password
+        and not parsed.path.rstrip("/")
+        and not parsed.params
+        and not parsed.query
+        and not parsed.fragment
+    )
+
+
+def _allow_local_dev_auth_bypass(req: Any, signature: str) -> bool:
+    """Only allow signature bypass for local development runs."""
+    enabled = os.getenv("TRADING_DEV_AUTH_BYPASS_SIGNATURE", "0").lower() in (
+        "1",
+        "true",
+        "yes",
+    )
+    if not enabled or signature != LOCAL_DEV_SIGNATURE:
+        return False
+    client_host = getattr(getattr(req, "client", None), "host", "")
+    return client_host in ("127.0.0.1", "::1", "localhost")
+
+
+def _assert_safe_production_config() -> None:
+    """Fail closed when a deployment explicitly declares itself production."""
+    environment = (
+        (os.getenv("APP_ENV") or os.getenv("ENVIRONMENT") or "development")
+        .strip()
+        .lower()
+    )
+    if environment not in {"production", "prod"}:
+        return
+    if os.getenv("TRADING_DEV_AUTH_BYPASS_SIGNATURE", "0").lower() in {
+        "1",
+        "true",
+        "yes",
+    }:
+        raise RuntimeError("生产环境禁止启用 TRADING_DEV_AUTH_BYPASS_SIGNATURE")
+    origins = _wallet_auth_origins()
+    if not origins or any(not _is_safe_https_origin(origin) for origin in origins):
+        raise RuntimeError(
+            "生产环境 WALLET_AUTH_ALLOWED_ORIGINS 必须是明确的 HTTPS origin"
+        )
+    cors_origins = _cors_origins()
+    if not cors_origins or any(
+        not _is_safe_https_origin(origin) for origin in cors_origins
+    ):
+        raise RuntimeError(
+            "生产环境 TRADING_CORS_ORIGINS 必须只包含明确的 HTTPS origin"
+        )
+    if os.getenv("WALLET_AUTH_COOKIE_SECURE", "auto").strip().lower() in {
+        "0",
+        "false",
+        "no",
+    }:
+        raise RuntimeError("生产环境禁止关闭 Secure 会话 Cookie")
+    if os.getenv("WALLET_AUTH_EXPOSE_BEARER_TOKEN", "0").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+    }:
+        raise RuntimeError("生产环境禁止向浏览器暴露 Bearer Token")
+    _trusted_hosts(production=True)
+
+    llm_base = urlparse((os.getenv("LLM_BASE_URL") or "").strip())
+    if llm_base.scheme != "https" or not llm_base.hostname:
+        raise RuntimeError("生产环境 LLM_BASE_URL 必须是明确的 HTTPS 地址")
+    provider, preferred_key, key_names = _configured_llm_provider()
+    key = next(
+        (
+            (os.getenv(name) or "").strip()
+            for name in key_names
+            if (os.getenv(name) or "").strip()
+        ),
+        "",
+    )
+    if not key or key.lower() in {
+        "your-api-key-here",
+        "your-deepseek-api-key",
+        "your-dashscope-api-key",
+        "replace-me",
+    }:
+        raise RuntimeError(f"生产环境必须配置有效的 {preferred_key}（{provider}）")
+
+    rpc = urlparse((os.getenv("SOLANA_RPC_URL") or "").strip())
+    if rpc.scheme != "https" or not rpc.hostname:
+        raise RuntimeError("生产环境 SOLANA_RPC_URL 必须是明确的 HTTPS 专用 RPC")
+    if rpc.hostname in {"api.mainnet-beta.solana.com", "api.devnet.solana.com"}:
+        raise RuntimeError("生产环境禁止使用无配额保证的 Solana 公共 RPC")
+
+    true_values = {"1", "true", "yes", "on"}
+    false_values = {"0", "false", "no", "off"}
+    switches: Dict[str, bool] = {}
+    for name in (
+        "SOLANA_TRADING_ENABLED",
+        "SOLANA_TRADE_PIPELINE_V2",
+        "SOLANA_PREPARE_ENABLED",
+        "SOLANA_SUBMIT_ENABLED",
+        "SOLANA_RECONCILE_ENABLED",
+    ):
+        raw = (os.getenv(name) or "").strip().lower()
+        if raw not in true_values | false_values:
+            raise RuntimeError(f"生产环境必须显式配置交易开关 {name}=0 或 1")
+        switches[name] = raw in true_values
+    if switches["SOLANA_TRADING_ENABLED"]:
+        jupiter_key = (os.getenv("JUPITER_API_KEY") or "").strip().lower()
+        if len(jupiter_key) < 12 or any(
+            marker in jupiter_key
+            for marker in ("replace-me", "your-", "example", "changeme")
+        ):
+            raise RuntimeError("启用生产交易前必须配置有效的 JUPITER_API_KEY")
+    if (
+        switches["SOLANA_SUBMIT_ENABLED"]
+        and not solana_trading_capabilities_module.SEMANTIC_TRANSACTION_VALIDATION_AVAILABLE
+    ):
+        raise RuntimeError("生产交易提交暂不可开启：独立交易指令语义校验尚未完成")
+
+
+def _configured_llm_provider() -> tuple[str, str, tuple[str, ...]]:
+    """Return the configured provider label, preferred key name and key lookup order."""
+    base = (os.getenv("LLM_BASE_URL") or "").lower()
+    if "dashscope.aliyuncs.com" in base:
+        return "阿里云百炼", "DASHSCOPE_API_KEY", ("DASHSCOPE_API_KEY", "LLM_API_KEY")
+    if "api.deepseek.com" in base:
+        return "DeepSeek", "DEEPSEEK_API_KEY", ("DEEPSEEK_API_KEY", "LLM_API_KEY")
+    if "api.openai.com" in base:
+        return "OpenAI", "OPENAI_API_KEY", ("OPENAI_API_KEY", "LLM_API_KEY")
+    if "api-inference.modelscope.cn" in base:
+        return "ModelScope", "MODELSCOPE_API_KEY", ("MODELSCOPE_API_KEY", "LLM_API_KEY")
+    if "api.moonshot.cn" in base:
+        return (
+            "Kimi",
+            "KIMI_API_KEY",
+            ("KIMI_API_KEY", "MOONSHOT_API_KEY", "LLM_API_KEY"),
+        )
+    if "open.bigmodel.cn" in base:
+        return "智谱", "ZHIPU_API_KEY", ("ZHIPU_API_KEY", "GLM_API_KEY", "LLM_API_KEY")
+    return "当前模型服务", "LLM_API_KEY", ("LLM_API_KEY",)
+
+
+def _friendly_llm_error(exc: BaseException) -> str:
+    """Map provider auth/billing failures to an actionable Chinese message."""
+    raw = str(exc)
+    low = raw.lower()
+    provider, preferred_key, _ = _configured_llm_provider()
+    if (
+        "authentication fails" in low
+        or "invalid api key" in low
+        or "incorrect api key" in low
+        or ("api key" in low and "invalid" in low)
+        or "401" in low
+        and "auth" in low
+    ):
+        return (
+            f"{provider} API Key 无效或已过期。请在项目根目录 .env 更新 "
+            f"{preferred_key} 后重启后端，再重试对话。"
+        )
+    if "insufficient" in low and ("quota" in low or "balance" in low):
+        return f"{provider}账户余额或配额不足，请检查额度后再试。"
+    return f"{provider}服务暂时不可用，请稍后重试。"
+
+
+def _probe_llm_api_key() -> Optional[str]:
+    """
+    Lightweight startup check against the configured OpenAI-compatible provider.
+    Returns an error string if the key is missing/rejected; None if OK or skipped.
+    """
+    provider, preferred_key, key_names = _configured_llm_provider()
+    key = next(
+        (
+            (os.getenv(name) or "").strip()
+            for name in key_names
+            if (os.getenv(name) or "").strip()
+        ),
+        "",
+    )
+    placeholders = {
+        "your-api-key-here",
+        "your-deepseek-api-key",
+        "your-dashscope-api-key",
+    }
+    if not key or key in placeholders:
+        return f"{preferred_key} 未配置或仍为占位符（{provider}）"
+    base = (os.getenv("LLM_BASE_URL") or "https://api.deepseek.com").rstrip("/")
+    try:
+        resp = requests.get(
+            f"{base}/models",
+            headers={"Authorization": f"Bearer {key}"},
+            timeout=8,
+        )
+        if resp.status_code == 401:
+            return _friendly_llm_error(
+                Exception(resp.text or "Authentication Fails, api key invalid")
+            )
+        if resp.status_code >= 400:
+            return f"{provider}模型服务探测失败（HTTP {resp.status_code}）"
+    except Exception:
+        return f"{provider}模型服务探测请求失败"
+    return None

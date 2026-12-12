@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { ApiError, ApiRequestAbortedError, apiPost } from '../src/api/client.ts';
 import {
   beginWalletConnection,
   waitForWalletAddress,
@@ -84,6 +85,14 @@ assert.equal(
   ),
   '未检测到 Phantom。请先安装并启用钱包插件，解锁后刷新页面再试。',
 );
+assert.doesNotMatch(
+  walletLoginErrorMessage(
+    new Error('未检测到 Phantom。请先安装 SENTINEL_PROVIDER_DETAIL'),
+    'connect',
+    'Phantom',
+  ),
+  /SENTINEL_PROVIDER_DETAIL/,
+);
 assert.match(
   walletLoginErrorMessage(new Error('WalletWindowBlockedError'), 'connect', 'Phantom'),
   /浏览器拦截了 Phantom 弹窗/,
@@ -100,5 +109,39 @@ assert.match(
   walletLoginErrorMessage(new Error('timeout'), 'sign', 'Phantom'),
   /Phantom 响应超时/,
 );
+assert.equal(
+  walletLoginErrorMessage(
+    new Error('https://rpc.example.invalid/?api-key=SENTINEL provider exploded'),
+    'verify',
+    'Phantom',
+  ),
+  '登录服务暂时无法完成请求，请稍后重试。',
+);
+assert.doesNotMatch(
+  walletLoginErrorMessage(new Error('SENTINEL_PROMPT_INJECTION'), 'connect', 'Phantom'),
+  /SENTINEL_PROMPT_INJECTION/,
+);
 
-console.log('walletLoginFlow: 11 cases passed');
+// Reproduce Vite's empty 502 when the local backend is stopped.
+{
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response('', { status: 502, statusText: 'Bad Gateway' });
+  try {
+    await assert.rejects(apiPost('/wallet/auth/nonce', {}), (error) => {
+      assert.ok(error instanceof ApiError);
+      assert.match(walletLoginErrorMessage(error, 'challenge', 'Phantom'), /登录服务暂时不可用/);
+      assert.doesNotMatch(walletLoginErrorMessage(error, 'challenge', 'Phantom'), /钱包状态|签名登录失败/);
+      return true;
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+}
+for (const phase of ['challenge', 'verify']) {
+  assert.match(walletLoginErrorMessage(new ApiError(503, { error: 'SENTINEL_PRIVATE_DETAIL' }), phase), /登录服务暂时不可用/);
+  assert.doesNotMatch(walletLoginErrorMessage(new ApiError(401, { error: 'SENTINEL_PRIVATE_DETAIL' }), phase), /SENTINEL/);
+  assert.match(walletLoginErrorMessage(new ApiError(429, {}), phase), /过于频繁/);
+  assert.match(walletLoginErrorMessage(new ApiRequestAbortedError('request_timeout'), phase), /登录服务响应超时/);
+}
+
+console.log('walletLoginFlow: passed');

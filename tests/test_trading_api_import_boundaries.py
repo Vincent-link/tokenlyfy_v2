@@ -10,7 +10,7 @@ from pathlib import Path
 
 def test_trading_api_import_does_not_require_offline_evaluation_dependencies():
     project_root = Path(__file__).resolve().parents[1]
-    script = r'''
+    script = r"""
 import builtins
 import sys
 
@@ -19,11 +19,25 @@ blocked = (
     "evaluate",
     "huggingface_hub",
     "trl",
+    "torch",
+    "transformers",
+    "sentence_transformers",
+    "chromadb",
+    "qdrant_client",
+    "neo4j",
+    "pymongo",
+    "legacy",
+    "hello_agents.memory",
+    "hello_agents.protocols",
+    "hello_agents.evaluation",
+    "hello_agents.rl",
+    "hello_agents.assistants",
+    "hello_agents.tools.builtin",
 )
 original_import = builtins.__import__
 
 def guarded_import(name, globals=None, locals=None, fromlist=(), level=0):
-    if name == blocked or name.startswith(tuple(prefix + "." for prefix in blocked)):
+    if name in blocked or name.startswith(tuple(prefix + "." for prefix in blocked)):
         raise ImportError(f"blocked optional dependency: {name}")
     return original_import(name, globals, locals, fromlist, level)
 
@@ -33,10 +47,11 @@ from hello_agents.tools import ToolRegistry
 
 assert callable(create_app)
 assert ToolRegistry.__name__ == "ToolRegistry"
+assert not any(name == prefix or name.startswith(prefix + ".") for name in sys.modules for prefix in blocked)
 assert "hello_agents.tools.builtin.gaia_evaluation_tool" not in sys.modules
 assert "hello_agents.tools.builtin.llm_judge_tool" not in sys.modules
 assert "hello_agents.tools.builtin.rl_training_tool" not in sys.modules
-'''
+"""
     env = dict(os.environ)
     env["PYTHONPATH"] = str(project_root)
     result = subprocess.run(

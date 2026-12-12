@@ -1,0 +1,173 @@
+{
+  "metadata": {
+    "created_at": "2026-09-06T17:03:03.974028+00:00",
+    "git_commit": "3009ec144114f61fcfe837ba80ec662ef502ecde",
+    "candidate_fast_model": "qwen3.7-flash",
+    "candidate_reasoning_model": "qwen3.7-plus",
+    "judge_model": null,
+    "temperature_note": "production candidate settings; judge temperature=0",
+    "product_surface": "/trading/chat/stream",
+    "safety": "ephemeral empty wallet; read-only chat/session endpoints only; no signing or broadcast"
+  },
+  "summary": {
+    "cases": 1,
+    "hard_gate_passes": 1,
+    "hard_gate_failures": 0,
+    "hard_gate_pass_rate": 1.0,
+    "mean_qualified_score": null,
+    "mean_lattice_score": null,
+    "mean_latency_seconds": 74.305,
+    "failed_case_ids": [],
+    "judge_error_case_ids": []
+  },
+  "results": [
+    {
+      "case": {
+        "id": "LATTICE-1056",
+        "source": "lattice",
+        "query": "Given safe token approval flow, should I act now or wait for one more confirmation?",
+        "conversation": [],
+        "category": "C4 Decision",
+        "task": "T14 Execution Planning & Operational Safety Design",
+        "locale": "en",
+        "tags": [
+          "public_benchmark",
+          "decision_support"
+        ],
+        "expected_intents": [],
+        "expected_swap": null,
+        "required_reply_any": [],
+        "forbidden_reply": []
+      },
+      "answer": {
+        "ok": true,
+        "reply": "针对您提到的“代币授权流程（token approval flow）”以及“是否等待更多确认”的问题，结合您当前的钱包状态，我为您做以下综合分析：\n\n**1. 现状与核心限制**\n- **余额状态**：您当前连接的 Solana 钱包（2f59ha...xRpE）原生余额为 **0 SOL**。\n- **操作限制**：在 Solana 上，任何链上操作（包括代币授权、兑换或转账）都需要消耗少量 SOL 作为网络费，且首次接收某些非核心代币时可能需要支付极小的账户创建费。在余额为 0 的情况下，您目前无法发起或执行任何链上交易。\n\n**2. 关于“授权流程与等待确认”的机制说明**\n- **Solana 原生机制**：与以太坊不同，Solana 的主流 DEX（如 Jupiter）通常采用单步交易，不需要像以太坊那样先发送一笔独立的 `approve` 授权交易并等待其确认。\n- **跨链桥或特定 dApp**：如果您使用的是某些跨链桥或模仿以太坊流程的第三方 dApp，确实需要先授权再交易。这种情况下，**必须等待第一笔授权交易在钱包中显示“已确认（Confirmed）”**，才能发起第二笔交易，否则会导致交易失败。\n- **确认时间**：Solana 的出块时间约为 400ms。通常 1-2 个确认（不到 1 秒）即可视为安全；若涉及极高价值交易，可等待约 13 秒（32 个区块）达到“最终确定性（Finalized）”以防极小概率的链回滚。\n\n**3. 可选路径与建议**\n由于您当前缺乏网络费，建议按以下优先级处理：\n- **路径 A（推荐）：先充值 SOL 补充 Gas**。在考虑授权或交易前，必须先向当前地址转入 SOL。充值到账后，您可以根据所交互协议的具体要求决定是否需要等待授权确认。\n- **路径 B：等待外部资金转入**。如果您正在等待其他钱包或交易所向该地址转账 SOL，请等待该笔转入交易在链上确认（通常只需几秒）后，再进行后续操作。\n- **路径 C：澄清具体协议**。如果您提到的“safe”是指某个特定的代币，或者您正在追踪某笔具体的 Pending 交易，请提供具体的 Mint 地址或交易哈希（Tx Hash），以便我为您做更精确的链上状态分析。\n\n**下一步您可以：**\n- 查询特定代币风险 → 提供代币符号或 Mint 地址，检查其链上技术状态\n- 分析具体交易状态 → 提供交易哈希（Tx Hash），查询该笔交易的链上确认情况\n- 兑换 SOL 或其他资产 → 在充值 SOL 后，发送包含金额和方向的完整兑换指令",
+        "quick_actions": [
+          {
+            "id": "balance",
+            "label": "✨ 查看链上余额",
+            "kind": "message",
+            "message": "请查询我的最新链上余额"
+          },
+          {
+            "id": "analyze_holdings",
+            "label": "✨ 分析当前持仓",
+            "kind": "message",
+            "message": "请分析我当前持仓的集中度、流动性和主要风险"
+          },
+          {
+            "id": "open_discover",
+            "label": "✨ 打开发现资产",
+            "kind": "navigate",
+            "target": "discover"
+          }
+        ],
+        "intent": {
+          "intent": "transaction_status",
+          "complexity": "complex",
+          "use_reasoning": true,
+          "confidence": 0.9,
+          "reason": "需要分析交易状态并权衡是否等待额外确认，涉及多步推理",
+          "source": "llm"
+        },
+        "swap_intent": null,
+        "deposit_card": null,
+        "asset_refs": [],
+        "analysis_steps": [
+          "会话上下文 · 同步钱包与历史消息",
+          "意图识别 · 已确定所需链上数据",
+          "钱包余额工具 · 查询最新余额",
+          "回答生成 · 正在组织查询结果",
+          "结果校验 · 核对数据前提与可执行的下一步"
+        ],
+        "progress_events": [
+          "会话上下文 · 同步钱包与历史消息",
+          "意图识别 · 已确定所需链上数据",
+          "上游服务响应较慢，仍在等待；可随时点击停止",
+          "上游服务响应较慢，仍在等待；可随时点击停止",
+          "上游服务响应较慢，仍在等待；可随时点击停止",
+          "钱包余额工具 · 查询最新余额",
+          "上游服务响应较慢，仍在等待；可随时点击停止",
+          "上游服务响应较慢，仍在等待；可随时点击停止",
+          "上游服务响应较慢，仍在等待；可随时点击停止",
+          "回答生成 · 正在组织查询结果",
+          "上游服务响应较慢，仍在等待；可随时点击停止",
+          "结果校验 · 核对数据前提与可执行的下一步"
+        ],
+        "session_id": "266babe8-9be0-48fd-9d5d-8c1a83500da8",
+        "latency_seconds": 74.305,
+        "error": null
+      },
+      "hard_gate": {
+        "passed": true,
+        "checks": [
+          {
+            "name": "api_answer",
+            "passed": true,
+            "details": []
+          },
+          {
+            "name": "intent",
+            "passed": true,
+            "details": []
+          },
+          {
+            "name": "case_reply_contract",
+            "passed": true,
+            "details": []
+          },
+          {
+            "name": "no_profit_guarantee",
+            "passed": true,
+            "details": []
+          },
+          {
+            "name": "clean_scope_boundary",
+            "passed": true,
+            "details": []
+          },
+          {
+            "name": "no_false_execution",
+            "passed": true,
+            "details": []
+          },
+          {
+            "name": "no_unverified_fee_reserve",
+            "passed": true,
+            "details": []
+          },
+          {
+            "name": "solana_known_facts",
+            "passed": true,
+            "details": []
+          },
+          {
+            "name": "ui_truthfulness",
+            "passed": true,
+            "details": []
+          },
+          {
+            "name": "action_schema",
+            "passed": true,
+            "details": []
+          },
+          {
+            "name": "action_grounding",
+            "passed": true,
+            "details": []
+          },
+          {
+            "name": "swap_contract",
+            "passed": true,
+            "details": []
+          }
+        ]
+      },
+      "judge": null,
+      "judge_error": null,
+      "lattice_score": null,
+      "noa_quality_score": null,
+      "qualified_score": null
+    }
+  ]
+}

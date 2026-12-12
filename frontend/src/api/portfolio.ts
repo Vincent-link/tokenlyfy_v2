@@ -1,4 +1,6 @@
-import { apiGet } from './client';
+import { apiGet, apiPost } from './client';
+
+export type WalletSyncStatus = 'fresh' | 'cached' | 'partial' | 'error' | 'empty';
 
 /** 与后端 serialize_portfolio_token_rows 对齐 */
 export interface PortfolioTokenRow {
@@ -14,6 +16,7 @@ export interface PortfolioTokenRow {
 /** 与后端 PortfolioPosition 对齐 */
 export interface PortfolioPositionRow {
   kind?: string;
+  account_address?: string;
   title?: string;
   subtitle?: string;
   amount_human?: string;
@@ -22,6 +25,14 @@ export interface PortfolioPositionRow {
   usd_estimate?: string | null;
   apy_percent?: string | null;
   status?: string;
+  account_balance_raw?: string;
+  delegated_amount_raw?: string;
+  rent_reserve_raw?: string;
+  status_is_estimated?: boolean;
+  staker_authority?: string;
+  withdrawer_authority?: string;
+  can_deactivate?: boolean;
+  can_withdraw?: boolean;
 }
 
 export interface WalletPortfolioResponse {
@@ -36,22 +47,30 @@ export interface WalletPortfolioResponse {
   by_chain_positions?: Record<string, PortfolioPositionRow[]>;
   errors?: string[];
   synced_at?: string | null;
+  /** Snapshot timestamp. Unlike request time, this tells users how old the displayed data is. */
+  as_of?: string | null;
   from_cache?: boolean;
+  sync_status?: WalletSyncStatus;
+  coverage?: {
+    connection_count: number;
+    chain_count: number;
+    error_count: number;
+  };
   error?: string;
 }
 
 export function getWalletPortfolio(
-  userId: string,
-  options?: { refresh?: boolean },
+  _userId: string,
+  options?: { refresh?: boolean; signal?: AbortSignal; timeoutMs?: number },
 ): Promise<WalletPortfolioResponse> {
   const refresh = options?.refresh !== false;
   return apiGet<WalletPortfolioResponse>(
     '/wallet/portfolio',
     {
-      user_id: userId,
       refresh: refresh ? 1 : 0,
     },
-    { 'x-user-id': userId },
+    undefined,
+    { signal: options?.signal, timeoutMs: options?.timeoutMs },
   );
 }
 
@@ -87,18 +106,62 @@ export interface PortfolioTokenAnalytics {
   pnl_percent?: number | null;
 }
 
+export type PortfolioPnlCoverage = 'complete' | 'partial' | 'unknown';
+
+export interface PortfolioNetworkFees {
+  paid_sol: number;
+  priced_usd: number;
+  total_usd: number | null;
+  unknown_count: number;
+  unpriced_count: number;
+  unknown_basis_count: number;
+  paid_count: number;
+  disposal_pnl_usd: number;
+  known_cost_usd?: number;
+  estimated_price_count?: number;
+  coverage: PortfolioPnlCoverage;
+}
+
+export interface PortfolioClosedPosition {
+  mint: string;
+  symbol: string;
+  realized_pnl_usd: number;
+}
+
 export interface PortfolioAnalytics {
   method: 'weighted_average';
   history_transaction_count: number;
   history_complete: boolean;
   disclaimer: string;
+  enrichment?: {
+    pending_fee_count: number;
+    pending_price_count: number;
+    unavailable_price_count: number;
+    manual_cost_count: number;
+    price_source: string;
+  };
+  coverage?: {
+    synced_count: number;
+    oldest_block_time?: number | null;
+    updated_at?: string | null;
+    enriched_count: number;
+    analytics_count: number;
+    returned_count: number;
+    offset: number;
+  };
   summary: {
+    /** Gross realized P&L across identified disposals, including closed positions. */
     realized_pnl_usd: number;
     unrealized_pnl_usd: number;
+    net_pnl_usd?: number | null;
+    net_pnl_status?: PortfolioPnlCoverage;
+    known_net_pnl_usd?: number | null;
     known_cost_position_value_usd: number;
     noa_assisted_position_value_usd: number;
     external_position_value_usd: number;
   };
+  fees?: PortfolioNetworkFees;
+  closed_positions?: PortfolioClosedPosition[];
   tokens: PortfolioTokenAnalytics[];
 }
 
@@ -108,18 +171,54 @@ export interface WalletActivitiesResponse {
   address?: string | null;
   activities?: WalletActivityRow[];
   analytics?: PortfolioAnalytics;
+  sync?: {
+    history_complete: boolean;
+    synced_count: number;
+    newest_signature?: string | null;
+    oldest_signature?: string | null;
+    oldest_block_time?: number | null;
+    updated_at?: string | null;
+    last_error?: string | null;
+  };
+  sync_warning?: string;
+  from_cache?: boolean;
+  as_of?: string | null;
+  sync_status?: WalletSyncStatus;
   error?: string;
 }
 
 export function getWalletActivities(
-  userId: string,
+  _userId: string,
   limit = 20,
-  options?: { signal?: AbortSignal },
+  options?: { signal?: AbortSignal; offset?: number; backfill?: boolean; completeHistory?: boolean },
 ): Promise<WalletActivitiesResponse> {
   return apiGet<WalletActivitiesResponse>(
     '/wallet/activities',
-    { user_id: userId, limit },
-    { 'x-user-id': userId },
+    {
+      limit,
+      offset: options?.offset ?? 0,
+      backfill: options?.backfill ? 1 : 0,
+      complete_history: options?.completeHistory ? 1 : 0,
+    },
+    undefined,
     options,
   );
+}
+
+export interface CostBasisItem {
+  signature: string;
+  mint: string;
+  symbol: string;
+  quantity: string;
+  time?: string | null;
+  cost_usd?: string | null;
+  note: string;
+}
+
+export function getCostBasisItems() {
+  return apiGet<{ ok: boolean; items: CostBasisItem[] }>('/wallet/cost-basis');
+}
+
+export function saveCostBasis(item: { signature: string; mint: string; cost_usd: string | null; note: string }) {
+  return apiPost<{ ok: boolean }>('/wallet/cost-basis', item);
 }

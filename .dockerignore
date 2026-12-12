@@ -11,3 +11,8 @@ memory_data/*.db
 memory_data/*.db-*
 profile.stats
 nohup.out
+
+legacy
+tests
+evals
+artifacts

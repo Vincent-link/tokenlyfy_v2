@@ -5,6 +5,11 @@ import {
   type DiscoveryCandidate,
 } from '../api/swap';
 import { getDiscoveryQuoteAction } from '../lib/discoveryQuote';
+import {
+  DISCOVERY_BROWSER_TIMEOUT_MS,
+  friendlyDiscoveryError,
+} from '../lib/discoveryRequestPolicy';
+import { createTimedAbortController } from '../lib/timedAbortController';
 
 type Category = 'toporganicscore' | 'toptraded' | 'toptrending';
 
@@ -29,15 +34,19 @@ export function AssetDiscoveryPage() {
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<DiscoveryCandidate | null>(null);
   const [loadedAt, setLoadedAt] = useState<Date | null>(null);
+  const [reloadRevision, setReloadRevision] = useState(0);
   const selectedQuote = selected
     ? getDiscoveryQuoteAction(selected.token.symbol, selected.token.mint)
     : null;
 
   useEffect(() => {
     let cancelled = false;
+    const request = createTimedAbortController(DISCOVERY_BROWSER_TIMEOUT_MS);
     setLoading(true);
     setError(null);
-    discoverTokens(category, '1h', 12)
+    setItems([]);
+    setSelected(null);
+    discoverTokens(category, '1h', 12, { signal: request.controller.signal })
       .then((result) => {
         if (cancelled) return;
         if (!result.ok) throw new Error(result.error || '候选资产加载失败');
@@ -45,15 +54,25 @@ export function AssetDiscoveryPage() {
         setLoadedAt(new Date());
       })
       .catch((reason) => {
-        if (!cancelled) setError(reason instanceof Error ? reason.message : '候选资产加载失败');
+        if (cancelled) return;
+        const manuallyAborted =
+          reason instanceof DOMException
+          && reason.name === 'AbortError'
+          && !request.didTimeout();
+        if (!manuallyAborted) {
+          setError(friendlyDiscoveryError(reason, request.didTimeout()));
+        }
       })
       .finally(() => {
+        request.clear();
         if (!cancelled) setLoading(false);
       });
     return () => {
       cancelled = true;
+      request.clear();
+      request.controller.abort();
     };
-  }, [category]);
+  }, [category, reloadRevision]);
 
   useEffect(() => {
     if (!selected) return;
@@ -95,10 +114,27 @@ export function AssetDiscoveryPage() {
         {loadedAt ? ` 数据更新于 ${loadedAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}。` : ''}
       </p>
 
-      {loading && <div className="auth-loading">正在计算候选资产…</div>}
-      {error && <p className="wallet-connect-error">{error}</p>}
+      {loading && (
+        <div className="asset-discovery-status" role="status" aria-live="polite">
+          <span className="asset-discovery-spinner" aria-hidden="true" />
+          <strong>正在获取 Jupiter 候选数据</strong>
+          <small>最长等待 {DISCOVERY_BROWSER_TIMEOUT_MS / 1000} 秒，可随时切换筛选条件</small>
+        </div>
+      )}
+      {!loading && error && (
+        <div className="asset-discovery-status is-error" role="alert">
+          <strong>暂时无法加载候选资产</strong>
+          <p>{error}</p>
+          <button type="button" onClick={() => setReloadRevision((value) => value + 1)}>
+            重新加载
+          </button>
+        </div>
+      )}
       {!loading && !error && items.length === 0 && (
-        <div className="auth-loading">当前没有同时通过数据完整性与风控门槛的候选资产。</div>
+        <div className="asset-discovery-status">
+          <strong>当前没有符合条件的候选资产</strong>
+          <small>可以切换其他筛选条件后重新查看。</small>
+        </div>
       )}
 
       <div className="asset-discovery-grid">
@@ -140,8 +176,8 @@ export function AssetDiscoveryPage() {
                 查看详情
               </button>
               {quoteAction && (
-                <Link to="/chat" state={{ draftMessage: quoteAction.draftMessage }}>
-                  获取报价
+                <Link to="/chat" state={quoteAction}>
+                  {quoteAction.label}
                 </Link>
               )}
               <span title={token.mint}>{token.mint.slice(0, 4)}…{token.mint.slice(-4)}</span>
@@ -212,7 +248,8 @@ export function AssetDiscoveryPage() {
                 className="btn-primary-sm"
                 to="/chat"
                 state={{
-                  draftMessage: `请根据链上数据分析 ${selected.token.symbol}（mint: ${selected.token.mint}）的技术、流动性和市场风险`,
+                  draftMessage: `请根据链上数据分析 ${selected.token.symbol} 的技术、流动性和市场风险`,
+                  selected_assets: [{ chain: "solana", symbol: selected.token.symbol, mint: selected.token.mint }],
                 }}
               >
                 让 Agent 深入分析
@@ -221,7 +258,7 @@ export function AssetDiscoveryPage() {
                 <Link
                   className="asset-detail-quote"
                   to="/chat"
-                  state={{ draftMessage: selectedQuote.draftMessage }}
+                  state={selectedQuote}
                 >
                   {selectedQuote.label}
                 </Link>

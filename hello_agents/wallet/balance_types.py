@@ -8,6 +8,14 @@ from typing import List, Dict, Any, Optional
 from pydantic import BaseModel, Field
 
 
+def mask_wallet_address(address: str) -> str:
+    """Return a non-reversible display label without exposing a full wallet address."""
+    value = (address or "").strip()
+    if len(value) < 16:
+        return "已连接钱包"
+    return f"{value[:4]}…{value[-4:]}"
+
+
 class ChainId(str, Enum):
     """链标识：CAIP-2 风格（eip155:chain_id）或 solana"""
     SOLANA = "solana"
@@ -62,6 +70,9 @@ class TokenBalance(BaseModel):
 class PortfolioPosition(BaseModel):
     """链上仓位（原生质押、流动性质押等）"""
     kind: str = Field(default="staking", description="staking | liquid | other")
+    account_address: str = Field(
+        default="", description="仓位账户地址；原生质押时为 stake account"
+    )
     title: str = Field(default="SOL", description="主标题符号")
     subtitle: str = Field(default="", description="副标题，如 Solana · 质押")
     amount_raw: str = Field(default="", description="最小单位数量")
@@ -70,6 +81,16 @@ class PortfolioPosition(BaseModel):
     usd_estimate: Optional[str] = Field(default=None, description="美元估值")
     apy_percent: Optional[str] = Field(default=None, description="年化收益率，如 5.57")
     status: str = Field(default="", description="active / Inactive 等")
+    account_balance_raw: str = Field(
+        default="", description="仓位账户总 lamports；Inactive 时用于展示可提取余额"
+    )
+    delegated_amount_raw: str = Field(default="", description="委托记录数量，不等于当前有效质押或账户总余额")
+    rent_reserve_raw: str = Field(default="", description="账户租金储备 lamports")
+    status_is_estimated: bool = Field(default=False, description="状态仅由 epoch 推断，操作前需模拟核实")
+    staker_authority: str = Field(default="", description="原生质押的 staker authority")
+    withdrawer_authority: str = Field(default="", description="原生质押的 withdrawer authority")
+    can_deactivate: bool = Field(default=False, description="当前钱包是否有解除质押权限")
+    can_withdraw: bool = Field(default=False, description="当前钱包是否有提取权限")
 
 
 class ChainBalance(BaseModel):
@@ -86,7 +107,7 @@ class ChainBalance(BaseModel):
     def to_summary(self, max_tokens: int = 40) -> str:
         """简短摘要，供 Agent/前端展示"""
         lines = [
-            f"[{self.chain_id.value}] {self.address[:8]}...{self.address[-6:]}",
+            f"[{self.chain_id.value}] {mask_wallet_address(self.address)}",
         ]
         nat = f"  原生: {self.native.amount_human} {self.native.symbol}"
         if self.native.usd_estimate:
@@ -139,7 +160,10 @@ class AggregatedBalance(BaseModel):
             if bal:
                 parts.append(bal.to_summary())
             else:
-                parts.append(f"[{conn.chain_id.value}] {conn.address}: 未获取到余额")
+                parts.append(
+                    f"[{conn.chain_id.value}] {mask_wallet_address(conn.address)}: "
+                    "未获取到余额"
+                )
         if self.errors:
             parts.append("错误: " + "; ".join(self.errors[:5]))
         return "\n\n".join(parts) if parts else "无连接"

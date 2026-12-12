@@ -1,12 +1,43 @@
 """工具注册表 - HelloAgents原生工具系统"""
 
-import json
 import logging
 import os
 from typing import Optional, Any, Callable, Dict, List
 
-_logger = logging.getLogger(__name__)
 from .base import Tool
+
+_logger = logging.getLogger(__name__)
+
+
+def _audit_log_enabled() -> bool:
+    """Return whether privacy-preserving tool audit events are enabled."""
+
+    return os.getenv("TRADING_AUDIT_LOG", "0").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
+
+
+def _audit_value_type(value: Any) -> str:
+    """Describe only a value's JSON-like type, never its content."""
+
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "boolean"
+    if isinstance(value, int):
+        return "integer"
+    if isinstance(value, float):
+        return "number"
+    if isinstance(value, str):
+        return "string"
+    if isinstance(value, dict):
+        return "object"
+    if isinstance(value, (list, tuple, set)):
+        return "array"
+    return "unknown"
 
 
 def _map_parameter_type(param_type: str) -> str:
@@ -121,12 +152,13 @@ class ToolRegistry:
             工具执行结果字符串
         """
         name = name.strip().strip("`")
-        if os.getenv("TRADING_AUDIT_LOG", "1").lower() not in ("0", "false", "no"):
-            try:
-                preview = json.dumps(arguments, ensure_ascii=False)[:800]
-            except Exception:
-                preview = str(arguments)[:800]
-            _logger.info("tool_execute name=%s args_preview=%s", name, preview)
+        if _audit_log_enabled():
+            audit_name = name if name in self._tools or name in self._functions else "<unknown>"
+            _logger.info(
+                "tool_execute name=%s argument_shape=%s",
+                audit_name,
+                self._audit_argument_shape(name, arguments),
+            )
         if name in self._tools:
             tool = self._tools[name]
             try:
@@ -135,13 +167,13 @@ class ToolRegistry:
                 if isinstance(result, str) and result.lstrip().startswith("错误"):
                     _logger.warning("tool_execute_failed name=%s result_type=declared_error", name)
                 return result
-            except Exception as e:
+            except Exception as exc:
                 _logger.warning(
                     "tool_execute_failed name=%s exception_type=%s",
                     name,
-                    type(e).__name__,
+                    type(exc).__name__,
                 )
-                return f"错误：执行工具 '{name}' 时发生异常: {str(e)}"
+                return f"错误：执行工具 '{name}' 时发生内部异常，请稍后重试"
         if name in self._functions:
             func = self._functions[name]["func"]
             try:
@@ -150,14 +182,48 @@ class ToolRegistry:
                 if isinstance(result, str) and result.lstrip().startswith("错误"):
                     _logger.warning("tool_execute_failed name=%s result_type=declared_error", name)
                 return result
-            except Exception as e:
+            except Exception as exc:
                 _logger.warning(
                     "tool_execute_failed name=%s exception_type=%s",
                     name,
-                    type(e).__name__,
+                    type(exc).__name__,
                 )
-                return f"错误：执行工具 '{name}' 时发生异常: {str(e)}"
+                return f"错误：执行工具 '{name}' 时发生内部异常，请稍后重试"
         return f"错误：未找到名为 '{name}' 的工具。"
+
+    def _audit_argument_shape(self, tool_name: str, arguments: Dict[str, Any]) -> str:
+        """Return declared argument names and types without logging any values.
+
+        Parameter names come from developer-controlled tool schemas. Undeclared
+        keys are deliberately collapsed so a model or caller cannot smuggle a
+        query, wallet address, or other user data into log output as a key.
+        """
+
+        declared: set[str] = set()
+        tool = self._tools.get(tool_name)
+        if tool is not None:
+            try:
+                declared = {str(parameter.name) for parameter in tool.get_parameters()}
+            except Exception:
+                declared = set()
+        elif tool_name in self._functions:
+            declared = {"input"}
+
+        parts = [
+            f"{key}:{_audit_value_type(arguments[key])}"
+            for key in sorted(declared.intersection(arguments))
+        ]
+        undeclared_types: Dict[str, int] = {}
+        for key, value in arguments.items():
+            if key in declared:
+                continue
+            value_type = _audit_value_type(value)
+            undeclared_types[value_type] = undeclared_types.get(value_type, 0) + 1
+        parts.extend(
+            f"<undeclared_{value_type}>:{count}"
+            for value_type, count in sorted(undeclared_types.items())
+        )
+        return ",".join(parts) if parts else "<none>"
 
     def _convert_parameter_types(self, tool_name: str, param_dict: Dict[str, Any]) -> Dict[str, Any]:
         """根据工具参数定义转换类型"""

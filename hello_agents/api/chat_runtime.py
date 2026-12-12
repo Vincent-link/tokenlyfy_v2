@@ -1,0 +1,341 @@
+"""Reliability and abuse-control primitives for the trading chat endpoints.
+
+This module deliberately has no FastAPI dependency.  Keeping the policies small
+and framework-neutral makes them cheap to unit test and prevents the streaming
+route from growing another set of subtly different limits.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import ipaddress
+import json
+import os
+import threading
+import uuid
+from dataclasses import dataclass
+from typing import Any, Dict, Optional
+
+
+def _bounded_env_int(name: str, default: int, minimum: int, maximum: int) -> int:
+    try:
+        value = int(os.getenv(name, str(default)))
+    except (TypeError, ValueError):
+        value = default
+    return max(minimum, min(maximum, value))
+
+
+def _bounded_env_float(
+    name: str, default: float, minimum: float, maximum: float
+) -> float:
+    try:
+        value = float(os.getenv(name, str(default)))
+    except (TypeError, ValueError):
+        value = default
+    return max(minimum, min(maximum, value))
+
+
+@dataclass(frozen=True)
+class ChatRuntimeConfig:
+    """Validated limits used by both regular and streaming chat requests."""
+
+    max_message_bytes: int = 8 * 1024
+    max_body_bytes: int = 16 * 1024
+    deadline_seconds: float = 90.0
+    queue_capacity: int = 128
+    heartbeat_seconds: float = 8.0
+    user_rate_limit: int = 20
+    ip_rate_limit: int = 60
+    rate_window_seconds: int = 60
+    trusted_proxy_cidrs: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class ExpensiveEndpointRateLimitConfig:
+    """Validated budgets for authenticated RPC/LLM-backed read endpoints.
+
+    Cache-only reads deliberately do not consume these budgets.  The limits are
+    evaluated for both the authenticated user and resolved client IP so one
+    wallet cannot fan out through many addresses and one caller cannot rotate
+    wallets to bypass upstream-cost controls.
+    """
+
+    window_seconds: int = 60
+    portfolio_refresh_user: int = 6
+    portfolio_refresh_ip: int = 30
+    activities_sync_user: int = 8
+    activities_sync_ip: int = 40
+    activities_backfill_user: int = 2
+    activities_backfill_ip: int = 10
+    recommended_generation_user: int = 4
+    recommended_generation_ip: int = 20
+
+
+def load_expensive_endpoint_rate_limit_config() -> ExpensiveEndpointRateLimitConfig:
+    """Load endpoint budgets with conservative, non-disableable bounds."""
+
+    return ExpensiveEndpointRateLimitConfig(
+        window_seconds=_bounded_env_int(
+            "EXPENSIVE_ENDPOINT_RATE_WINDOW_SECONDS", 60, 10, 3600
+        ),
+        portfolio_refresh_user=_bounded_env_int(
+            "WALLET_PORTFOLIO_REFRESH_RATE_LIMIT_USER", 6, 1, 120
+        ),
+        portfolio_refresh_ip=_bounded_env_int(
+            "WALLET_PORTFOLIO_REFRESH_RATE_LIMIT_IP", 30, 1, 500
+        ),
+        activities_sync_user=_bounded_env_int(
+            "WALLET_ACTIVITIES_SYNC_RATE_LIMIT_USER", 8, 1, 120
+        ),
+        activities_sync_ip=_bounded_env_int(
+            "WALLET_ACTIVITIES_SYNC_RATE_LIMIT_IP", 40, 1, 500
+        ),
+        activities_backfill_user=_bounded_env_int(
+            "WALLET_ACTIVITIES_BACKFILL_RATE_LIMIT_USER", 2, 1, 30
+        ),
+        activities_backfill_ip=_bounded_env_int(
+            "WALLET_ACTIVITIES_BACKFILL_RATE_LIMIT_IP", 10, 1, 120
+        ),
+        recommended_generation_user=_bounded_env_int(
+            "RECOMMENDED_PROMPTS_GENERATION_RATE_LIMIT_USER", 4, 1, 60
+        ),
+        recommended_generation_ip=_bounded_env_int(
+            "RECOMMENDED_PROMPTS_GENERATION_RATE_LIMIT_IP", 20, 1, 240
+        ),
+    )
+
+
+def load_chat_runtime_config() -> ChatRuntimeConfig:
+    max_message_bytes = _bounded_env_int(
+        "TRADING_CHAT_MAX_MESSAGE_BYTES", 8 * 1024, 1024, 32 * 1024
+    )
+    max_body_bytes = _bounded_env_int(
+        "TRADING_CHAT_MAX_BODY_BYTES", 16 * 1024, 4 * 1024, 64 * 1024
+    )
+    # The envelope must always be able to hold the message plus small JSON
+    # metadata such as user_id and session_id.
+    max_body_bytes = max(max_body_bytes, max_message_bytes + 1024)
+    trusted_proxy_cidrs = tuple(
+        value.strip()
+        for value in os.getenv("TRUSTED_PROXY_CIDRS", "").split(",")
+        if value.strip()
+    )
+    return ChatRuntimeConfig(
+        max_message_bytes=max_message_bytes,
+        max_body_bytes=max_body_bytes,
+        deadline_seconds=_bounded_env_float(
+            "TRADING_CHAT_DEADLINE_SECONDS", 90.0, 5.0, 180.0
+        ),
+        queue_capacity=_bounded_env_int(
+            "TRADING_CHAT_STREAM_QUEUE_CAPACITY", 128, 16, 512
+        ),
+        # Eight seconds is the operational target.  Never allow configuration
+        # to make proxy keepalive less frequent than every eight seconds.
+        heartbeat_seconds=_bounded_env_float(
+            "TRADING_CHAT_HEARTBEAT_SECONDS", 8.0, 3.0, 8.0
+        ),
+        user_rate_limit=_bounded_env_int(
+            "TRADING_CHAT_RATE_LIMIT_USER", 20, 1, 600
+        ),
+        ip_rate_limit=_bounded_env_int(
+            "TRADING_CHAT_RATE_LIMIT_IP", 60, 1, 2000
+        ),
+        rate_window_seconds=_bounded_env_int(
+            "TRADING_CHAT_RATE_WINDOW_SECONDS", 60, 10, 3600
+        ),
+        trusted_proxy_cidrs=trusted_proxy_cidrs,
+    )
+
+
+def client_ip_for_rate_limit(request: Any, config: ChatRuntimeConfig) -> str:
+    """Resolve a client IP without trusting caller-controlled forwarding headers.
+
+    ``X-Real-IP`` is accepted only when the socket peer belongs to an explicitly
+    configured proxy network.  The bundled nginx overwrites that header, so an
+    Internet client cannot prepend a forged address.
+    """
+
+    peer_raw = str(
+        getattr(getattr(request, "client", None), "host", "unknown") or "unknown"
+    ).strip()
+    try:
+        peer_ip = ipaddress.ip_address(peer_raw)
+    except ValueError:
+        return peer_raw or "unknown"
+
+    trusted_networks = []
+    for cidr in config.trusted_proxy_cidrs:
+        try:
+            trusted_networks.append(ipaddress.ip_network(cidr, strict=False))
+        except ValueError:
+            # A typo must fail closed: it never grants trust to a broader range.
+            continue
+    if not any(peer_ip in network for network in trusted_networks):
+        return peer_ip.compressed
+
+    forwarded = str(request.headers.get("x-real-ip") or "").strip()
+    try:
+        return ipaddress.ip_address(forwarded).compressed
+    except ValueError:
+        return peer_ip.compressed
+
+
+class ChatRequestProblem(Exception):
+    """A safe, structured request error that may be returned to the client."""
+
+    def __init__(self, status_code: int, code: str, message: str) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.code = code
+        self.message = message
+
+    def payload(self) -> Dict[str, Any]:
+        return {"ok": False, "code": self.code, "error": self.message}
+
+
+async def read_limited_json(request: Any, config: ChatRuntimeConfig) -> Dict[str, Any]:
+    """Read one JSON object without accepting an unbounded chunked body."""
+
+    content_length = str(request.headers.get("content-length") or "").strip()
+    if content_length:
+        try:
+            declared_size = int(content_length)
+        except ValueError as exc:
+            raise ChatRequestProblem(
+                400, "INVALID_CONTENT_LENGTH", "请求长度信息无效"
+            ) from exc
+        if declared_size < 0:
+            raise ChatRequestProblem(
+                400, "INVALID_CONTENT_LENGTH", "请求长度信息无效"
+            )
+        if declared_size > config.max_body_bytes:
+            raise ChatRequestProblem(
+                413,
+                "CHAT_BODY_TOO_LARGE",
+                f"请求内容过长，最大允许 {config.max_body_bytes} 字节",
+            )
+
+    payload = bytearray()
+    try:
+        async for chunk in request.stream():
+            if not chunk:
+                continue
+            if len(payload) + len(chunk) > config.max_body_bytes:
+                raise ChatRequestProblem(
+                    413,
+                    "CHAT_BODY_TOO_LARGE",
+                    f"请求内容过长，最大允许 {config.max_body_bytes} 字节",
+                )
+            payload.extend(chunk)
+    except ChatRequestProblem:
+        raise
+    except Exception as exc:
+        raise ChatRequestProblem(400, "INVALID_JSON", "请求正文无法读取") from exc
+
+    try:
+        decoded = json.loads(bytes(payload))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ChatRequestProblem(400, "INVALID_JSON", "请求正文必须是有效 JSON") from exc
+    if not isinstance(decoded, dict):
+        raise ChatRequestProblem(400, "INVALID_JSON", "请求正文必须是 JSON 对象")
+    return decoded
+
+
+def required_message(body: Dict[str, Any], config: ChatRuntimeConfig) -> str:
+    raw = body.get("message")
+    if not isinstance(raw, str) or not raw.strip():
+        raise ChatRequestProblem(400, "MESSAGE_REQUIRED", "缺少 message")
+    message = raw.strip()
+    if len(message.encode("utf-8")) > config.max_message_bytes:
+        raise ChatRequestProblem(
+            413,
+            "CHAT_MESSAGE_TOO_LONG",
+            f"消息过长，最大允许 {config.max_message_bytes} 字节",
+        )
+    return message
+
+
+def optional_text(body: Dict[str, Any], field: str, *, max_bytes: int = 512) -> str:
+    raw = body.get(field)
+    if raw is None or raw == "":
+        return ""
+    if not isinstance(raw, str):
+        raise ChatRequestProblem(400, "INVALID_FIELD", f"{field} 必须是字符串")
+    value = raw.strip()
+    if len(value.encode("utf-8")) > max_bytes:
+        raise ChatRequestProblem(400, "INVALID_FIELD", f"{field} 过长")
+    return value
+
+
+class SessionTurnRegistry:
+    """Reject overlapping turns for one session in this API process.
+
+    The production compose topology intentionally runs one API process.  The
+    token guards against an old request accidentally releasing a newer turn.
+    """
+
+    def __init__(self) -> None:
+        self._active: Dict[str, str] = {}
+        self._lock = threading.Lock()
+
+    def acquire(self, session_id: str) -> Optional[str]:
+        token = uuid.uuid4().hex
+        with self._lock:
+            if session_id in self._active:
+                return None
+            self._active[session_id] = token
+        return token
+
+    def release(self, session_id: str, token: str) -> None:
+        with self._lock:
+            if self._active.get(session_id) == token:
+                self._active.pop(session_id, None)
+
+
+class BoundedEventBuffer:
+    """Non-blocking bounded queue for browser-facing stream events."""
+
+    def __init__(self, capacity: int) -> None:
+        self.queue: asyncio.Queue[Dict[str, Any]] = asyncio.Queue(maxsize=capacity)
+        self.closed = False
+
+    def offer(self, event: Dict[str, Any]) -> bool:
+        if self.closed:
+            return False
+        try:
+            self.queue.put_nowait(event)
+            return True
+        except asyncio.QueueFull:
+            return False
+
+    def close_with(self, event: Dict[str, Any]) -> None:
+        """Always make room for the terminal event so consumers cannot hang."""
+
+        if self.closed:
+            return
+        self.closed = True
+        while True:
+            try:
+                self.queue.put_nowait(event)
+                return
+            except asyncio.QueueFull:
+                try:
+                    self.queue.get_nowait()
+                except asyncio.QueueEmpty:  # pragma: no cover - defensive race guard
+                    return
+
+
+def public_chat_error(exc: BaseException) -> Dict[str, Any]:
+    """Return a stable public error contract without leaking exception text."""
+
+    if isinstance(exc, (asyncio.TimeoutError, TimeoutError)):
+        return {
+            "type": "error",
+            "code": "CHAT_TIMEOUT",
+            "error": "请求处理超时，请稍后重试",
+        }
+    return {
+        "type": "error",
+        "code": "CHAT_SERVICE_UNAVAILABLE",
+        "error": "对话服务暂时不可用，请稍后重试",
+    }

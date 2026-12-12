@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from .chat_assets import message_with_asset_context, selected_assets_from_meta
+
 import json
 import os
 import re
@@ -195,6 +197,19 @@ def prepare_session_context(
     """Select recent messages and persist a rolling summary for messages that fell out."""
     budget = ContextBudgetManager.for_model(model_id).allocate()
     rows = storage.list_messages(session_id)
+    # 旧会话可能把模型生成的“下一步你可以”菜单持久化在正文中。菜单不是
+    # 会话事实，也不能再次进入模型上下文，否则占位符动作会递归污染后续回答。
+    from .trading_chat_ui import strip_inline_action_section
+
+    rows = [
+        {
+            **row,
+            "content": strip_inline_action_section(str(row.get("content") or "")),
+        }
+        if str(row.get("role") or "") == "assistant"
+        else row
+        for row in rows
+    ]
     older, recent = select_recent_messages(rows, budget.recent_messages)
     current = storage.get_session_summary(session_id) or {}
     summarized_through = int(current.get("summarized_through_message_id") or 0)
@@ -217,7 +232,15 @@ def prepare_session_context(
             token_count=estimate_tokens(summary),
         )
     return {
-        "messages": [{"role": row["role"], "content": row["content"]} for row in recent],
+        "messages": [{"role": row["role"], "content": message_with_asset_context(
+            row["content"], selected_assets_from_meta(row.get("meta")) if row["role"] == "user" else [],
+        )} for row in recent],
+        # Action selection needs entity references and recent action IDs, kept
+        # separate from the primary model's plain-text conversation history.
+        "action_history": [
+            {key: row[key] for key in ("role", "content", "meta", "created_at") if key in row}
+            for row in recent[-8:]
+        ],
         "summary": summary,
         "state": state,
         "budget": budget.to_dict(),

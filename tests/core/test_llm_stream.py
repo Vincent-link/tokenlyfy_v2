@@ -1,6 +1,9 @@
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
+import pytest
+
+from hello_agents.core.exceptions import HelloAgentsException
 from hello_agents.core.llm import HelloAgentsLLM
 
 
@@ -67,3 +70,57 @@ def test_native_tool_stream_reassembles_incremental_tool_call():
     assert call.id == "call_1"
     assert call.function.name == "get_balance"
     assert call.function.arguments == '{"input":"solana"}'
+
+
+def test_explicit_dashscope_base_url_wins_over_other_provider_keys(monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "openai-key")
+    monkeypatch.setenv("DASHSCOPE_API_KEY", "dashscope-key")
+    monkeypatch.setenv("LLM_BASE_URL", "https://dashscope.aliyuncs.com/compatible-mode/v1")
+
+    llm = HelloAgentsLLM(model="qwen-plus")
+
+    assert llm.provider == "qwen"
+    assert llm.api_key == "dashscope-key"
+
+
+@pytest.mark.parametrize(
+    ("provider_message", "public_category"),
+    [
+        ("401 invalid API key at https://provider.invalid/?secret=abc", "authentication failed"),
+        ("429 quota exceeded; token=abc", "quota or rate limit"),
+        ("request timed out at private endpoint", "request timeout"),
+        ("transport exploded: private-response-body", "provider unavailable"),
+    ],
+)
+def test_invoke_message_sanitizes_provider_failures(
+    caplog,
+    provider_message,
+    public_category,
+):
+    llm = _llm_with_stream([])
+    llm._client.chat.completions.create.side_effect = RuntimeError(provider_message)
+
+    with caplog.at_level("WARNING", logger="hello_agents.core.llm"):
+        with pytest.raises(HelloAgentsException) as caught:
+            llm.invoke_message([{"role": "user", "content": "hi"}])
+
+    public_message = str(caught.value)
+    log_messages = "\n".join(record.getMessage() for record in caplog.records)
+    assert public_category in public_message
+    assert provider_message not in public_message
+    assert "private-response-body" not in log_messages
+    assert "secret=abc" not in log_messages
+    assert "token=abc" not in log_messages
+    assert "exception_type=RuntimeError" in log_messages
+
+
+def test_native_stream_sanitizes_provider_failure():
+    llm = _llm_with_stream([])
+    sentinel = "https://provider.invalid/private?key=never-log"
+    llm._client.chat.completions.create.side_effect = RuntimeError(sentinel)
+
+    with pytest.raises(HelloAgentsException) as caught:
+        llm.invoke_message_stream([{"role": "user", "content": "hi"}])
+
+    assert str(caught.value) == "LLM流式调用失败: provider unavailable"
+    assert sentinel not in str(caught.value)

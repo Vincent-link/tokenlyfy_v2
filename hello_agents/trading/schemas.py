@@ -1,4 +1,4 @@
-"""交易助手工具 OpenAI 格式 schema（get_balance、preview_tx、request_sign）
+"""交易助手只读工具的 OpenAI 格式 schema（get_balance、preview_tx）
 以及 Phase 1 兑换意图（swap intent）结构化字段。
 """
 
@@ -62,20 +62,6 @@ PREVIEW_TX_SCHEMA: Dict[str, Any] = {
     },
 }
 
-REQUEST_SIGN_SCHEMA: Dict[str, Any] = {
-    "type": "function",
-    "function": {
-        "name": "request_sign",
-        "description": "旧版纯说明能力，不会访问或唤起浏览器钱包，也不会发送签名请求。",
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "message": {"type": "string", "description": "需要用户签名的操作说明，例如：请确认在 Solana 上向 XXX 转账 10 USDC"},
-            },
-            "required": ["message"],
-        },
-    },
-}
 
 # Phase 1–2：结构化兑换意图（非 LLM tool；由后端解析后经 /trading/chat 的 ui 字段下发）
 SWAP_INTENT_SCHEMA: Dict[str, Any] = {
@@ -176,8 +162,3 @@ def normalize_swap_intent(raw: Any) -> Optional[Dict[str, Any]]:
         input_mint=input_mint,
         output_mint=output_mint,
     )
-
-
-def get_trading_tool_schemas() -> List[Dict[str, Any]]:
-    """返回交易助手全部工具的 OpenAI tools 列表"""
-    return [GET_BALANCE_SCHEMA, PREVIEW_TX_SCHEMA, REQUEST_SIGN_SCHEMA]

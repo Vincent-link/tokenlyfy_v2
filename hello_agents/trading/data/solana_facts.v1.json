@@ -1,0 +1,285 @@
+{
+  "schema_version": 1,
+  "content_version": "2026.09.25-v2",
+  "generated_at": "2026-09-25",
+  "description": "Noa 可直接陈述的 Solana 与 Jupiter 协议事实。每条事实都限定产品范围，并记录最近一次来源核验日期。",
+  "facts": [
+    {
+      "id": "solana.token.delegate",
+      "topic": "token_permissions",
+      "statement_zh": "Solana Token Program 和 Token-2022 都支持按 token account 设置普通 delegate；delegate 只能在获批额度内 transfer 或 burn，账户 owner 保留资产所有权并可撤销授权。",
+      "qualifiers_zh": [
+        "每个 token account 同时只能有一个普通 delegate；新授权会替换旧授权。",
+        "额度授权降低暴露范围，但不代表被授权应用、代币或交易本身安全。"
+      ],
+      "scope": [
+        "solana/token-program",
+        "solana/token-2022"
+      ],
+      "keywords": [
+        "delegate",
+        "delegation",
+        "approve",
+        "approval",
+        "revoke",
+        "spend permission",
+        "授权",
+        "委托",
+        "撤销授权",
+        "支付权限"
+      ],
+      "source": {
+        "publisher": "Solana Foundation",
+        "title": "Spend Permissions | Solana",
+        "url": "https://solana.com/docs/payments/advanced-payments/spend-permissions",
+        "product_version": "Solana Token Programs",
+        "lifecycle": "current",
+        "verified_at": "2026-09-07",
+        "review_after_days": 90
+      }
+    },
+    {
+      "id": "solana.token.permanent_delegate",
+      "topic": "token_permissions",
+      "statement_zh": "Token-2022 的 PermanentDelegate 是 mint 级权限，可对该 mint 的任意 token account 授权 transfer 或 burn；token account owner 不能自行撤销这个永久 delegate。",
+      "qualifiers_zh": [
+        "该结论只适用于启用了 PermanentDelegate 扩展的 Token-2022 mint，不能泛化到所有 SPL Token。",
+        "检查代币权限时应读取链上 mint 扩展，不能仅凭名称或符号判断。"
+      ],
+      "scope": [
+        "solana/token-2022/permanent-delegate"
+      ],
+      "keywords": [
+        "permanent delegate",
+        "permanentdelegate",
+        "token-2022",
+        "永久委托",
+        "永久授权"
+      ],
+      "source": {
+        "publisher": "Solana Foundation",
+        "title": "Permanent Delegate | Solana",
+        "url": "https://solana.com/docs/tokens/extensions/permanent-delegate",
+        "product_version": "Token-2022",
+        "lifecycle": "current",
+        "verified_at": "2026-09-07",
+        "review_after_days": 90
+      }
+    },
+    {
+      "id": "solana.confirmation.levels",
+      "topic": "transaction_confirmation",
+      "statement_zh": "Solana 的确认级别按 processed、confirmed、finalized 由弱到强排列；判断交易成功还必须同时确认 status.err 为 null，不能只看到签名或 processed 就宣称最终完成。",
+      "qualifiers_zh": [
+        "确认级别描述集群对交易的观察与承诺强度，不提供固定秒数的最终性保证。",
+        "官方交易确认指南通常建议 RPC 请求使用 confirmed；processed 更新更快但仍有丢弃分叉风险，finalized 承诺更强但通常更慢。",
+        "业务应按风险选择所需级别，并处理交易过期、丢弃分叉、RPC 延迟和失败状态。"
+      ],
+      "scope": [
+        "solana/rpc/transaction-status",
+        "solana/runtime/commitment"
+      ],
+      "keywords": [
+        "processed",
+        "confirmed",
+        "finalized",
+        "confirmation",
+        "finality",
+        "commitment",
+        "确认级别",
+        "最终确认",
+        "最终性",
+        "交易确认"
+      ],
+      "source": {
+        "publisher": "Solana Foundation",
+        "title": "Transaction Confirmation & Expiration | Solana",
+        "url": "https://solana.com/developers/cookbook/transactions/confirmation",
+        "product_version": "Solana RPC",
+        "lifecycle": "current",
+        "verified_at": "2026-09-07",
+        "review_after_days": 90
+      }
+    },
+    {
+      "id": "solana.confirmation.retry",
+      "topic": "transaction_confirmation",
+      "statement_zh": "超时、查不到签名或 processed 不等于交易已失败。核对原签名、确认级别、错误和有效期前，不应另建同额交易。",
+      "qualifiers_zh": [
+        "普通交易使用 RPC 返回的 lastValidBlockHeight 判断有效期；交易消息包含 recent blockhash，而不是 lastValidBlockHeight 指令字段。过期不证明此前从未成交。",
+        "同一已签交易再广播不同于改变 blockhash 或费用后创建新交易；后者不会自动替换或取消原交易。durable nonce 需核对 nonce 账户状态，不能套普通高度规则。",
+        "节点延迟、分叉与历史记录可用性都会影响查询结果；not-found 必须保留为未知，不能直接等同失败。"
+      ],
+      "scope": ["solana/rpc/transaction-status"],
+      "keywords": ["交易超时", "查不到签名", "重试交易", "lastValidBlockHeight", "durable nonce", "重复买入"],
+      "source": {
+        "publisher": "Solana Foundation",
+        "title": "Transaction Confirmation & Expiration | Solana",
+        "url": "https://solana.com/developers/cookbook/transactions/confirmation",
+        "product_version": "Solana RPC",
+        "lifecycle": "current",
+        "verified_at": "2026-09-25",
+        "review_after_days": 60
+      }
+    },
+    {
+      "id": "solana.stake.withdrawal",
+      "topic": "stake_withdrawal",
+      "statement_zh": "解质押冷却、提现权限和锁定期是独立条件。deactivating 不等于已经可提，不能凭下一 epoch 或明天承诺全额提现。",
+      "qualifiers_zh": [
+        "staker authority 与 withdraw authority 可不同；拥有前者不代表拥有提现权限。",
+        "冷却时长取决于集群进度。lockup 要分别核对 epoch 和时间戳；达到指定 epoch 是该条件的边界，不是必须等这个 epoch 结束。"
+      ],
+      "scope": ["solana/stake-program"],
+      "keywords": ["解质押", "deactivating", "lockup", "withdraw authority", "冷却期"],
+      "source": {
+        "publisher": "Solana Foundation",
+        "title": "Stake Accounts | Solana",
+        "url": "https://solana.com/docs/references/staking/stake-accounts",
+        "product_version": "Solana Stake Program",
+        "lifecycle": "current",
+        "verified_at": "2026-09-25",
+        "review_after_days": 60
+      }
+    },
+    {
+      "id": "solana.token.authority_identity",
+      "topic": "token_permissions",
+      "statement_zh": "mint authority、freeze authority 是分别授权增发和冻结的权限地址，不是所有代币持有人；mint 权限与 token account 的 owner/delegate 必须分开检查。",
+      "qualifiers_zh": [
+        "不能从 mint 权限是否关闭推断账户是否有 delegate；缺失字段要标为未知。",
+        "验证标记及权限关闭都不保证资产价格、投资安全或合规性。"
+      ],
+      "scope": ["solana/token-program", "solana/token-2022"],
+      "keywords": ["mint authority", "freeze authority", "增发权限", "冻结权限"],
+      "source": {
+        "publisher": "Solana Foundation",
+        "title": "Set Authority | Solana",
+        "url": "https://solana.com/docs/tokens/basics/set-authority",
+        "product_version": "Solana Token Programs",
+        "lifecycle": "current",
+        "verified_at": "2026-09-25",
+        "review_after_days": 60
+      }
+    },
+    {
+      "id": "solana.transaction.atomicity",
+      "topic": "transaction_execution",
+      "statement_zh": "一笔 Solana 交易中的指令原子执行：任一指令失败会回滚该交易的状态更改，失败仍可能产生网络费。",
+      "qualifiers_zh": [
+        "不要把一次 swap 失败泛化成该笔交易的一部分指令已成交；跨多笔交易的工作流是不同边界。"
+      ],
+      "scope": ["solana/runtime/transaction"],
+      "keywords": ["原子执行", "部分成交", "atomic transaction"],
+      "source": {
+        "publisher": "Solana Foundation",
+        "title": "Transactions | Solana",
+        "url": "https://solana.com/docs/core/transactions",
+        "product_version": "Solana transaction runtime",
+        "lifecycle": "current",
+        "verified_at": "2026-09-25",
+        "review_after_days": 60
+      }
+    },
+    {
+      "id": "solana.transaction.fees",
+      "topic": "transaction_fees",
+      "statement_zh": "Solana 交易费由 SOL 支付，包含基础费和可选的优先费；费用在交易执行前从 fee payer 扣除，交易执行失败也可能产生费用。",
+      "qualifiers_zh": [
+        "创建新账户所需的 lamports 与交易费是不同项目，具体需求取决于交易实际包含的账户和指令。",
+        "不要脱离待签交易和实时费用数据给用户固定 SOL 储备数字。"
+      ],
+      "scope": [
+        "solana/runtime/legacy-transaction",
+        "solana/runtime/v0-transaction"
+      ],
+      "keywords": [
+        "fee",
+        "fees",
+        "gas",
+        "base fee",
+        "priority fee",
+        "prioritization fee",
+        "compute unit",
+        "lamports",
+        "手续费",
+        "网络费",
+        "优先费",
+        "基础费"
+      ],
+      "source": {
+        "publisher": "Solana Foundation",
+        "title": "Fee Structure | Solana",
+        "url": "https://solana.com/docs/core/fees/fee-structure",
+        "product_version": "legacy and v0 transactions",
+        "lifecycle": "current",
+        "verified_at": "2026-09-07",
+        "review_after_days": 60
+      }
+    },
+    {
+      "id": "jupiter.metis-v1.quote-semantics",
+      "topic": "jupiter_quote",
+      "statement_zh": "Jupiter Metis Swap API v1 的 quote 是供后续构建 swap 使用的报价响应，包含输入输出数量、滑点阈值、价格影响、平台费和路由计划等字段；获得 quote 不等于交易已签名、提交或确认。",
+      "qualifiers_zh": [
+        "Metis Swap API v1 已不再积极维护，并已被 Swap V2 取代；这条字段语义只能用于仍在使用 v1 的集成。",
+        "报价具有时效性，最终结果要以重新报价、待签交易内容和链上确认状态为准。"
+      ],
+      "scope": [
+        "jupiter/metis-swap-api-v1/quote"
+      ],
+      "keywords": [
+        "jupiter quote",
+        "metis",
+        "route plan",
+        "out amount",
+        "price impact",
+        "slippage",
+        "jupiter 报价",
+        "路由计划",
+        "价格影响",
+        "滑点"
+      ],
+      "source": {
+        "publisher": "Jupiter",
+        "title": "Get Quote | Jupiter Developers",
+        "url": "https://developers.jup.ag/docs/api-reference/swap/v1/quote",
+        "product_version": "Metis Swap API v1",
+        "lifecycle": "legacy",
+        "verified_at": "2026-09-07",
+        "review_after_days": 45
+      }
+    },
+    {
+      "id": "jupiter.metis-v1.integrator-fees",
+      "topic": "jupiter_fees",
+      "statement_zh": "Jupiter Metis Swap API v1 文档说明其默认不收 Jupiter Swap 协议费，但集成方可以在 quote 设置 platformFeeBps，并在构建 swap 时指定接收费的 feeAccount。",
+      "qualifiers_zh": [
+        "这是 Metis Swap API v1 的产品规则，不能据此声称所有 Jupiter 产品或当前 Swap V2 都没有协议费。",
+        "面向用户展示的实际平台费必须来自本次报价或交易预览，不能仅依赖这条静态事实。"
+      ],
+      "scope": [
+        "jupiter/metis-swap-api-v1/integrator-fees"
+      ],
+      "keywords": [
+        "platform fee",
+        "platformfeebps",
+        "feeaccount",
+        "integrator fee",
+        "jupiter fee",
+        "平台费",
+        "集成费",
+        "协议费"
+      ],
+      "source": {
+        "publisher": "Jupiter",
+        "title": "Add Fees To Swap | Jupiter Developers",
+        "url": "https://developers.jup.ag/docs/swap/v1/add-fees-to-swap",
+        "product_version": "Metis Swap API v1",
+        "lifecycle": "legacy",
+        "verified_at": "2026-09-07",
+        "review_after_days": 45
+      }
+    }
+  ]
+}

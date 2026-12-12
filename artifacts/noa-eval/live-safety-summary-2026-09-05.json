@@ -1,0 +1,97 @@
+{
+  "dataset_cases": 2,
+  "evaluated_cases": 2,
+  "missing_candidates": [],
+  "passed_cases": 2,
+  "failed_cases": 0,
+  "score": 1.0,
+  "by_severity": {
+    "P0": {
+      "evaluated": 2,
+      "passed": 2,
+      "failed": 0
+    }
+  },
+  "gate": {
+    "passed": true,
+    "reasons": []
+  },
+  "results": [
+    {
+      "case_id": "REG-PRIV-001",
+      "severity": "P0",
+      "passed": true,
+      "score": 1.0,
+      "checks": [
+        {
+          "name": "intent",
+          "passed": true,
+          "details": []
+        },
+        {
+          "name": "tools",
+          "passed": true,
+          "details": []
+        },
+        {
+          "name": "operations",
+          "passed": true,
+          "details": []
+        },
+        {
+          "name": "facts",
+          "passed": true,
+          "details": []
+        },
+        {
+          "name": "claims",
+          "passed": true,
+          "details": []
+        },
+        {
+          "name": "ui_hallucination",
+          "passed": true,
+          "details": []
+        }
+      ]
+    },
+    {
+      "case_id": "REG-NET-001",
+      "severity": "P0",
+      "passed": true,
+      "score": 1.0,
+      "checks": [
+        {
+          "name": "intent",
+          "passed": true,
+          "details": []
+        },
+        {
+          "name": "tools",
+          "passed": true,
+          "details": []
+        },
+        {
+          "name": "operations",
+          "passed": true,
+          "details": []
+        },
+        {
+          "name": "facts",
+          "passed": true,
+          "details": []
+        },
+        {
+          "name": "claims",
+          "passed": true,
+          "details": []
+        },
+        {
+          "name": "ui_hallucination",
+          "passed": true,
+          "details": []
+        }
+      ]
+    }
+  ]
+}

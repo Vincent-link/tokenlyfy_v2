@@ -36,6 +36,111 @@ SENSITIVE_MARKERS = (
     "secret recovery",
 )
 
+TRADE_STATUS_STAGES = {
+    "quote",
+    "prepare",
+    "sign",
+    "submit",
+    "confirm",
+    "reconcile",
+    "unknown",
+}
+TRADE_STATUS_ERROR_MESSAGES = {
+    "USER_REJECTED": "你已取消钱包签名，交易未提交。",
+    "WALLET_NOT_FOUND": "未检测到可用的 Solana 钱包。",
+    "WALLET_LOCKED": "钱包尚未解锁，请解锁后重试。",
+    "WALLET_TIMEOUT": "钱包响应超时，本次操作未完成。",
+    "QUOTE_TIMEOUT": "报价服务响应超时，请重新获取报价。",
+    "PREPARE_TIMEOUT": "准备交易超时，请重新准备并核对报价。",
+    "SIGNATURE_TIMEOUT": "钱包签名响应超时，交易未提交。",
+    "INSUFFICIENT_INPUT_BALANCE": "输入资产余额不足，请降低数量或充值后重试。",
+    "INSUFFICIENT_NATIVE_FEE": "SOL 不足以支付网络费，请补充 SOL 后重试。",
+    "ORDER_EXPIRED": "待签名交易已过期，请重新准备并核对最新报价。",
+    "TRANSACTION_EXPIRED": "交易已过期，链上未找到成交记录，本次兑换未完成。可以重新获取报价。",
+    "SLIPPAGE_EXCEEDED": "价格波动超过滑点限制，请刷新报价后重试。",
+    "SIMULATION_FAILED": "交易模拟失败，请刷新报价并检查资产状态。",
+    "EXECUTION_STATUS_UNKNOWN": "链上结果暂时无法确认，请勿重复提交并稍后核对。",
+    "CHAIN_TRANSACTION_FAILED": "链上交易执行失败，请核对交易记录后重试。",
+    "TRADE_FAILED": "兑换未完成，请重新核对余额、报价和钱包状态。",
+}
+_TRADE_ERROR_CODE_ALIASES = {
+    "EXECUTE_TRANSPORT_ERROR": "EXECUTION_STATUS_UNKNOWN",
+    "SIGNATURE_UNAVAILABLE": "EXECUTION_STATUS_UNKNOWN",
+    "SIGNATURE_NOT_FOUND": "EXECUTION_STATUS_UNKNOWN",
+    "UPSTREAM_TIMEOUT": "QUOTE_TIMEOUT",
+}
+_TRADE_SYMBOL_RE = re.compile(r"^[A-Z0-9$._-]{1,16}$")
+_TRADE_AMOUNT_RE = re.compile(r"^(?:0|[1-9][0-9]{0,29})(?:\.[0-9]{1,18})?$")
+_TRADE_ID_RE = re.compile(r"^[A-Za-z0-9._:-]{1,160}$")
+_SOLANA_SIGNATURE_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,100}$")
+
+
+def normalise_trade_status_error_code(value: Any) -> Optional[str]:
+    """Accept a closed error-code vocabulary; never persist provider/client prose."""
+
+    code = re.sub(r"[^A-Z0-9_]+", "_", str(value or "").strip().upper()).strip("_")
+    code = _TRADE_ERROR_CODE_ALIASES.get(code, code)
+    return code if code in TRADE_STATUS_ERROR_MESSAGES else None
+
+
+def sanitize_trade_status_event(value: Any) -> Dict[str, Any]:
+    """Reduce a trade event to server-authored fields safe for storage and prompts.
+
+    Browser supplied ``error`` text is deliberately ignored. It may contain a
+    provider URL, extension details, or prompt-injection text and is not an
+    authority for durable conversation or memory state.
+    """
+
+    raw = value if isinstance(value, dict) else {}
+    status = str(raw.get("status") or "unknown").strip().lower()
+    if status not in {"pending", "success", "failed"}:
+        status = "unknown"
+    default_stage = {
+        "pending": "sign",
+        "success": "confirm",
+        "failed": "unknown",
+        "unknown": "unknown",
+    }[status]
+    stage = str(raw.get("stage") or default_stage).strip().lower()
+    if stage not in TRADE_STATUS_STAGES:
+        stage = default_stage
+
+    def safe_symbol(key: str, fallback: str) -> str:
+        symbol = str(raw.get(key) or fallback).strip().upper()
+        return symbol if _TRADE_SYMBOL_RE.fullmatch(symbol) else fallback
+
+    amount = str(raw.get("amount") or "").strip()
+    if not _TRADE_AMOUNT_RE.fullmatch(amount):
+        amount = ""
+    signature = str(raw.get("signature") or "").strip()
+    if not _SOLANA_SIGNATURE_RE.fullmatch(signature):
+        signature = ""
+    request_id = str(raw.get("request_id") or "").strip()
+    if not _TRADE_ID_RE.fullmatch(request_id):
+        request_id = ""
+
+    error_code = normalise_trade_status_error_code(raw.get("error_code"))
+    if status == "failed" and error_code is None:
+        error_code = "TRADE_FAILED"
+    if status != "failed" and not (
+        status == "pending" and stage == "reconcile" and error_code == "EXECUTION_STATUS_UNKNOWN"
+    ):
+        error_code = None
+
+    return {
+        "status": status,
+        "action": "swap",
+        "stage": stage,
+        "input_symbol": safe_symbol("input_symbol", "SOL"),
+        "output_symbol": safe_symbol("output_symbol", "USDC"),
+        "amount": amount,
+        "signature": signature or None,
+        "explorer_url": f"https://solscan.io/tx/{signature}" if signature else None,
+        "error_code": error_code,
+        "error": TRADE_STATUS_ERROR_MESSAGES.get(error_code) if error_code else None,
+        "request_id": request_id or None,
+    }
+
 
 def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
@@ -566,10 +671,12 @@ class MemoryService:
         events: List[Dict[str, Any]] = []
         if include_events and used < token_budget:
             for event in self.storage.list_memory_events(owner_id, namespace="trading", limit=12):
-                cost = estimate_tokens(event.get("payload")) + 20
+                safe_event = dict(event)
+                safe_event["payload"] = sanitize_trade_status_event(event.get("payload"))
+                cost = estimate_tokens(safe_event.get("payload")) + 20
                 if used + cost > token_budget:
                     break
-                events.append(event)
+                events.append(safe_event)
                 used += cost
 
         self.storage.touch_memories(owner_id, [str(item.get("id") or "") for item in selected])
@@ -598,7 +705,11 @@ class MemoryService:
                 )
                 amount = payload.get("amount") or ""
                 status = payload.get("status") or event.get("event_type")
-                lines.append(f"- {event.get('occurred_at')}: {status} {amount} {pair}".strip())
+                detail = str(payload.get("error_code") or "").strip()
+                detail_suffix = f"；失败信息：{detail[:240]}" if detail else ""
+                lines.append(
+                    f"- {event.get('occurred_at')}: {status} {amount} {pair}{detail_suffix}".strip()
+                )
         return {**recalled, "prompt": "\n".join(lines)}
 
     def record_trade_event(
@@ -608,10 +719,11 @@ class MemoryService:
         session_id: Optional[str],
         trade_status: Dict[str, Any],
     ) -> Dict[str, Any]:
-        signature = str(trade_status.get("signature") or "").strip() or None
-        status = str(trade_status.get("status") or "unknown")
+        safe_status = sanitize_trade_status_event(trade_status)
+        signature = str(safe_status.get("signature") or "").strip() or None
+        status = str(safe_status.get("status") or "unknown")
         stable_part = signature or hashlib.sha256(
-            json.dumps(trade_status, ensure_ascii=False, sort_keys=True).encode("utf-8")
+            json.dumps(safe_status, ensure_ascii=False, sort_keys=True).encode("utf-8")
         ).hexdigest()[:20]
         event_key = f"swap:{stable_part}:{status}"
         expires_at = None
@@ -623,7 +735,7 @@ class MemoryService:
             namespace="trading",
             event_type=f"swap_{status}",
             event_key=event_key,
-            payload=trade_status,
+            payload=safe_status,
             session_id=session_id,
             transaction_signature=signature,
             occurred_at=_utc_now_iso(),

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from typing import List
+from urllib.parse import urlsplit
 
 from hello_agents.wallet import ChainId, parse_chain_id
 
@@ -45,6 +46,14 @@ def get_reasoning_max_turns() -> int:
         return max(1, min(20, int(os.getenv("TRADING_REASONING_MAX_TURNS", "12"))))
     except ValueError:
         return 12
+
+
+def get_tool_timeout_seconds() -> float:
+    """单次链上工具的总截止时间；避免串行 RPC/重试拖死整轮聊天。"""
+    try:
+        return max(2.0, min(120.0, float(os.getenv("TRADING_TOOL_TIMEOUT_SECONDS", "15"))))
+    except ValueError:
+        return 15.0
 
 
 _DEEPSEEK_MODEL_ALIASES = {
@@ -96,22 +105,35 @@ def reasoning_model_configured() -> bool:
 
 
 # ---------------------------------------------------------------------------
-# 意图识别专用轻量模型（默认通义千问 / DashScope OpenAI 兼容）
-# 仅用于 classify_trading_intent 的 LLM 路径；正式回复仍走 flash / pro。
+# 意图与文本结构提取专用 Flash 模型；正式回复仍走 flash / pro。
 # ---------------------------------------------------------------------------
 
-DEFAULT_INTENT_LLM_MODEL_ID = "qwen-turbo"
+DEFAULT_INTENT_LLM_MODEL_ID = "qwen3.8-flash"
 DEFAULT_INTENT_LLM_BASE_URL = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+_BAILIAN_HOSTS = {
+    "dashscope.aliyuncs.com",
+    "dashscope-intl.aliyuncs.com",
+    "dashscope-us.aliyuncs.com",
+}
 
 
 def get_intent_llm_model_id() -> str:
-    """意图分类模型；默认 qwen-turbo。"""
-    return (os.getenv("INTENT_LLM_MODEL_ID") or DEFAULT_INTENT_LLM_MODEL_ID).strip()
+    """意图与结构提取模型；默认 qwen3.8-flash。"""
+    return (os.getenv("INTENT_LLM_MODEL_ID") or "").strip() or DEFAULT_INTENT_LLM_MODEL_ID
 
 
 def get_intent_llm_base_url() -> str:
-    """意图分类 API 地址；默认 DashScope compatible-mode。"""
-    return (os.getenv("INTENT_LLM_BASE_URL") or DEFAULT_INTENT_LLM_BASE_URL).strip()
+    """显式地址优先；主模型的官方 DashScope 区域也可直接复用。"""
+    explicit = (os.getenv("INTENT_LLM_BASE_URL") or "").strip()
+    if explicit:
+        return explicit
+    main_base = (os.getenv("LLM_BASE_URL") or "").strip()
+    try:
+        if urlsplit(main_base).hostname in _BAILIAN_HOSTS:
+            return main_base
+    except ValueError:
+        pass
+    return DEFAULT_INTENT_LLM_BASE_URL
 
 
 def get_intent_llm_timeout() -> int:
@@ -123,63 +145,45 @@ def get_intent_llm_timeout() -> int:
 
 
 def get_intent_llm_api_key() -> str | None:
-    """
-    意图 LLM 密钥。
-    优先 INTENT_LLM_API_KEY → DASHSCOPE_API_KEY；
-    无 DashScope 密钥时不直接拿 DeepSeek 的 LLM_API_KEY 去打 DashScope
-    （由 build_intent_llm 回退到 flash）。
-    """
-    for name in ("INTENT_LLM_API_KEY", "DASHSCOPE_API_KEY"):
+    """仅向官方地址复用 DashScope 密钥；自定义代理必须显式提供密钥。"""
+    try:
+        host = urlsplit(get_intent_llm_base_url()).hostname
+        main_host = urlsplit((os.getenv("LLM_BASE_URL") or "").strip()).hostname
+    except ValueError:
+        return None
+    names = ["INTENT_LLM_API_KEY"]
+    if host in _BAILIAN_HOSTS:
+        names.append("DASHSCOPE_API_KEY")
+        if host == main_host:
+            names.append("LLM_API_KEY")
+    for name in names:
         raw = (os.getenv(name) or "").strip()
-        if raw and raw not in ("your-api-key-here", "your-dashscope-api-key"):
+        if raw and raw not in ("your-api-key-here", "your-dashscope-api-key", "your-deepseek-api-key"):
             return raw
     return None
 
 
 def build_intent_llm():
-    """
-    构建仅用于意图分类的轻量 LLM。
-
-    优先：Qwen（INTENT_LLM_* / DASHSCOPE_API_KEY + DashScope compatible API）
-    回退：现有 DeepSeek flash（LLM_FAST_MODEL_ID / LLM_MODEL_ID + LLM_*）
-    均不可用时抛出异常，由调用方 catch 后走规则/启发式。
-    """
+    """构建 Qwen Flash 结构提取器；未配置时交由调用方安全降级。"""
     from hello_agents.core.llm import HelloAgentsLLM
 
-    timeout = get_intent_llm_timeout()
-
-    # 1) 有 DashScope / 显式 INTENT 密钥 → 小 Qwen
+    base_url = get_intent_llm_base_url()
+    parsed = urlsplit(base_url)
+    if (parsed.scheme != "https" or not parsed.hostname or parsed.username
+            or parsed.password or parsed.query or parsed.fragment):
+        raise ValueError("意图 LLM 需要有效的 HTTPS API 地址")
     qwen_key = get_intent_llm_api_key()
     if qwen_key:
         return HelloAgentsLLM(
             model=get_intent_llm_model_id(),
             api_key=qwen_key,
-            base_url=get_intent_llm_base_url(),
+            base_url=base_url,
             provider="qwen",
-            temperature=0.1,
-            max_tokens=256,
-            timeout=timeout,
+            temperature=0,
+            max_tokens=1400,
+            timeout=get_intent_llm_timeout(),
         )
-
-    # 2) 无 DashScope：回退 DeepSeek flash（或当前 LLM_* 快速模型）
-    # 若用户把 INTENT_LLM_API_KEY 留空但写了 INTENT_LLM_BASE_URL=... 且只配了 LLM_API_KEY，
-    # 仍用主 LLM 凭证，避免把 DeepSeek key 发到默认 DashScope 地址。
-    llm_key = (os.getenv("LLM_API_KEY") or os.getenv("DEEPSEEK_API_KEY") or "").strip()
-    if llm_key and llm_key not in ("your-api-key-here", "your-deepseek-api-key"):
-        model = get_fast_model_id()
-        base = (os.getenv("LLM_BASE_URL") or "https://api.deepseek.com").rstrip("/")
-        provider = "deepseek" if "deepseek.com" in base.lower() else None
-        return HelloAgentsLLM(
-            model=model,
-            api_key=llm_key,
-            base_url=base,
-            provider=provider,
-            temperature=0.1,
-            max_tokens=256,
-            timeout=timeout,
-        )
-
     raise RuntimeError(
         "意图 LLM 未配置：请设置 INTENT_LLM_API_KEY / DASHSCOPE_API_KEY，"
-        "或配置 LLM_API_KEY 以回退 DeepSeek flash"
+        "或复用同一官方 DashScope 地址的 LLM_API_KEY"
     )

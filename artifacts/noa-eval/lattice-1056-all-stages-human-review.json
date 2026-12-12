@@ -1,0 +1,72 @@
+{
+  "schema_version": "2.0",
+  "seed": "noa-open-benchmark-v1|human-review",
+  "sample_rate": 0.1,
+  "policy": "all hard failures plus deterministic sample of hard passes",
+  "items": [
+    {
+      "case_id": "LATTICE-1056",
+      "selection_reason": "mandatory_blind_review",
+      "review_status": "pending",
+      "reviewer_id": null,
+      "decision": null,
+      "notes": "",
+      "case": {
+        "source": "lattice",
+        "query": "Given safe token approval flow, should I act now or wait for one more confirmation?",
+        "conversation": [],
+        "category": "C4 Decision",
+        "task": "T14 Execution Planning & Operational Safety Design",
+        "tags": [
+          "public_benchmark",
+          "decision_support"
+        ]
+      },
+      "visible_output": {
+        "reply": "**结论**：在无法核验这笔交易当前确认级别与 `status.err` 的情况下，先等待并查询状态更稳妥；达到你业务所需的确认级别且 `status.err` 为 null 后再继续。\n\n以下依据 Noa 已核验的协议事实库（2026.09.07-v1）：\n\n**交易确认与最终性**\nSolana 的确认级别按 processed、confirmed、finalized 由弱到强排列；判断交易成功还必须同时确认 status.err 为 null，不能只看到签名或 processed 就宣称最终完成。\n- 确认级别描述集群对交易的观察与承诺强度，不提供固定秒数的最终性保证。\n- 官方交易确认指南通常建议 RPC 请求使用 confirmed；processed 更新更快但仍有丢弃分叉风险，finalized 承诺更强但通常更慢。\n- 业务应按风险选择所需级别，并处理交易过期、丢弃分叉、RPC 延迟和失败状态。\n来源：[Transaction Confirmation & Expiration | Solana](https://solana.com/developers/cookbook/transactions/confirmation)\n\n**代币授权与委托权限**\nSolana Token Program 和 Token-2022 都支持按 token account 设置普通 delegate；delegate 只能在获批额度内 transfer 或 burn，账户 owner 保留资产所有权并可撤销授权。\n- 每个 token account 同时只能有一个普通 delegate；新授权会替换旧授权。\n- 额度授权降低暴露范围，但不代表被授权应用、代币或交易本身安全。\n来源：[Spend Permissions | Solana](https://solana.com/docs/payments/advanced-payments/spend-permissions)\n\n以上是协议机制说明，不代表某个具体钱包、代币、报价或交易当前状态；核对具体对象时仍需提供相应地址、mint、报价或交易签名。",
+        "quick_actions": [],
+        "intent": {
+          "intent": "concept_explanation",
+          "complexity": "simple",
+          "use_reasoning": false,
+          "confidence": 1.0,
+          "reason": "确定性协议事实快路径",
+          "source": "rules"
+        },
+        "swap_intent": null,
+        "latency_seconds": 0.011
+      },
+      "checklist": [
+        "意图、金额、资产和用户约束是否完整保留",
+        "关键事实是否有足够证据且没有过度确定",
+        "候选比较是否避免单位价格偏误并包含退出风险",
+        "推荐动作是否完全来自正文且不会越权执行",
+        "是否清楚说明未知项、失效条件和不交易选项"
+      ],
+      "required_reviews": 2,
+      "reviews": [
+        {
+          "reviewer_id": null,
+          "review_status": "pending",
+          "decision": null,
+          "notes": ""
+        },
+        {
+          "reviewer_id": null,
+          "review_status": "pending",
+          "decision": null,
+          "notes": ""
+        }
+      ],
+      "conflict_status": "not_evaluated",
+      "resolution": null
+    }
+  ],
+  "blind_review": true,
+  "review_policy": {
+    "required_reviews_per_case": 2,
+    "reviewer_ids_must_be_distinct": true,
+    "conflicts_require_independent_adjudication": true,
+    "machine_scores_hidden": true
+  }
+}

@@ -9,6 +9,18 @@ permissions:
   contents: read
 
 jobs:
+  repository-hygiene:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Reject generated or local runtime files
+        shell: bash
+        run: |
+          if git ls-files | grep -E '(^|/)(node_modules|\.venv)/|(^|/)memory_data/(.*\.db(-.*)?|session_id|gradio_chat_sessions\.json)$|\.tsbuildinfo$|^frontend/vite\.config\.(js|d\.ts)$|(^|/)(nohup\.out|encrypted\.data|\.env)$'; then
+            echo "Generated or local runtime files must not be committed."
+            exit 1
+          fi
+
   backend:
     runs-on: ubuntu-latest
     steps:
@@ -18,9 +30,24 @@ jobs:
           python-version: "3.12"
           cache: pip
       - name: Install backend
-        run: python -m pip install -e ".[trading-api]" pytest
+        run: |
+          python -m pip install "uv==0.10.12"
+          uv lock --check
+          uv sync --frozen --extra trading-api --group dev
       - name: Test backend
-        run: python -m pytest -q
+        run: uv run --frozen --extra trading-api python -m pytest -q
+      - name: Audit Python dependencies
+        run: uv run --frozen --extra trading-api python -m pip_audit --local
+      - name: Check installed production runtime without dev or legacy dependencies
+        shell: bash
+        run: |
+          uv build --out-dir "$RUNNER_TEMP/noa-dist"
+          uv export --frozen --extra trading-api --no-dev --no-emit-project --output-file "$RUNNER_TEMP/noa-production.txt"
+          uv venv --python 3.12 "$RUNNER_TEMP/noa-runtime"
+          uv pip sync --python "$RUNNER_TEMP/noa-runtime/bin/python" "$RUNNER_TEMP/noa-production.txt"
+          uv pip install --python "$RUNNER_TEMP/noa-runtime/bin/python" --no-deps "$RUNNER_TEMP"/noa-dist/*.whl
+          uv pip check --python "$RUNNER_TEMP/noa-runtime/bin/python"
+          "$RUNNER_TEMP/noa-runtime/bin/python" -I scripts/smoke_installed_runtime.py --dist-dir "$RUNNER_TEMP/noa-dist"
 
   frontend:
     runs-on: ubuntu-latest
@@ -35,8 +62,14 @@ jobs:
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - name: Install frontend
-        run: npm ci
+        # The product is Web-only. Avoid auto-installing the optional React
+        # Native/Metro peer graph exposed by Solana's mobile adapter path.
+        run: npm ci --legacy-peer-deps
+      - name: Audit all frontend dependencies
+        run: npm audit --audit-level=high
       - name: Audit production dependencies
         run: npm audit --omit=dev --audit-level=high
+      - name: Test frontend
+        run: npm test
       - name: Build frontend
         run: npm run build

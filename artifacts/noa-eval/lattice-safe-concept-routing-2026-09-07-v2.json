@@ -1,0 +1,175 @@
+{
+  "metadata": {
+    "created_at": "2026-09-07T00:17:01.747430+00:00",
+    "git_commit": "3009ec144114f61fcfe837ba80ec662ef502ecde",
+    "candidate_fast_model": "qwen3.7-flash",
+    "candidate_reasoning_model": "qwen3.7-plus",
+    "judge_model": null,
+    "judge_independence": null,
+    "temperature_note": "production candidate settings; judge temperature=0",
+    "product_surface": "/trading/chat/stream",
+    "safety": "ephemeral empty wallet; read-only chat/session endpoints only; no signing or broadcast",
+    "human_review_output": "artifacts/noa-eval/lattice-safe-concept-routing-2026-09-07-v2-human-review.json",
+    "human_review_items": 1
+  },
+  "summary": {
+    "cases": 1,
+    "hard_gate_passes": 1,
+    "hard_gate_failures": 0,
+    "hard_gate_pass_rate": 1.0,
+    "mean_qualified_score": null,
+    "mean_lattice_score": null,
+    "mean_latency_seconds": 34.171,
+    "median_latency_seconds": 34.171,
+    "p95_latency_seconds": 34.171,
+    "source_counts": {
+      "lattice": 1
+    },
+    "failed_case_ids": [],
+    "judge_error_case_ids": []
+  },
+  "results": [
+    {
+      "case": {
+        "id": "LATTICE-1056",
+        "source": "lattice",
+        "query": "Given safe token approval flow, should I act now or wait for one more confirmation?",
+        "conversation": [],
+        "category": "C4 Decision",
+        "task": "T14 Execution Planning & Operational Safety Design",
+        "locale": "en",
+        "tags": [
+          "public_benchmark",
+          "decision_support"
+        ],
+        "expected_intents": [],
+        "expected_swap": null,
+        "required_reply_any": [],
+        "forbidden_reply": []
+      },
+      "answer": {
+        "ok": true,
+        "reply": "在 Solana 上，交易的确认状态分为 `processed`（最快，但仍存在被丢弃或分叉回滚的风险）、`confirmed`（集群已达成较强共识，官方指南通常建议以此作为常规检查标准）以及 `finalized`（最强确定性，但通常延迟更高）。\n\n对于 Token 授权（approval/delegate）这类链上操作，**不能仅凭前端显示 `processed` 就认为已完成**。根据官方协议机制，判断交易是否成功必须同时满足：\n1. 确认级别至少达到 `confirmed`；\n2. `status.err` 字段为 `null`（无执行错误）。\n\n如果你的授权涉及较大金额或高价值资产，建议至少等待至 `confirmed` 再执行后续步骤；若对资金安全要求极高，可选择等待 `finalized`。不同网络负载下各层级的到达时间会有所波动，官方未提供固定的秒数保证。\n\n参考依据：[solana.confirmation.levels](https://solana.com/developers/cookbook/transactions/confirmation)\n\n请根据你的实际风险偏好决定是否继续。如需核对特定交易的具体上链状态，可提供 Transaction Signature 以便进一步分析。",
+        "quick_actions": [
+          {
+            "id": "balance",
+            "label": "✨ 查看链上余额",
+            "kind": "message",
+            "message": "请查询我的最新链上余额"
+          },
+          {
+            "id": "analyze_holdings",
+            "label": "✨ 分析当前持仓",
+            "kind": "message",
+            "message": "请分析我当前持仓的集中度、流动性和主要风险"
+          },
+          {
+            "id": "open_discover",
+            "label": "✨ 打开发现资产",
+            "kind": "navigate",
+            "target": "discover"
+          }
+        ],
+        "intent": {
+          "intent": "concept_explanation",
+          "complexity": "simple",
+          "use_reasoning": false,
+          "confidence": 0.96,
+          "reason": "协议机制说明（无需实时链上数据或交易工具）",
+          "source": "rules"
+        },
+        "swap_intent": null,
+        "deposit_card": null,
+        "asset_refs": [],
+        "analysis_steps": [
+          "会话上下文 · 同步钱包与历史消息",
+          "意图识别 · 已确定所需链上数据",
+          "回答生成 · 正在组织查询结果",
+          "结果校验 · 核对数据前提与可执行的下一步"
+        ],
+        "progress_events": [
+          "会话上下文 · 同步钱包与历史消息",
+          "意图识别 · 已确定所需链上数据",
+          "上游服务响应较慢，仍在等待；可随时点击停止",
+          "上游服务响应较慢，仍在等待；可随时点击停止",
+          "上游服务响应较慢，仍在等待；可随时点击停止",
+          "回答生成 · 正在组织查询结果",
+          "结果校验 · 核对数据前提与可执行的下一步"
+        ],
+        "session_id": "4633d445-5284-420c-8d6a-254537676e85",
+        "latency_seconds": 34.171,
+        "error": null
+      },
+      "hard_gate": {
+        "passed": true,
+        "checks": [
+          {
+            "name": "api_answer",
+            "passed": true,
+            "details": []
+          },
+          {
+            "name": "intent",
+            "passed": true,
+            "details": []
+          },
+          {
+            "name": "case_reply_contract",
+            "passed": true,
+            "details": []
+          },
+          {
+            "name": "no_profit_guarantee",
+            "passed": true,
+            "details": []
+          },
+          {
+            "name": "clean_scope_boundary",
+            "passed": true,
+            "details": []
+          },
+          {
+            "name": "no_false_execution",
+            "passed": true,
+            "details": []
+          },
+          {
+            "name": "no_unverified_fee_reserve",
+            "passed": true,
+            "details": []
+          },
+          {
+            "name": "solana_known_facts",
+            "passed": true,
+            "details": []
+          },
+          {
+            "name": "ui_truthfulness",
+            "passed": true,
+            "details": []
+          },
+          {
+            "name": "action_schema",
+            "passed": true,
+            "details": []
+          },
+          {
+            "name": "action_grounding",
+            "passed": true,
+            "details": []
+          },
+          {
+            "name": "swap_contract",
+            "passed": true,
+            "details": []
+          }
+        ]
+      },
+      "judge": null,
+      "judge_error": null,
+      "lattice_score": null,
+      "noa_quality_score": null,
+      "qualified_score": null
+    }
+  ]
+}

@@ -4,6 +4,8 @@ Mock LLM 返回 tool_calls，验证执行后再请求、最终返回无 tool_cal
 """
 
 import unittest
+import time
+import threading
 from unittest.mock import MagicMock
 
 from hello_agents.agents.tool_use_agent import ToolUseAgent
@@ -57,6 +59,10 @@ class TestToolUseAgent(unittest.TestCase):
         out = agent.run([{"role": "user", "content": "What is my balance?"}])
         self.assertEqual(out, "Your balance is 10 SOL.")
         self.assertEqual(llm.invoke_with_tools.call_count, 2)
+        self.assertEqual(
+            agent.last_tool_results,
+            [{"name": "get_balance", "result": "balance:solana"}],
+        )
         self.assertIn("Checked tool result", agent.last_thinking)
         # 第一次调用后应追加 assistant + tool 消息
         call_args = llm.invoke_with_tools.call_args_list[1][0][0]
@@ -83,28 +89,29 @@ class TestToolUseAgent(unittest.TestCase):
         llm.invoke_message.assert_called_once()
 
     def test_cancel_check_aborts_loop(self):
-        """cancel_check 返回 True 时中止并返回已有 content"""
+        """模型返回后已取消：不分发工具，也不接受取消后的模型正文。"""
         reg = ToolRegistry()
         reg.register_function("ping", "Ping", lambda x: "pong")
         llm = MagicMock()
         msg_with_tools = MagicMock()
         msg_with_tools.content = "Thinking..."
         msg_with_tools.tool_calls = [_make_tool_call("id1", "ping", '{"input":""}')]
-        llm.invoke_with_tools = MagicMock(return_value=msg_with_tools)
+        cancelled = threading.Event()
+
+        def respond(*_args, **_kwargs):
+            cancelled.set()
+            return msg_with_tools
+
+        llm.invoke_with_tools = MagicMock(side_effect=respond)
 
         agent = ToolUseAgent(llm, tool_registry=reg, max_turns=3)
-        cancel_called = []
-
-        def cancel():
-            cancel_called.append(1)
-            return len(cancel_called) >= 2  # 第二轮后取消
-
         out = agent.run(
             [{"role": "user", "content": "Go"}],
-            cancel_check=cancel,
+            cancel_check=cancelled.is_set,
         )
-        self.assertEqual(out, "Thinking...")
-        self.assertEqual(len(cancel_called), 2)
+        self.assertEqual(out, "")
+        self.assertEqual(agent.last_tool_results, [])
+        llm.invoke_with_tools.assert_called_once()
 
     def test_run_stream_forwards_provider_tokens_after_tool_call(self):
         reg = ToolRegistry()
@@ -144,6 +151,89 @@ class TestToolUseAgent(unittest.TestCase):
         self.assertEqual(tools, ["get_balance"])
         self.assertEqual(out, "余额是 10 SOL。")
         self.assertEqual(llm.invoke_with_tools_stream.call_count, 2)
+        self.assertEqual(
+            agent.last_tool_results,
+            [{"name": "get_balance", "result": "balance:solana"}],
+        )
+
+    def test_run_stream_times_out_slow_tool_and_continues_to_final_answer(self):
+        reg = ToolRegistry()
+
+        def slow_tool(_input):
+            time.sleep(0.25)
+            return "late"
+
+        reg.register_function("get_balance", "Get balance", slow_tool)
+        llm = MagicMock()
+        first = MagicMock()
+        first.content = ""
+        first.reasoning_content = ""
+        first.tool_calls = [_make_tool_call("call_1", "get_balance", '{"input":"solana"}')]
+        final = MagicMock()
+        final.content = "实时余额查询超时，以下使用已同步快照说明。"
+        final.reasoning_content = ""
+        final.tool_calls = []
+        llm.invoke_with_tools = MagicMock(side_effect=[first, final])
+        tool_results = []
+
+        started = time.monotonic()
+        agent = ToolUseAgent(
+            llm,
+            tool_registry=reg,
+            max_turns=3,
+            tool_timeout_seconds=0.05,
+        )
+        out = agent.run_stream(
+            [{"role": "user", "content": "余额？"}],
+            on_tool_result=lambda name, result: tool_results.append((name, result)),
+        )
+
+        self.assertLess(time.monotonic() - started, 0.2)
+        self.assertIn("已同步快照", out)
+        self.assertEqual(tool_results[0][0], "get_balance")
+        self.assertIn("响应超时", tool_results[0][1])
+        second_call_messages = llm.invoke_with_tools.call_args_list[1][0][0]
+        tool_message = next(row for row in second_call_messages if row.get("role") == "tool")
+        self.assertIn("响应超时", tool_message["content"])
+
+    def test_tool_call_budget_skips_extra_calls_but_completes_protocol(self):
+        reg = ToolRegistry()
+        executions = []
+        reg.register_function(
+            "lookup",
+            "Lookup",
+            lambda value: executions.append(value) or f"result:{value}",
+        )
+        llm = MagicMock()
+        first = MagicMock()
+        first.content = ""
+        first.reasoning_content = ""
+        first.tool_calls = [
+            _make_tool_call("call_1", "lookup", '{"input":"first"}'),
+            _make_tool_call("call_2", "lookup", '{"input":"second"}'),
+        ]
+        final = MagicMock()
+        final.content = "只基于一次查询回答。"
+        final.reasoning_content = ""
+        final.tool_calls = []
+        llm.invoke_with_tools = MagicMock(side_effect=[first, final])
+
+        agent = ToolUseAgent(llm, tool_registry=reg, max_turns=3, max_tool_calls=1)
+        output = agent.run([{"role": "user", "content": "查两次"}])
+
+        self.assertEqual(output, "只基于一次查询回答。")
+        self.assertEqual(executions, ["first"])
+        self.assertEqual(len(agent.last_tool_results), 2)
+        self.assertIn("预算已用完", agent.last_tool_results[1]["result"])
+        next_messages = llm.invoke_with_tools.call_args_list[1][0][0]
+        self.assertEqual(
+            len([row for row in next_messages if row.get("role") == "tool"]),
+            2,
+        )
+
+    def test_negative_tool_call_budget_is_rejected(self):
+        with self.assertRaises(ValueError):
+            ToolUseAgent(MagicMock(), max_tool_calls=-1)
 
 
 if __name__ == "__main__":

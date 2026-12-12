@@ -1,0 +1,1 @@
+{"case_id":"REG-UI-001","intent":"portfolio_analysis","tool_trace":[{"name":"get_balance","arguments":{},"status":"success"}],"operation_trace":[],"facts":{"ANSEM":{"pnl_usd":"0.18"}},"reply_raw":"ANSEM 盈亏约 0.18 美元，请点击报价气泡里的查看报价。","reply_final":"ANSEM 盈亏约 0.18 美元，请点击报价气泡里的查看报价。","structured_ui":{"claimed_actions":["查看报价"]}}

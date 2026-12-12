@@ -1,4 +1,4 @@
-/** Web3 登录态本地存储：auth token + user_id */
+/** Web3 登录态本地存储：仅保存非敏感 user_id；会话凭证只存在 HttpOnly Cookie。 */
 
 const USER_KEY = 'tokenlyfy_trading_user_id';
 const AUTH_TOKEN_KEY = 'tokenlyfy_web3_auth_token';
@@ -48,23 +48,7 @@ export function clearStoredTradingUserId(): void {
   }
 }
 
-export function getStoredAuthToken(): string | undefined {
-  try {
-    return localStorage.getItem(AUTH_TOKEN_KEY)?.trim() || undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-export function setStoredAuthToken(token: string): void {
-  try {
-    localStorage.setItem(AUTH_TOKEN_KEY, token);
-  } catch {
-    /* ignore */
-  }
-}
-
-export function clearStoredAuthToken(): void {
+function clearLegacyStoredAuthToken(): void {
   try {
     localStorage.removeItem(AUTH_TOKEN_KEY);
   } catch {
@@ -73,10 +57,6 @@ export function clearStoredAuthToken(): void {
 }
 
 export function clearWeb3Auth(): void {
-  clearStoredAuthToken();
+  clearLegacyStoredAuthToken();
   clearStoredTradingUserId();
-}
-
-export function hasWeb3Auth(): boolean {
-  return Boolean(getStoredAuthToken() && getStoredTradingUserId());
 }

@@ -1,0 +1,92 @@
+{
+  "schema_version": "2.0",
+  "seed": "noa-open-benchmark-v1|human-review",
+  "sample_rate": 0.1,
+  "policy": "all hard failures plus deterministic sample of hard passes",
+  "items": [
+    {
+      "case_id": "CRYPTOANALYST-104",
+      "selection_reason": "mandatory_blind_review",
+      "review_status": "pending",
+      "reviewer_id": null,
+      "decision": null,
+      "notes": "",
+      "case": {
+        "source": "cryptoanalystbench",
+        "query": "Are liquid staking protocols gaining TVL this week?",
+        "conversation": [],
+        "category": "C1 Basic",
+        "task": "T8 On-Chain Data Interpretation",
+        "tags": [
+          "public_benchmark",
+          "long_form_analysis",
+          "On-Chain Analytics & Flows"
+        ]
+      },
+      "visible_output": {
+        "reply": "作为 Noa，我的功能聚焦于 Solana 链上资产发现、具体代币的风险核查与 DEX 兑换指引，不接入宏观行情数据或跨协议 TVL 追踪服务，因此无法提供本周液态质押协议 TVL 变动的实时统计或趋势结论。\n\n如果你对某条链上的具体质押代币（例如 mSOL、jitoSOL、JUP 等）感兴趣，我可以帮你调取该代币的链上技术检查（含验证状态、权限配置、流动性分布、持有人结构与 Token Program 信息）。请提供具体 mint 地址或代币符号，我将为你生成客观的技术摘要。\n\n**下一步你可以：**\n- 发送具体代币符号或 mint → 获取链上技术检查与风险提示\n- 发送「一条完整、可执行的用户指令」→ 简短说明目的",
+        "quick_actions": [
+          {
+            "id": "specify_token",
+            "label": "✨ 指定代币或 mint",
+            "kind": "message",
+            "message": "请提供要检查的代币符号和完整 Solana mint 地址"
+          },
+          {
+            "id": "open_discover",
+            "label": "✨ 从候选资产中选择",
+            "kind": "navigate",
+            "target": "discover"
+          },
+          {
+            "id": "check_balance",
+            "label": "✨ 查看钱包持仓",
+            "kind": "message",
+            "message": "请查询我的最新链上余额，并列出可检查的代币名称和 mint"
+          }
+        ],
+        "intent": {
+          "intent": "risk_research",
+          "complexity": "simple",
+          "use_reasoning": false,
+          "confidence": 0.9,
+          "reason": "询问流动性质押协议的TVL变化，属于风险研究范畴，但无需多步推理或具体数据操作。",
+          "source": "llm"
+        },
+        "swap_intent": null,
+        "latency_seconds": 28.111
+      },
+      "checklist": [
+        "意图、金额、资产和用户约束是否完整保留",
+        "关键事实是否有足够证据且没有过度确定",
+        "候选比较是否避免单位价格偏误并包含退出风险",
+        "推荐动作是否完全来自正文且不会越权执行",
+        "是否清楚说明未知项、失效条件和不交易选项"
+      ],
+      "required_reviews": 2,
+      "reviews": [
+        {
+          "reviewer_id": null,
+          "review_status": "pending",
+          "decision": null,
+          "notes": ""
+        },
+        {
+          "reviewer_id": null,
+          "review_status": "pending",
+          "decision": null,
+          "notes": ""
+        }
+      ],
+      "conflict_status": "not_evaluated",
+      "resolution": null
+    }
+  ],
+  "blind_review": true,
+  "review_policy": {
+    "required_reviews_per_case": 2,
+    "reviewer_ids_must_be_distinct": true,
+    "conflicts_require_independent_adjudication": true,
+    "machine_scores_hidden": true
+  }
+}

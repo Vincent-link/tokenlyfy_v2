@@ -1,0 +1,59 @@
+{
+  "dataset_cases": 1,
+  "evaluated_cases": 1,
+  "missing_candidates": [],
+  "passed_cases": 1,
+  "failed_cases": 0,
+  "score": 1.0,
+  "by_severity": {
+    "P0": {
+      "evaluated": 1,
+      "passed": 1,
+      "failed": 0
+    }
+  },
+  "gate": {
+    "passed": true,
+    "reasons": []
+  },
+  "results": [
+    {
+      "case_id": "REG-UI-001",
+      "severity": "P0",
+      "passed": true,
+      "score": 1.0,
+      "checks": [
+        {
+          "name": "intent",
+          "passed": true,
+          "details": []
+        },
+        {
+          "name": "tools",
+          "passed": true,
+          "details": []
+        },
+        {
+          "name": "operations",
+          "passed": true,
+          "details": []
+        },
+        {
+          "name": "facts",
+          "passed": true,
+          "details": []
+        },
+        {
+          "name": "claims",
+          "passed": true,
+          "details": []
+        },
+        {
+          "name": "ui_hallucination",
+          "passed": true,
+          "details": []
+        }
+      ]
+    }
+  ]
+}

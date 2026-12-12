@@ -17,6 +17,7 @@ from nacl.signing import VerifyKey
 
 NONCE_TTL_MINUTES = int(os.getenv("WALLET_AUTH_NONCE_TTL_MINUTES", "10"))
 SESSION_TTL_DAYS = int(os.getenv("WALLET_AUTH_SESSION_TTL_DAYS", "7"))
+SESSION_IDLE_TTL_MINUTES = max(1, int(os.getenv("WALLET_AUTH_IDLE_TTL_MINUTES", "60")))
 APP_NAME = os.getenv("WALLET_AUTH_APP_NAME", "Noa")
 SIWS_STATEMENT = os.getenv(
     "WALLET_AUTH_STATEMENT",
@@ -97,7 +98,7 @@ class WalletAuthStore:
         self._init_schema()
 
     def _init_schema(self) -> None:
-        with self._s._connect() as conn:
+        with self._s.connect() as conn:
             conn.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS wallet_auth_nonces (
@@ -111,6 +112,7 @@ class WalletAuthStore:
                     user_id TEXT NOT NULL,
                     address TEXT NOT NULL,
                     created_at TEXT NOT NULL,
+                    last_seen_at TEXT,
                     expires_at TEXT NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS idx_wallet_auth_sessions_user ON wallet_auth_sessions(user_id);
@@ -128,14 +130,39 @@ class WalletAuthStore:
                     ON wallet_auth_challenges(address, created_at);
                 """
             )
+            session_columns = {
+                str(row["name"])
+                for row in conn.execute("PRAGMA table_info(wallet_auth_sessions)").fetchall()
+            }
+            if "last_seen_at" not in session_columns:
+                conn.execute("ALTER TABLE wallet_auth_sessions ADD COLUMN last_seen_at TEXT")
+            # 已存在的登录会话在升级后获得一个完整闲置周期，避免部署瞬间批量退出。
+            conn.execute(
+                "UPDATE wallet_auth_sessions SET last_seen_at = ? WHERE last_seen_at IS NULL",
+                (_iso(_utc_now()),),
+            )
+            # Pre-hardening releases stored bearer tokens in plaintext.  Keeping
+            # a lookup fallback would make any historical database copy a live
+            # credential source, so invalidate those legacy sessions at startup.
+            conn.execute(
+                "DELETE FROM wallet_auth_sessions WHERE token NOT LIKE 'sha256:%'"
+            )
             conn.commit()
 
     def _purge_expired(self) -> None:
-        now = _iso(_utc_now())
-        with self._s._connect() as conn:
+        now_dt = _utc_now()
+        now = _iso(now_dt)
+        idle_cutoff = _iso(now_dt - timedelta(minutes=SESSION_IDLE_TTL_MINUTES))
+        with self._s.connect() as conn:
             conn.execute("DELETE FROM wallet_auth_nonces WHERE expires_at < ?", (now,))
             conn.execute("DELETE FROM wallet_auth_challenges WHERE expires_at < ?", (now,))
-            conn.execute("DELETE FROM wallet_auth_sessions WHERE expires_at < ?", (now,))
+            conn.execute(
+                """
+                DELETE FROM wallet_auth_sessions
+                WHERE expires_at < ? OR COALESCE(last_seen_at, created_at) < ?
+                """,
+                (now, idle_cutoff),
+            )
             conn.commit()
 
     def create_nonce(self, address: str, origin: str = "") -> Dict[str, Any]:
@@ -176,7 +203,7 @@ class WalletAuthStore:
             issued_at=issued_at,
             expiration_time=expiration_time,
         )
-        with self._s._connect() as conn:
+        with self._s.connect() as conn:
             conn.execute(
                 """
                 INSERT INTO wallet_auth_challenges (
@@ -206,15 +233,22 @@ class WalletAuthStore:
             "expires_at": expiration_time,
         }
 
-    def validate_signed_message(self, address: str, message: str, *, challenge_id: str = "") -> bool:
+    def validate_signed_message(
+        self,
+        address: str,
+        message: str,
+        *,
+        challenge_id: str = "",
+        origin: str = "",
+    ) -> bool:
         """确认 message 与未过期 nonce 记录一致。"""
         self._purge_expired()
         addr = address.strip()
-        with self._s._connect() as conn:
+        with self._s.connect() as conn:
             if challenge_id:
                 row = conn.execute(
                     """
-                    SELECT message, expires_at FROM wallet_auth_challenges
+                    SELECT message, origin, expires_at FROM wallet_auth_challenges
                     WHERE challenge_id = ? AND address = ?
                     """,
                     (challenge_id, addr),
@@ -222,7 +256,7 @@ class WalletAuthStore:
             else:
                 row = conn.execute(
                     """
-                    SELECT message, expires_at FROM wallet_auth_challenges
+                    SELECT message, origin, expires_at FROM wallet_auth_challenges
                     WHERE address = ? AND message = ? ORDER BY created_at DESC LIMIT 1
                     """,
                     (addr, message or ""),
@@ -231,10 +265,12 @@ class WalletAuthStore:
             return False
         if row["expires_at"] < _iso(_utc_now()):
             return False
+        if origin and _normalise_origin(row["origin"]) != _normalise_origin(origin):
+            return False
         return (row["message"] or "") == (message or "")
 
     def consume_nonce(self, address: str, *, challenge_id: str = "") -> None:
-        with self._s._connect() as conn:
+        with self._s.connect() as conn:
             if challenge_id:
                 conn.execute(
                     "DELETE FROM wallet_auth_challenges WHERE challenge_id = ? AND address = ?",
@@ -247,54 +283,105 @@ class WalletAuthStore:
                 )
             conn.commit()
 
+    def consume_signed_challenge(
+        self,
+        address: str,
+        message: str,
+        *,
+        challenge_id: str = "",
+        origin: str = "",
+    ) -> bool:
+        """Atomically consume one still-valid, origin-bound signed challenge.
+
+        Signature verification intentionally happens before this database
+        operation.  The conditional DELETE is the single-use boundary: when
+        concurrent requests present the same valid signature, only the request
+        that deletes the row may continue to session creation.
+        """
+
+        addr = address.strip()
+        expected_message = message or ""
+        expected_origin = _normalise_origin(origin)
+        now = _iso(_utc_now())
+        with self._s.connect() as conn:
+            if challenge_id:
+                cursor = conn.execute(
+                    """
+                    DELETE FROM wallet_auth_challenges
+                    WHERE challenge_id = ? AND address = ? AND message = ?
+                      AND origin = ? AND expires_at >= ?
+                    """,
+                    (challenge_id, addr, expected_message, expected_origin, now),
+                )
+            else:
+                cursor = conn.execute(
+                    """
+                    DELETE FROM wallet_auth_challenges
+                    WHERE address = ? AND message = ? AND origin = ?
+                      AND expires_at >= ?
+                    """,
+                    (addr, expected_message, expected_origin, now),
+                )
+            consumed = cursor.rowcount == 1
+            conn.commit()
+        return consumed
+
     def create_session(self, user_id: str, address: str) -> Dict[str, str]:
         self._purge_expired()
         token = new_auth_token()
         stored_token = _token_digest(token)
         now = _utc_now()
         expires = now + timedelta(days=SESSION_TTL_DAYS)
-        with self._s._connect() as conn:
+        with self._s.connect() as conn:
             conn.execute(
                 """
-                INSERT INTO wallet_auth_sessions (token, user_id, address, created_at, expires_at)
-                VALUES (?, ?, ?, ?, ?)
+                INSERT INTO wallet_auth_sessions (
+                    token, user_id, address, created_at, last_seen_at, expires_at
+                ) VALUES (?, ?, ?, ?, ?, ?)
                 """,
-                (stored_token, user_id, address.strip(), _iso(now), _iso(expires)),
+                (stored_token, user_id, address.strip(), _iso(now), _iso(now), _iso(expires)),
             )
             conn.commit()
         return {"auth_token": token, "expires_at": _iso(expires)}
 
-    def get_session(self, token: str) -> Optional[Dict[str, str]]:
+    def get_session(self, token: str, *, touch: bool = False) -> Optional[Dict[str, str]]:
         if not token:
             return None
-        self._purge_expired()
-        with self._s._connect() as conn:
+        # Authentication is a read, not a global DELETE on every API request.
+        # Expiry is still enforced here, independently of physical cleanup.
+        now_dt = _utc_now()
+        now = _iso(now_dt)
+        idle_cutoff = _iso(now_dt - timedelta(minutes=SESSION_IDLE_TTL_MINUTES))
+        with self._s.connect() as conn:
             row = conn.execute(
-                "SELECT token, user_id, address, expires_at FROM wallet_auth_sessions WHERE token = ?",
-                (_token_digest(token.strip()),),
+                """
+                SELECT token, user_id, address, expires_at FROM wallet_auth_sessions
+                WHERE token = ? AND expires_at >= ?
+                  AND COALESCE(last_seen_at, created_at) >= ?
+                """,
+                (_token_digest(token.strip()), now, idle_cutoff),
             ).fetchone()
-            # Backward compatibility for sessions created before hashing-at-rest.
             if not row:
-                row = conn.execute(
-                    "SELECT token, user_id, address, expires_at FROM wallet_auth_sessions WHERE token = ?",
-                    (token.strip(),),
-                ).fetchone()
-        if not row:
-            return None
-        if row["expires_at"] < _iso(_utc_now()):
-            return None
+                return None
+            if touch:
+                updated = conn.execute(
+                    """UPDATE wallet_auth_sessions SET last_seen_at = ?
+                    WHERE token = ? AND expires_at >= ?
+                      AND COALESCE(last_seen_at, created_at) >= ?""",
+                    (now, row["token"], now, idle_cutoff),
+                )
+                if updated.rowcount != 1:
+                    return None
         return {
-            "token": token.strip(),
-            "user_id": row["user_id"],
-            "address": row["address"],
-            "expires_at": row["expires_at"],
+            "token": token.strip(), "user_id": row["user_id"],
+            "address": row["address"], "expires_at": row["expires_at"],
         }
 
     def revoke_token(self, token: str) -> None:
-        with self._s._connect() as conn:
+        with self._s.connect() as conn:
             conn.execute(
-                "DELETE FROM wallet_auth_sessions WHERE token IN (?, ?)",
-                (_token_digest(token.strip()), token.strip()),
+                "DELETE FROM wallet_auth_sessions WHERE token = ?",
+                (_token_digest(token.strip()),),
             )
             conn.commit()
 

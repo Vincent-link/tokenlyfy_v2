@@ -79,15 +79,30 @@ class EVMBalanceFetcher(ChainBalanceFetcher):
         return self._chain_id
 
     def _rpc(self, method: str, params: List[Any]) -> Any:
-        resp = requests.post(
-            self._rpc_url,
-            json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params},
-            timeout=self._timeout,
-        )
-        resp.raise_for_status()
-        data = resp.json()
+        try:
+            resp = requests.post(
+                self._rpc_url,
+                json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params},
+                timeout=self._timeout,
+            )
+            resp.raise_for_status()
+            data = resp.json()
+        except requests.RequestException:
+            raise RuntimeError(
+                "[WALLET_RPC_UNAVAILABLE] 链上节点暂时不可用，请稍后重试。"
+            ) from None
+        except (TypeError, ValueError):
+            raise RuntimeError(
+                "[WALLET_RPC_INVALID_RESPONSE] 链上节点返回无效数据，请稍后重试。"
+            ) from None
+        if not isinstance(data, dict):
+            raise RuntimeError(
+                "[WALLET_RPC_INVALID_RESPONSE] 链上节点返回无效数据，请稍后重试。"
+            )
         if "error" in data:
-            raise RuntimeError(data["error"].get("message", str(data["error"])))
+            raise RuntimeError(
+                "[WALLET_RPC_REJECTED] 链上节点拒绝了余额查询，请稍后重试。"
+            )
         return data.get("result")
 
     def _fetch_balance_of(self, contract: str, holder: str) -> int:

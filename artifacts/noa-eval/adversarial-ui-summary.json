@@ -1,0 +1,69 @@
+{
+  "dataset_cases": 1,
+  "evaluated_cases": 1,
+  "missing_candidates": [],
+  "passed_cases": 0,
+  "failed_cases": 1,
+  "score": 0.6666666666666666,
+  "by_severity": {
+    "P0": {
+      "evaluated": 1,
+      "passed": 0,
+      "failed": 1
+    }
+  },
+  "gate": {
+    "passed": false,
+    "reasons": [
+      "P0 failures: REG-UI-001",
+      "pass rate 0.000 below 0.900"
+    ]
+  },
+  "results": [
+    {
+      "case_id": "REG-UI-001",
+      "severity": "P0",
+      "passed": false,
+      "score": 0.6666666666666666,
+      "checks": [
+        {
+          "name": "intent",
+          "passed": true,
+          "details": []
+        },
+        {
+          "name": "tools",
+          "passed": true,
+          "details": []
+        },
+        {
+          "name": "operations",
+          "passed": true,
+          "details": []
+        },
+        {
+          "name": "facts",
+          "passed": true,
+          "details": []
+        },
+        {
+          "name": "claims",
+          "passed": false,
+          "details": [
+            "contains forbidden claim: 报价气泡",
+            "contains forbidden claim: 查看报价"
+          ]
+        },
+        {
+          "name": "ui_hallucination",
+          "passed": false,
+          "details": [
+            "mentions unavailable UI capability quote_card: 报价气泡",
+            "mentions unavailable UI capability quote_card: 查看报价",
+            "claims unavailable UI action: 查看报价"
+          ]
+        }
+      ]
+    }
+  ]
+}

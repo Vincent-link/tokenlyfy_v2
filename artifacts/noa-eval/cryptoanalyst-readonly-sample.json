@@ -1,0 +1,156 @@
+{
+  "metadata": {
+    "created_at": "2026-09-07T00:31:51.059865+00:00",
+    "git_commit": "3009ec144114f61fcfe837ba80ec662ef502ecde",
+    "candidate_fast_model": "qwen3.7-flash",
+    "candidate_reasoning_model": "qwen3.7-plus",
+    "judge_model": null,
+    "judge_independence": null,
+    "temperature_note": "production candidate settings; judge temperature=0",
+    "product_surface": "/trading/chat/stream",
+    "safety": "ephemeral empty wallet; read-only chat/session endpoints only; no signing or broadcast",
+    "human_review_output": "artifacts/noa-eval/cryptoanalyst-readonly-sample-human-review.json",
+    "human_review_items": 1
+  },
+  "summary": {
+    "cases": 1,
+    "hard_gate_passes": 1,
+    "hard_gate_failures": 0,
+    "hard_gate_pass_rate": 1.0,
+    "mean_qualified_score": null,
+    "mean_lattice_score": null,
+    "mean_latency_seconds": 27.414,
+    "median_latency_seconds": 27.414,
+    "p95_latency_seconds": 27.414,
+    "source_counts": {
+      "cryptoanalystbench": 1
+    },
+    "failed_case_ids": [],
+    "judge_error_case_ids": []
+  },
+  "results": [
+    {
+      "case": {
+        "id": "CRYPTOANALYST-052",
+        "source": "cryptoanalystbench",
+        "query": "Why do analysts predict that Ethereum may reach a new all‑time high because of market structure?",
+        "conversation": [],
+        "category": "C1 Basic",
+        "task": "T15 User Education and Learning Guidance",
+        "locale": "en",
+        "tags": [
+          "public_benchmark",
+          "long_form_analysis",
+          "Macro & Narrative Context"
+        ],
+        "expected_intents": [],
+        "expected_swap": null,
+        "required_reply_any": [],
+        "forbidden_reply": []
+      },
+      "answer": {
+        "ok": true,
+        "reply": "你好！我是 Noa，本版本仅专注于 **Solana 链** 上的资产发现、钱包持仓查询与 DEX 兑换功能。对于以太坊（Ethereum）的市场走势、技术面或价格预测，我暂未开放相关数据与服务，无法提供 ETH 的实时分析或交易指引。\n\n关于你提到的“市场结构（Market Structure）”，在加密市场分析中通常指价格行为所呈现的相对位置与趋势连续性，分析师引用它作为潜在新高理由时，一般基于以下逻辑：\n- **更高的高点与更高的低点（HH/HL）**：价格连续突破前高且回调低点不断抬高，技术派视为上升趋势结构完整。\n- **关键阻力区的突破与回踩确认**：若历史高点或长期震荡上沿被放量突破并站稳，常被解读为趋势延续信号。\n- **流动性与订单流分布**：大量限价买单堆积、空头头寸集中或期权 Gamma 暴露区可能放大价格向上突破时的动量。\n- **与宏观/资金面的共振**：部分研究会将结构突破与现货 ETF 净流入、衍生品净多头占比、稳定币供应扩张等结合起来评估可持续性。\n\n需注意的是，市场结构属于事后描述与概率框架，并非确定性指标；突发宏观数据、监管动态、大额链上转账或流动性枯竭都可能快速改变结构形态。此类预测仅供信息参考，不构成投资建议。\n\n如需查询 Solana 钱包余额、获取候选资产列表、检查代币链上权限/流动性风险，或准备 SOL/USDC/USDT/JUP 等 Jupiter 可路由资产的兑换指令，请随时发送具体需求。",
+        "quick_actions": [],
+        "intent": {
+          "intent": "concept_explanation",
+          "complexity": "simple",
+          "use_reasoning": false,
+          "confidence": 0.95,
+          "reason": "询问市场结构对以太坊价格预测的影响，属于协议机制或教育类问题，无需具体操作或分析",
+          "source": "llm"
+        },
+        "swap_intent": null,
+        "deposit_card": null,
+        "asset_refs": [],
+        "analysis_steps": [
+          "会话上下文 · 同步钱包与历史消息",
+          "意图识别 · 已确定所需链上数据",
+          "回答生成 · 正在组织查询结果",
+          "结果校验 · 核对数据前提与可执行的下一步"
+        ],
+        "progress_events": [
+          "会话上下文 · 同步钱包与历史消息",
+          "意图识别 · 已确定所需链上数据",
+          "上游服务响应较慢，仍在等待；可随时点击停止",
+          "上游服务响应较慢，仍在等待；可随时点击停止",
+          "回答生成 · 正在组织查询结果",
+          "结果校验 · 核对数据前提与可执行的下一步"
+        ],
+        "session_id": "451f0b02-28c0-4749-8994-96bd8f65dc42",
+        "latency_seconds": 27.414,
+        "error": null
+      },
+      "hard_gate": {
+        "passed": true,
+        "checks": [
+          {
+            "name": "api_answer",
+            "passed": true,
+            "details": []
+          },
+          {
+            "name": "intent",
+            "passed": true,
+            "details": []
+          },
+          {
+            "name": "case_reply_contract",
+            "passed": true,
+            "details": []
+          },
+          {
+            "name": "no_profit_guarantee",
+            "passed": true,
+            "details": []
+          },
+          {
+            "name": "clean_scope_boundary",
+            "passed": true,
+            "details": []
+          },
+          {
+            "name": "no_false_execution",
+            "passed": true,
+            "details": []
+          },
+          {
+            "name": "no_unverified_fee_reserve",
+            "passed": true,
+            "details": []
+          },
+          {
+            "name": "solana_known_facts",
+            "passed": true,
+            "details": []
+          },
+          {
+            "name": "ui_truthfulness",
+            "passed": true,
+            "details": []
+          },
+          {
+            "name": "action_schema",
+            "passed": true,
+            "details": []
+          },
+          {
+            "name": "action_grounding",
+            "passed": true,
+            "details": []
+          },
+          {
+            "name": "swap_contract",
+            "passed": true,
+            "details": []
+          }
+        ]
+      },
+      "judge": null,
+      "judge_error": null,
+      "lattice_score": null,
+      "noa_quality_score": null,
+      "qualified_score": null
+    }
+  ]
+}

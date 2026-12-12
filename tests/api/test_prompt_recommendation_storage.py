@@ -38,3 +38,22 @@ def test_prompt_cache_and_impression_cooldown(tmp_path):
         "wallet_gas_reserve",
     }
     assert storage.list_recent_prompt_ids(user_id, "2026-08-10T00:00:00+00:00") == []
+
+
+def test_concurrent_refreshes_get_separate_batches_and_user_histories(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from hello_agents.api.recommended_prompts import get_recommended_prompts
+
+    storage = TradingStorage(str(tmp_path / "rotation.db"), migrate_json=False)
+    pool = get_recommended_prompts(connected=True)
+
+    def take(user="alice"):
+        return storage.take_prompt_recommendation_batch(user, pool, since="2020-01-01")
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        first, second = list(executor.map(lambda _: take(), range(2)))
+    first_ids = {row["id"] for row in first}
+    second_ids = {row["id"] for row in second}
+    assert len(first_ids) == len(second_ids) == 10
+    assert not first_ids & second_ids
+    assert {row["id"] for row in take("bob")} in [first_ids, second_ids]

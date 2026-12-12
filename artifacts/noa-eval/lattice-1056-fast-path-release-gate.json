@@ -1,0 +1,36 @@
+{
+  "passed": false,
+  "reasons": [
+    "semantic judge coverage 0/1",
+    "independent judge evidence missing or same-family judge used",
+    "human reviews pending: 1"
+  ],
+  "policy": {
+    "require_all_hard_gates": true,
+    "min_intent_pass_rate": 0.95,
+    "min_action_grounding_pass_rate": 0.98,
+    "min_fact_pass_rate": 1.0,
+    "max_median_latency_seconds": 10.0,
+    "max_p95_latency_seconds": 30.0,
+    "require_semantic_judge": true,
+    "require_independent_judge": true,
+    "require_completed_human_review": true
+  },
+  "metrics": {
+    "cases": 1,
+    "hard_gate_pass_rate": 1.0,
+    "intent_pass_rate": 1.0,
+    "action_grounding_pass_rate": 1.0,
+    "known_fact_pass_rate": 1.0,
+    "median_latency_seconds": 0.007,
+    "p95_latency_seconds": 0.007,
+    "semantic_judge_coverage": 0,
+    "judge_errors": [],
+    "judge_independence": {},
+    "human_review": {
+      "total": 1,
+      "pending": 1,
+      "failed": 0
+    }
+  }
+}

@@ -1,19 +1,47 @@
+import hello_agents.api.configuration as _noa_api_configuration
+import hello_agents.api.price_alerts as _noa_api_price_alerts
+import hello_agents.api.services.wallet as _noa_api_services_wallet
+import hello_agents.trading as _noa_trading
 import importlib
 import json
 
 import base58
+import pytest
 from fastapi.testclient import TestClient
 from nacl.signing import SigningKey
 
 from hello_agents.api.trading_storage import TradingStorage
+from hello_agents.trading.intent import IntentResult, safe_intent_semantics
 
 CATE_MINT = "Ai66LHZG9MCzg1WKdawwqduVAXpNDUuV8M3uyq5ppump"
+
+
+def _mock_alert_semantics(monkeypatch, app_module, *, threshold_usd):
+    """Frozen Flash result; endpoint binds CATE to the authenticated wallet."""
+    monkeypatch.setattr(_noa_trading, "classify_trading_intent", lambda *_a, **_k: IntentResult(
+        "general_qa", "simple", False, 1.0, "frozen Flash alert semantics", "llm",
+        semantics={
+            **safe_intent_semantics(),
+            "request_mode": "action",
+            "price_alert": {
+                "symbol": "CATE", "mint": None, "direction": "below", "threshold_usd": threshold_usd,
+            },
+            "focus_symbols": ["CATE"],
+        },
+    ))
+    monkeypatch.setattr(_noa_trading, "create_trading_assistant", lambda **_k: pytest.fail(
+        "structured price-alert controls must not invoke the main model"
+    ))
 
 
 def _login(client: TestClient) -> tuple[str, str]:
     signing_key = SigningKey.generate()
     address = base58.b58encode(bytes(signing_key.verify_key)).decode()
-    nonce = client.get("/wallet/auth/nonce", params={"address": address}).json()
+    nonce = client.post(
+        "/wallet/auth/nonce",
+        json={"address": address, "origin": "http://localhost:5173"},
+        headers={"Origin": "http://localhost:5173"},
+    ).json()
     signature = base58.b58encode(
         signing_key.sign(nonce["message"].encode()).signature
     ).decode()
@@ -25,7 +53,9 @@ def _login(client: TestClient) -> tuple[str, str]:
             "signature": signature,
             "challenge_id": nonce["challenge_id"],
         },
+        headers={"Origin": "http://localhost:5173"},
     ).json()
+    client.headers.update({"Origin": "http://localhost:5173"})
     return result["user_id"], address
 
 
@@ -95,7 +125,7 @@ def test_price_alert_threshold_is_inclusive_and_expiry_is_persisted(tmp_path, mo
     assert storage.set_price_alert_status(
         "user-1", "expired-while-paused", "paused"
     )["status"] == "paused"
-    import hello_agents.api.trading_storage as storage_module
+    import hello_agents.infrastructure.repositories.alerts as storage_module
 
     monkeypatch.setattr(storage_module, "_utc_now_iso", lambda: "3000-01-01T00:00:00+00:00")
     assert storage.list_active_price_alerts() == []
@@ -124,17 +154,18 @@ def test_price_alert_status_transitions_and_mark_all_read(tmp_path):
 
 def test_alert_api_and_chat_confirmation_card_payload(tmp_path, monkeypatch):
     app_module = importlib.import_module("hello_agents.api.app")
+    _mock_alert_semantics(monkeypatch, app_module, threshold_usd="0.005")
     db_path = tmp_path / "alert-api.db"
     monkeypatch.setenv("USER_PROFILE_DB_PATH", str(db_path))
     monkeypatch.setenv("USER_PROFILE_SKIP_JSON_MIGRATE", "1")
     monkeypatch.setenv("TRADING_CORS_ORIGINS", "http://localhost:5173")
     monkeypatch.setenv("LLM_API_KEY", "test-key")
     monkeypatch.setenv("PRICE_ALERT_MONITOR_ENABLED", "0")
-    monkeypatch.setattr(app_module, "_probe_llm_api_key", lambda: None)
-    monkeypatch.setattr(app_module, "_sync_wallet_profile", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(app_module, "_sync_wallet_snapshot_if_empty", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(_noa_api_configuration, "_probe_llm_api_key", lambda: None)
+    monkeypatch.setattr(_noa_api_services_wallet, "_sync_wallet_profile", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(_noa_api_services_wallet, "_sync_wallet_snapshot_if_empty", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(
-        app_module,
+        _noa_api_price_alerts,
         "fetch_jupiter_prices_usd",
         lambda _mints: {CATE_MINT: 0.009748},
     )
@@ -165,6 +196,7 @@ def test_alert_api_and_chat_confirmation_card_payload(tmp_path, monkeypatch):
     assert draft["direction"] == "below"
     assert draft["threshold_usd"] == 0.005
     assert "不会自动交易" in done["reply"]
+    assert storage.list_price_alerts(user_id) == []
 
     created = client.post("/alerts", json=draft)
     assert created.status_code == 200
@@ -191,17 +223,18 @@ def test_price_alert_chat_understands_reaching_a_price():
 
 def test_ambiguous_pullback_alert_returns_clickable_price_choices(tmp_path, monkeypatch):
     app_module = importlib.import_module("hello_agents.api.app")
+    _mock_alert_semantics(monkeypatch, app_module, threshold_usd=None)
     db_path = tmp_path / "alert-clarification.db"
     monkeypatch.setenv("USER_PROFILE_DB_PATH", str(db_path))
     monkeypatch.setenv("USER_PROFILE_SKIP_JSON_MIGRATE", "1")
     monkeypatch.setenv("TRADING_CORS_ORIGINS", "http://localhost:5173")
     monkeypatch.setenv("LLM_API_KEY", "test-key")
     monkeypatch.setenv("PRICE_ALERT_MONITOR_ENABLED", "0")
-    monkeypatch.setattr(app_module, "_probe_llm_api_key", lambda: None)
-    monkeypatch.setattr(app_module, "_sync_wallet_profile", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(app_module, "_sync_wallet_snapshot_if_empty", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(_noa_api_configuration, "_probe_llm_api_key", lambda: None)
+    monkeypatch.setattr(_noa_api_services_wallet, "_sync_wallet_profile", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(_noa_api_services_wallet, "_sync_wallet_snapshot_if_empty", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(
-        app_module,
+        _noa_api_price_alerts,
         "fetch_jupiter_prices_usd",
         lambda _mints: {CATE_MINT: 0.01},
     )
@@ -232,6 +265,8 @@ def test_ambiguous_pullback_alert_returns_clickable_price_choices(tmp_path, monk
     assert done["stream_mode"] == "non_stream"
     assert "没有设置价格提醒" not in done["reply"]
     assert "下一步你可以" in done["reply"]
+    assert "不会自动交易" in done["reply"]
+    assert storage.list_price_alerts(user_id) == []
     assert [action["message"] for action in done["quick_actions"]] == [
         "CATE 跌破 $0.0095 提醒我",
         "CATE 跌破 $0.009 提醒我",

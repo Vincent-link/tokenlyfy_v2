@@ -1,14 +1,19 @@
 import { useEffect, useState } from 'react';
-import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { useTradingContext } from '../context/TradingContext';
 import { useWeb3Login } from '../hooks/useWeb3Login';
+import { normalizeChatAssets } from '../lib/chatAssets';
 
 /** Solana Wallet Standard login: Phantom, Backpack and compatible wallets. */
 export function LoginPage() {
   const navigate = useNavigate();
+  const location = useLocation();
+  const draft = location.state as { draftMessage?: string; selected_assets?: unknown } | null;
+  const returnState = draft && typeof draft.draftMessage === 'string'
+    ? { draftMessage: draft.draftMessage, selected_assets: normalizeChatAssets(draft.selected_assets) } : undefined;
   const [params] = useSearchParams();
   const from = params.get('from') || '/chat';
-  const { isLoggedIn, authReady, onWeb3Login } = useTradingContext();
+  const { isLoggedIn, authReady, authError, retryAuth, authNotice, clearAuthNotice, onWeb3Login } = useTradingContext();
   const {
     loginWithSignature,
     signingIn,
@@ -21,21 +26,21 @@ export function LoginPage() {
 
   useEffect(() => {
     if (authReady && isLoggedIn) {
-      navigate(from.startsWith('/') ? from : '/chat', { replace: true });
+      navigate(from.startsWith('/') ? from : '/chat', { replace: true, state: returnState });
     }
-  }, [authReady, isLoggedIn, from, navigate]);
+  }, [authReady, isLoggedIn, from, navigate, location.state]);
 
   const handleWalletLogin = async (walletName?: string) => {
     setActiveWallet(walletName ?? null);
     const res = await loginWithSignature(walletName);
     if (res) {
       onWeb3Login?.(res.userId);
-      navigate(from.startsWith('/') ? from : '/chat', { replace: true });
+      navigate(from.startsWith('/') ? from : '/chat', { replace: true, state: returnState });
     }
     setActiveWallet(null);
   };
 
-  const busy = signingIn || connectingWallet;
+  const busy = signingIn || connectingWallet || !authReady;
 
   return (
     <div className="login-page">
@@ -56,6 +61,19 @@ export function LoginPage() {
       <div className="login-page-right">
         <h2 className="login-form-title">Welcome</h2>
         <p className="login-form-sub">使用 Solana 钱包签名登录（不发交易、不消耗 Gas）</p>
+
+        {!authReady && <div className="login-session-notice" role="status">
+          <span>{authError || '正在验证登录状态…'}</span>
+          {authError && <button type="button" onClick={() => void retryAuth()}>重试验证</button>}
+        </div>}
+        {authNotice && (
+          <div className="login-session-notice" role="status">
+            <span>{authNotice}</span>
+            <button type="button" onClick={clearAuthNotice} aria-label="关闭登录提示">
+              ×
+            </button>
+          </div>
+        )}
 
         {(availableWallets.length > 0 ? availableWallets : []).map(({ adapter }) => (
           <button

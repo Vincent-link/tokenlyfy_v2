@@ -4,20 +4,35 @@
   "version": "0.1.0",
   "type": "module",
   "engines": {
-    "node": ">=20.19.4"
+    "node": ">=22.20.0"
   },
   "scripts": {
     "dev": "NO_PROXY=127.0.0.1,localhost,::1 no_proxy=127.0.0.1,localhost,::1 vite",
-    "build": "tsc -b && vite build",
-    "test": "npm run test:inline-actions && npm run test:wallet-session && npm run test:wallet-signing && npm run test:portfolio-activities && npm run test:chat-session && npm run test:discovery-quote && npm run test:chat-viewport",
+    "build": "npm run typecheck && vite build",
+    "test": "node --experimental-strip-types --test tests/*.test.mjs",
     "test:inline-actions": "node --experimental-strip-types tests/inlineNextSteps.test.mjs",
     "test:wallet-session": "node --experimental-strip-types tests/walletSessionState.test.mjs",
+    "test:wallet-auth-storage": "node --experimental-strip-types tests/walletAuthStorage.test.mjs",
+    "test:auth-session-policy": "node --experimental-strip-types tests/authSessionPolicy.test.mjs",
+    "test:wallet-login": "node --experimental-strip-types tests/walletLoginFlow.test.mjs",
     "test:wallet-signing": "node --experimental-strip-types tests/walletSigningFlow.test.mjs",
+    "test:wallet-identity": "node --experimental-strip-types tests/walletIdentityBoundary.test.mjs",
+    "test:api-client-stream": "node --experimental-strip-types tests/apiClientStream.test.mjs",
     "test:portfolio-activities": "node --experimental-strip-types tests/portfolioActivities.test.mjs",
+    "test:portfolio-positions": "node --experimental-strip-types tests/portfolioPositions.test.mjs",
+    "test:portfolio-pnl": "node --experimental-strip-types tests/portfolioPnl.test.mjs && node --experimental-strip-types tests/portfolioEnrichment.test.mjs",
+    "test:stake-actions": "node --experimental-strip-types tests/stakeActionState.test.mjs && node --experimental-strip-types tests/stakingPreparation.test.mjs",
     "test:chat-session": "node --experimental-strip-types tests/chatSessionState.test.mjs",
-    "test:discovery-quote": "node --experimental-strip-types tests/discoveryQuote.test.mjs",
+    "test:chat-history-policy": "node --experimental-strip-types tests/chatHistoryPolicy.test.mjs && node --experimental-strip-types tests/engineEvents.test.mjs && node --experimental-strip-types tests/chatTradeLifecycle.test.mjs",
+    "test:recommended-prompts": "node --experimental-strip-types tests/recommendedPromptState.test.mjs",
+    "test:swap-amount": "node --experimental-strip-types tests/swapAmount.test.mjs",
+    "test:swap-draft": "node --experimental-strip-types tests/swapDraftState.test.mjs && node --experimental-strip-types tests/swapErrorPolicy.test.mjs && node --experimental-strip-types tests/swapDraftPersistence.test.mjs && node --experimental-strip-types tests/timedAbortController.test.mjs && node --experimental-strip-types tests/asyncRequestLifecycle.test.mjs && node --experimental-strip-types tests/swapSubmissionPolicy.test.mjs && node --experimental-strip-types tests/swapRecovery.test.mjs && node --experimental-strip-types tests/swapStatusPolling.test.mjs && node --experimental-strip-types tests/swapCardJourney.test.mjs && node --experimental-strip-types tests/swapSigningBoundary.test.mjs",
+    "test:discovery-quote": "node --experimental-strip-types tests/discoveryQuote.test.mjs && node --experimental-strip-types tests/discoveryRequestPolicy.test.mjs",
+    "test:error-presentation": "node --experimental-strip-types tests/errorPresentation.test.mjs",
     "test:chat-viewport": "node --experimental-strip-types tests/chatViewport.test.mjs",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test:chat-portfolio": "node --experimental-strip-types tests/chatPortfolio.test.mjs",
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.node.json"
   },
   "dependencies": {
     "@solana/wallet-adapter-base": "^0.9.27",
@@ -25,10 +40,11 @@
     "@solana/wallet-standard-features": "^1.3.0",
     "@solana/web3.js": "^1.98.4",
     "@tanstack/react-query": "^5.56.0",
+    "buffer": "6.0.3",
     "react": "^18.2.0",
     "react-dom": "^18.2.0",
     "react-markdown": "^10.1.0",
-    "react-router-dom": "6.30.4",
+    "react-router-dom": "7.18.3",
     "remark-gfm": "^4.0.1"
   },
   "devDependencies": {
@@ -36,11 +52,12 @@
     "@types/react-dom": "^18.2.0",
     "@vitejs/plugin-react": "^6.0.5",
     "typescript": "^5.7.0",
-    "vite": "^8.2.1"
+    "vite": "~8.2.3"
   },
   "overrides": {
     "uuid": "11.1.1",
     "jayson": {
+      ".": "5.0.0",
       "ws": "7.5.11",
       "uuid": "11.1.1"
     },
