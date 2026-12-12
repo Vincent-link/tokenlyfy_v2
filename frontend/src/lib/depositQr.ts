@@ -5,12 +5,6 @@ export function solanaQrPayload(address: string): string {
   return address.trim();
 }
 
-/** @deprecated 使用 DepositQrCode 组件本地渲染，避免外网 API 延迟或失败 */
-export function depositQrImageUrl(address: string, size = 200): string {
-  const data = solanaQrPayload(address);
-  return `https://api.qrserver.com/v1/create-qr-code/?size=${size}x${size}&data=${encodeURIComponent(data)}`;
-}
-
 export function depositNetworkHint(chainLabel: string): string {
   const cluster = clusterLabel();
   if (isDevnet()) {

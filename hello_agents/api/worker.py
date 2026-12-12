@@ -44,6 +44,10 @@ def _recovery_switch_enabled(name: str) -> bool:
 def trade_recovery_enabled() -> bool:
     """Return whether durable submissions may be replayed on this tick."""
 
+    pipeline_v2 = os.getenv("SOLANA_TRADE_PIPELINE_V2")
+    if pipeline_v2 is not None and pipeline_v2.strip():
+        if pipeline_v2.strip().lower() not in _TRUE_VALUES:
+            return False
     return all(_recovery_switch_enabled(name) for name in _RECOVERY_SWITCHES)
 
 

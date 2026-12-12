@@ -265,6 +265,23 @@ class TradeIntentStore:
                          (wallet_address, request_id, _iso(datetime.now(timezone.utc))))
             conn.commit()
 
+    def unhalt_wallet(self, wallet_address: str) -> bool:
+        """Explicit operator action to lift a wallet halt after investigation."""
+        with self._storage.connect() as conn:
+            cursor = conn.execute(
+                "DELETE FROM solana_trade_wallet_halts WHERE wallet_address = ?",
+                (wallet_address,),
+            )
+            conn.commit()
+        return cursor.rowcount > 0
+
+    def list_halted_wallets(self) -> list[Dict[str, Any]]:
+        with self._storage.connect() as conn:
+            rows = conn.execute(
+                "SELECT wallet_address, request_id, created_at FROM solana_trade_wallet_halts ORDER BY created_at DESC"
+            ).fetchall()
+        return [dict(row) for row in rows]
+
     def discard_replay_material(self, request_id: str, user_id: str, wallet_address: str) -> None:
         """Keep the public signature for reconciliation, erase expired signed bytes."""
         with self._storage.connect() as conn:

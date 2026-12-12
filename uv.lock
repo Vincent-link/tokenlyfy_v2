@@ -783,6 +783,7 @@ version = "0.2.8"
 source = { editable = "." }
 dependencies = [
     { name = "anyio" },
+    { name = "base58" },
     { name = "certifi" },
     { name = "httpx" },
     { name = "idna" },
@@ -796,8 +797,8 @@ dependencies = [
 [package.optional-dependencies]
 trading-api = [
     { name = "aiohttp" },
-    { name = "base58" },
     { name = "click" },
+    { name = "cryptography" },
     { name = "fastapi" },
     { name = "multidict" },
     { name = "pynacl" },
@@ -818,9 +819,10 @@ dev = [
 requires-dist = [
     { name = "aiohttp", marker = "extra == 'trading-api'", specifier = ">=3.14.4,<4.0.0" },
     { name = "anyio", specifier = ">=4.14.2,<5.0.0" },
-    { name = "base58", marker = "extra == 'trading-api'", specifier = ">=2.1.0,<3.0.0" },
+    { name = "base58", specifier = ">=2.1.0,<3.0.0" },
     { name = "certifi", specifier = ">=2026.10.18" },
     { name = "click", marker = "extra == 'trading-api'", specifier = ">=8.3.3,<9.0.0" },
+    { name = "cryptography", marker = "extra == 'trading-api'", specifier = ">=44.0.0,<51.0.0" },
     { name = "fastapi", marker = "extra == 'trading-api'", specifier = ">=0.141.1,<1.0.0" },
     { name = "httpx", specifier = ">=0.27.0,<1.0.0" },
     { name = "idna", specifier = ">=3.15,<4.0" },

@@ -164,3 +164,14 @@ def test_https_compose_runs_nginx_entrypoint_and_healthcheck_sends_app_domain() 
     assert "!frontend/.env.example" in dockerignore
     api_location = https_template.split("location /api/ {", maxsplit=1)[1].split("}", maxsplit=1)[0]
     assert "Strict-Transport-Security" in api_location
+
+
+def test_deposit_qr_is_rendered_locally_and_sw_favicon_exists() -> None:
+    for rel in (
+        "frontend/src/components/DepositModal.tsx",
+        "frontend/src/components/ChatDepositCard.tsx",
+        "frontend/src/lib/depositQr.ts",
+    ):
+        source = (REPOSITORY_ROOT / rel).read_text(encoding="utf-8")
+        assert "api.qrserver.com" not in source
+    assert (REPOSITORY_ROOT / "frontend/public/favicon.svg").is_file()

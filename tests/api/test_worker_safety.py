@@ -116,3 +116,24 @@ def test_worker_failure_log_does_not_echo_provider_details(monkeypatch, caplog):
     assert "exception_type=RuntimeError" in messages
     assert "private-key" not in messages
     assert "must-not-log" not in messages
+
+
+def test_worker_respects_explicit_pipeline_v2_disable_and_store_supports_unhalt(
+    monkeypatch, tmp_path
+):
+    from hello_agents.api.trading_storage import TradingStorage
+    from hello_agents.solana_trading import TradeIntentStore
+
+    monkeypatch.setenv("APP_ENV", "production")
+    for name in SWITCHES:
+        monkeypatch.setenv(name, "1")
+    monkeypatch.setenv("SOLANA_TRADE_PIPELINE_V2", "0")
+    assert trade_recovery_enabled() is False
+
+    store = TradeIntentStore(TradingStorage(str(tmp_path / "halts.db"), migrate_json=False))
+    store.halt_wallet("wallet-1", "req-1")
+    assert store.wallet_halted("wallet-1") is True
+    assert len(store.list_halted_wallets()) == 1
+    assert store.unhalt_wallet("wallet-1") is True
+    assert store.wallet_halted("wallet-1") is False
+    assert store.unhalt_wallet("wallet-1") is False

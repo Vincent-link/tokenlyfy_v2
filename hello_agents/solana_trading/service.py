@@ -136,7 +136,7 @@ class SolanaTradingService:
     def _assert_wallet_active(self, wallet_address: str) -> None:
         if self.intents.wallet_halted(wallet_address):
             raise TradingPolicyError("该钱包上一笔交易核对异常，已暂停后续交易",
-                                     code="WALLET_TRADING_HALTED")
+                                     code="WALLET_TRADING_HALTED", http_status=409)
 
     async def search(self, query: str, *, limit: int = 20) -> List[Dict[str, Any]]:
         raw = await self.client.search_tokens(query)
@@ -669,7 +669,7 @@ class SolanaTradingService:
             except (TradingPolicyError, ValueError, KeyError, TypeError, IndexError):
                 self.intents.halt_wallet(wallet_address, request_id)
                 raise TradingPolicyError("链上交易结果与审核内容不符，已暂停该钱包的后续交易",
-                                         code="WALLET_TRADING_HALTED")
+                                         code="WALLET_TRADING_HALTED", http_status=409)
             if not verified:
                 return self._public_intent(intent)
             self.intents.mark_confirmed(
