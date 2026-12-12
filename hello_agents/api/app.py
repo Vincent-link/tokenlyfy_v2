@@ -28,6 +28,7 @@ from .routers.recommendations import build as build_recommendations_router
 from .routers.memory import build as build_memory_router
 from .routers.sessions import build as build_sessions_router
 from .routers.context import build as build_context_router
+from .routers.execution_audit import build as build_execution_audit_router
 from .routers.health import build as build_health_router
 
 logger = logging.getLogger(__name__)
@@ -81,7 +82,10 @@ def create_app():
         _storage,
         ttl_seconds=int(os.getenv("SOLANA_ORDER_TTL_SECONDS", "120")),
     )
+    from hello_agents.coingecko import CoinGeckoOnchainClient
+
     jupiter_client = JupiterClient()
+    coingecko_client = CoinGeckoOnchainClient()
     solana_trading = SolanaTradingService(jupiter_client, trade_intents)
     rate_limiter = create_rate_limiter()
     chat_runtime = chat_runtime_module.load_chat_runtime_config()
@@ -117,6 +121,7 @@ def create_app():
                 except (asyncio.TimeoutError, asyncio.CancelledError):
                     task.cancel()
             await jupiter_client.aclose()
+            await coingecko_client.aclose()
 
     production = (
         os.getenv("APP_ENV") or os.getenv("ENVIRONMENT") or ""
@@ -223,6 +228,7 @@ def create_app():
         auth_lookup_timeout_seconds=auth_lookup_timeout_seconds,
         production=production,
         llm_probe_error=_llm_probe_error,
+        coingecko_client=coingecko_client,
     )
     (
         services.chat_rate_limit_response,
@@ -241,5 +247,6 @@ def create_app():
     app.include_router(build_memory_router(services))
     app.include_router(build_sessions_router(services))
     app.include_router(build_context_router(services))
+    app.include_router(build_execution_audit_router(services))
     app.include_router(build_health_router(services))
     return app

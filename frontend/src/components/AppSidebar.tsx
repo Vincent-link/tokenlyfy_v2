@@ -4,6 +4,7 @@ import { useTradingContext } from '../context/TradingContext';
 
 const nav = [
   { to: '/discover', label: '发现资产', end: false, icon: '✦', requireLogin: false },
+  { to: '/execution-guard', label: '执行审计', end: false, icon: '⛨', requireLogin: false },
   { to: '/portfolio', label: '投资组合', end: false, icon: '◈', requireLogin: true },
   { to: '/alerts', label: '价格提醒', end: false, icon: '♢', requireLogin: true },
 ];
