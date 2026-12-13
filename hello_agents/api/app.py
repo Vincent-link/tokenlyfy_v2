@@ -249,4 +249,56 @@ def create_app():
     app.include_router(build_context_router(services))
     app.include_router(build_execution_audit_router(services))
     app.include_router(build_health_router(services))
+    _mount_optional_static_frontend(app)
     return app
+
+
+def _mount_optional_static_frontend(app: Any) -> None:
+    """Optionally serve a prebuilt Vite SPA from the same FastAPI process.
+
+    Enabled only when `SERVE_STATIC_FRONTEND_DIR` points to a built `dist/`
+    directory containing `index.html` (used by single-container cloud demos
+    such as Render / Railway). API routes registered above always take priority.
+    """
+    from pathlib import Path
+
+    raw_dir = (os.getenv("SERVE_STATIC_FRONTEND_DIR") or "").strip()
+    if not raw_dir:
+        return
+    static_root = Path(raw_dir).resolve()
+    index_file = static_root / "index.html"
+    if not index_file.is_file():
+        return
+
+    from fastapi.responses import FileResponse
+    from fastapi.staticfiles import StaticFiles
+
+    assets_dir = static_root / "assets"
+    if assets_dir.is_dir():
+        app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="frontend-assets")
+
+    spa_paths = {
+        "",
+        "chat",
+        "discover",
+        "execution-guard",
+        "portfolio",
+        "history",
+        "alerts",
+        "login",
+        "register",
+    }
+
+    @app.get("/", include_in_schema=False)
+    async def serve_spa_root():
+        return FileResponse(index_file)
+
+    @app.get("/{full_path:path}", include_in_schema=False)
+    async def serve_spa_fallback(full_path: str):
+        clean = full_path.strip("/")
+        if clean in spa_paths:
+            return FileResponse(index_file)
+        candidate = (static_root / clean).resolve()
+        if candidate.is_file() and candidate.is_relative_to(static_root):
+            return FileResponse(candidate)
+        return JSONResponse(status_code=404, content={"detail": "Not Found"})

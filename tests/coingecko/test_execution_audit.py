@@ -436,3 +436,28 @@ def test_execution_audit_http_routes(monkeypatch):
         )
         assert r_bad_amt.status_code == 400
         assert r_bad_amt.json()["code"] == "INVALID_AMOUNT"
+
+
+def test_optional_static_frontend_spa_serving(tmp_path, monkeypatch):
+    dist = tmp_path / "dist"
+    (dist / "assets").mkdir(parents=True)
+    (dist / "index.html").write_text("<html><body>Noa SPA</body></html>", encoding="utf-8")
+    (dist / "assets" / "app.js").write_text("console.log('ok');", encoding="utf-8")
+    secret_outside = tmp_path / "secret.txt"
+    secret_outside.write_text("do-not-leak", encoding="utf-8")
+
+    monkeypatch.setenv("APP_ENV", "demo")
+    monkeypatch.setenv("SERVE_STATIC_FRONTEND_DIR", str(dist))
+    app = create_app()
+
+    with TestClient(app) as client:
+        assert client.get("/").status_code == 200
+        assert "Noa SPA" in client.get("/execution-guard").text
+        assert client.get("/assets/app.js").status_code == 200
+        # API routes remain higher priority than SPA fallback
+        assert client.get("/solana/execution-audit/presets").status_code == 200
+        assert client.get("/health/live").status_code == 200
+        # Path traversal cannot escape static_root
+        r_escape = client.get("/../secret.txt")
+        assert r_escape.status_code == 404
+        assert "do-not-leak" not in r_escape.text
