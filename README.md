@@ -47,6 +47,13 @@ npm --prefix frontend ci --legacy-peer-deps
 npm --prefix frontend test && npm --prefix frontend run build
 ```
 
+### One-Click Cloud Demo Deployment (Render / Railway)
+
+A self-contained single-container image (`deploy/hackathon.Dockerfile`) builds the React/TypeScript SPA (`VITE_DEFAULT_ROUTE=execution-guard`) and serves it directly from FastAPI with all trading write switches fail-closed (`SOLANA_TRADING_ENABLED=0`, `SOLANA_SUBMIT_ENABLED=0`):
+
+- **Render**: Connect this repo via **New Blueprint Instance** using `render.yaml` (free tier supported; optional `COINGECKO_API_KEY` env var).
+- **Railway**: Connect this repo directly (`railway.json` automatically builds `deploy/hackathon.Dockerfile` and checks `/health/live`).
+
 ---
 
 # Noa · Solana 链上交易助手
