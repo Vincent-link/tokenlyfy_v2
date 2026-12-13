@@ -18,6 +18,16 @@ Added cleanly on branch `feat/coingecko-longtail-execution-guard` (clearly separ
 - `frontend/src/pages/ExecutionGuardPage.tsx` & `frontend/src/components/ExecutionAuditCard.tsx` — Interactive `/execution-guard` UI featuring 4 one-click scenarios (including a deterministic thin-pool `BLOCK` replay), 24h OHLCV sparkline, pool-depth comparison, and holder security telemetry.
 - `tests/coingecko/test_execution_audit.py` & `frontend/tests/executionAuditPresenter.test.mjs` — Offline deterministic unit & HTTP integration tests.
 
+### Screenshots
+
+| 1. Hard Pre-Trade Gate (`BLOCK` Stress Replay) | 2. Live CoinGecko Audit (`2 SOL → BONK`) |
+| :---: | :---: |
+| ![Noa Thin-Pool BLOCK Gate](docs/screenshots/01-thin-pool-block.png) | ![Noa Live BONK Audit](docs/screenshots/02-live-bonk-pass.png) |
+
+**3. 24h OHLCV Volatility, Security Telemetry & Top 5 Solana Liquidity Pools (`Data powered by CoinGecko API`)**
+
+![Noa Solana Pools and CoinGecko Attribution](docs/screenshots/03-live-bonk-pools-attribution.png)
+
 ## How CoinGecko API is Used
 
 Noa uses **CoinGecko Onchain Solana API** (`pro-api.coingecko.com/api/v3/onchain` when `COINGECKO_API_KEY` is configured, with automatic zero-config fallback to CoinGecko's official GeckoTerminal Onchain API `api.geckoterminal.com/api/v2` sharing the identical JSON:API schema) across four endpoints before any wallet signs:
