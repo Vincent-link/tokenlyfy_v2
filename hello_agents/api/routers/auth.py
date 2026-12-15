@@ -119,7 +119,12 @@ def build(services: ApplicationServices):
                 timeout_seconds=auth_lookup_timeout_seconds,
                 touch=True,
             )
-        except (TimeoutError, sqlite3.Error, OSError):
+        except (TimeoutError, sqlite3.Error, OSError) as exc:
+            logger.warning(
+                "wallet_auth_session_unavailable exception_type=%s trace_id=%s",
+                type(exc).__name__,
+                getattr(req.state, "trace_id", ""),
+            )
             return JSONResponse(
                 status_code=503,
                 content={

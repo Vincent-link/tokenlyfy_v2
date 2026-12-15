@@ -176,7 +176,7 @@ export function useChatController() {
     if (!authReady) return;
     const requestId = recommendationRequestRef.current + 1;
     recommendationRequestRef.current = requestId;
-    recommendationAbortRef.current?.abort();
+    recommendationAbortRef.current?.abort(new ApiRequestAbortedError('manual'));
     recommendationAbortRef.current = null;
     if (!userId) {
       setRecommendationState({ status: 'idle', prompts: [] });
@@ -246,7 +246,7 @@ export function useChatController() {
 
   const resetHistoryLoad = useCallback(() => {
     historyRequestRef.current += 1;
-    historyAbortRef.current?.abort();
+    historyAbortRef.current?.abort(new ApiRequestAbortedError('manual'));
     historyAbortRef.current = null;
     historyTargetRef.current = undefined;
     setHistoryLoading(false);
@@ -257,7 +257,7 @@ export function useChatController() {
   const loadSessionHistory = useCallback(async (targetSessionId: string) => {
     if (!authReady || !userId) return;
     cancelChatRequest();
-    historyAbortRef.current?.abort();
+    historyAbortRef.current?.abort(new ApiRequestAbortedError('manual'));
     const controller = new AbortController();
     historyAbortRef.current = controller;
     const requestId = historyRequestRef.current + 1;
@@ -279,11 +279,16 @@ export function useChatController() {
     discardBufferedStream();
     let timeoutId: number | undefined;
     try {
+      const detailPromise = getChatSessionDetail(userId, targetSessionId, controller.signal);
+      void detailPromise.catch(() => undefined);
       const response = await Promise.race([
-        getChatSessionDetail(userId, targetSessionId, controller.signal),
+        detailPromise,
         new Promise<never>((_resolve, reject) => {
           timeoutId = window.setTimeout(
-            () => { reject(new Error(HISTORY_LOAD_TIMEOUT_ERROR)); controller.abort(); },
+            () => {
+              reject(new Error(HISTORY_LOAD_TIMEOUT_ERROR));
+              controller.abort(new ApiRequestAbortedError('request_timeout'));
+            },
             HISTORY_LOAD_TIMEOUT_MS,
           );
         }),
@@ -383,14 +388,14 @@ export function useChatController() {
     // 清除目标锁，确保第二次运行能重新发起历史请求，而不是永久 loading。
     historyTargetRef.current = undefined;
     historyRequestRef.current += 1;
-    historyAbortRef.current?.abort();
+    historyAbortRef.current?.abort(new ApiRequestAbortedError('manual'));
   }, []);
 
   useEffect(() => {
     void refreshRecommendedPrompts();
     return () => {
       recommendationRequestRef.current += 1;
-      recommendationAbortRef.current?.abort();
+      recommendationAbortRef.current?.abort(new ApiRequestAbortedError('manual'));
       recommendationAbortRef.current = null;
     };
   }, [newChatTick, refreshRecommendedPrompts]);

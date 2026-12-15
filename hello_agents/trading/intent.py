@@ -476,7 +476,7 @@ semantics 必须包含以下字段：
 4. Mint 只可取自本轮用户原文或可信 asset_refs / history 的结构化资产引用，不能从 assistant 正文猜测；本轮 asset_refs 中 source=user_selection 表示用户在界面选定的币种，可用它补齐 mint，但不能据此推定数量或买卖授权。同名多个 mint 且用户未选定时不能自行选择，保留 mint=null 让用户选币。不能伪造地址。symbol 可取本轮用户原文，明确核心资产可写 SOL/USDC/USDT/JUP。仅给 mint 时保留对应 input_mint/output_mint，未知 symbol=null，服务端按精确地址查询元数据；不能丢弃地址或猜币名。
 5. history 中的 swap_intent 仅供本轮明确 modify/quote/confirm/repeat 控制引用；没有本轮命令不能延续旧交易。余额查询不能被历史换币命令变成新交易。modify 不得越过取消、trade_status（已提交/待确认/已成交）或其他话题恢复旧交易。
 6. 查余额、明确兑换/报价/充值、交易状态用 simple；持仓诊断、配置、风险权衡、规划用 complex 和 use_reasoning=true。
-7. 协议概念（delegate、确认级别、手续费机制、Jupiter 报价语义）没有当前钱包/订单问题时用 concept_explanation；价格提醒的创建可用 general_qa + action + price_alert。
+7. 协议概念（delegate、确认级别、手续费机制、Jupiter 报价语义）没有当前钱包/订单问题时用 concept_explanation；询问 Noa 自身功能、能帮用户做什么、使用方式或产品交易安全边界时用 general_qa + consultation（不要归为 concept_explanation）；价格提醒的创建可用 general_qa + action + price_alert。
 8. 用户在回答紧邻的交易参数追问时，如“全部”“卖出25%”“卖出一半”“10个”“换成USDC”，属于 action + clarify，不是 quote/confirm；保留缺失参数，不能把问题当成交易完成。取消、已提交、已成交或转到其他话题后，不可用零散回复复活旧请求。
 例：“卖出 JUP” -> swap_control=none，swap={input_symbol:"JUP",amount:null,output_symbol:null}。
 例：“我想买入 FRONTIER，请先让我选择付款资产和数量，再获取报价”（没有上一轮 swap_clarification 时是新买入请求，禁止标 clarify） -> swap_control=none，swap={output_symbol:"FRONTIER",output_mint:"对应asset_refs中的mint或null",input_symbol:null,amount:null}；随后“用 SOL 支付” -> swap_control=clarify，swap={input_symbol:"SOL"}。

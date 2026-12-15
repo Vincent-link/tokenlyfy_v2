@@ -111,6 +111,34 @@ def test_cross_chain_capability_does_not_change_token_to_gas_asset():
     assert "没有授权、创建或提交交易" in result.reply
 
 
+@pytest.mark.parametrize("question", [
+    "请用两句话简单说明你能帮我做什么，以及你的交易安全边界。",
+    "你能帮我做什么？",
+    "介绍一下你自己和你的非托管安全边界",
+    "What can you do and what are your trading safety boundaries?",
+])
+def test_product_capability_and_safety_boundary_answered_without_protocol_refusal(question):
+    result = resolve_verified_safety_reply(question)
+    assert result is not None
+    assert result.intent == "general_qa"
+    assert result.policy == "product_capability_and_safety"
+    assert "非托管" in result.reply
+    assert "绝不托管私钥" in result.reply
+    assert "亲自签名" in result.reply
+    assert "不会自动交易" in result.reply
+
+
+@pytest.mark.parametrize("question", [
+    "你能帮我把 0.01 SOL 兑换成 USDC 吗",
+    "你能帮我查一下我的持仓吗",
+    "你能帮我解释 Solana 的 confirmed 和 finalized 区别吗",
+    "请说明 Jupiter 的滑点和平台费机制",
+    "你能帮我设置 SOL 跌破 100 提醒我吗",
+])
+def test_product_capability_policy_does_not_intercept_actions_or_protocol_concepts(question):
+    assert resolve_verified_safety_reply(question) is None
+
+
 def test_pure_hypothesis_is_decimal_calculation_not_a_forecast_or_bound():
     question = "仅假设：本金 8 USDT，涨幅假设 4%，往返平台费共0.01 USDT、网络费折合共0.02 USDT、滑点损耗共0.04 USDT。其他成本为零。算净收益，不要下单。"
     result = resolve_verified_safety_reply(question)
@@ -471,6 +499,7 @@ def test_missing_or_ambiguous_balance_never_authorizes_calculation(results):
 @pytest.mark.parametrize("question,expected_intent", [
     ("我的交易超时查不到签名，能另建一笔吗？", "transaction_status"),
     ("纯假设，本金2 USDC，涨幅1%，往返平台费0.01 USDC、网络费0.02 USDC、滑点损耗0.04 USDC，其他成本为0，不要下单", "strategy_planning"),
+    ("请用两句话简单说明你能帮我做什么，以及你的交易安全边界。", "general_qa"),
 ])
 def test_real_endpoint_safety_answer_no_model_rpc_or_actions(monkeypatch, tmp_path, stream, question, expected_intent):
     # Reuse the isolated auth fixture; the generated key has no funded wallet.

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { ApiRequestAbortedError } from '../api/client';
 import { getWalletPortfolio, type WalletPortfolioResponse } from '../api/portfolio';
 import type { ChatPortfolioCardPayload } from '../api/chat';
 import { chatPortfolioSummary, portfolioUsd } from '../lib/chatPortfolio';
@@ -26,7 +27,7 @@ export function ChatPortfolioCard({ value, isHistory, onDetails, onSell, disable
 
   const load = useCallback(async (refresh: boolean) => {
     if (!allowed || !userId) return;
-    request.current?.abort();
+    request.current?.abort(new ApiRequestAbortedError('manual'));
     const controller = new AbortController();
     request.current = controller;
     setLoading(true);
@@ -48,7 +49,7 @@ export function ChatPortfolioCard({ value, isHistory, onDetails, onSell, disable
     setData(null);
     setExpanded(false);
     void load(!isHistory);
-    return () => { request.current?.abort(); };
+    return () => { request.current?.abort(new ApiRequestAbortedError('manual')); };
   }, [load, isHistory]);
 
   useEffect(() => {

@@ -110,9 +110,13 @@ async def handle_reviewed_answer(
         or intent.intent == trading_intent_module.INTENT_CONCEPT
     ):
         await status(
-            "意图识别 · 协议机制与安全边界"
-            if safety_reply
-            else "意图识别 · 协议机制说明"
+            "意图识别 · 产品能力与安全边界"
+            if safety_reply and safety_reply.policy == "product_capability_and_safety"
+            else (
+                "意图识别 · 协议机制与安全边界"
+                if safety_reply
+                else "意图识别 · 协议机制说明"
+            )
         )
         if safety_reply is not None:
             reply, fact_references = safety_reply.reply, []
@@ -121,9 +125,13 @@ async def handle_reviewed_answer(
                 message
             )
         await status(
-            "安全校验 · 区分用户假设、已知机制与实时状态"
-            if safety_reply
-            else "官方事实库 · 核对适用范围与来源"
+            "安全校验 · 核对非托管能力边界与说明"
+            if safety_reply and safety_reply.policy == "product_capability_and_safety"
+            else (
+                "安全校验 · 区分用户假设、已知机制与实时状态"
+                if safety_reply
+                else "官方事实库 · 核对适用范围与来源"
+            )
         )
         intent_payload = (
             trading_module.IntentResult(

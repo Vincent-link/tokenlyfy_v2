@@ -213,3 +213,36 @@ test('confirmed follow-up uses request ID, deduplicates callbacks, and ignores a
   await late; await view.flush(); assert.equal(view.read().messages.length, 0);
   view.unmount();
 });
+
+test('TradingProvider does not re-verify auth session when route navigation changes navigate reference', async () => {
+  const s = setup();
+  let authCalls = 0;
+  let currentPath = '/history';
+  s.imports['react-router-dom'] = {
+    useNavigate: () => (to) => { currentPath = String(to); },
+    useLocation: () => ({ pathname: currentPath, search: '', state: null }),
+  };
+  s.imports['../hooks/useWalletLinkSync'] = { useWalletLinkSync: () => ({ syncNow: noop }) };
+  s.imports['../api/wallet'] = {
+    getWalletAuthSession: async () => {
+      authCalls += 1;
+      return { ok: true, user_id: 'addr_sol_walletA', expires_at: new Date(Date.now() + 86400000).toISOString() };
+    },
+    postWalletAuthLogout: async () => ({ ok: true }),
+  };
+  s.imports['./TradingContext'] = s.imports['../context/TradingContext'];
+  const view = await componentHarness(new URL('context/TradingProvider.tsx', src), 'TradingProvider', s.imports, { children: null }, s.browser, localModules);
+  try {
+    assert.equal(authCalls, 1);
+    assert.equal(view.read().props.value.authReady, true);
+    assert.equal(view.read().props.value.isLoggedIn, true);
+    view.read().props.value.continueChatSession('sess-1');
+    await view.update({ children: null });
+    assert.equal(currentPath, '/chat');
+    assert.equal(authCalls, 1);
+    assert.equal(view.read().props.value.authReady, true);
+    assert.equal(view.read().props.value.isLoggedIn, true);
+  } finally {
+    view.unmount();
+  }
+});

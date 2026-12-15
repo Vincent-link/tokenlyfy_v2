@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { ApiRequestAbortedError } from '../api/client';
 import {
   getWalletActivities,
   getWalletPortfolio,
@@ -68,7 +69,7 @@ export function usePortfolioController() {
   const load = useCallback(
     async (refresh: boolean, options?: { silent?: boolean }) => {
       if (!userId) return false;
-      portfolioRequestRef.current?.abort();
+      portfolioRequestRef.current?.abort(new ApiRequestAbortedError('manual'));
       const controller = new AbortController();
       portfolioRequestRef.current = controller;
       const generation = ++portfolioGenerationRef.current;
@@ -197,7 +198,7 @@ export function usePortfolioController() {
 
   useEffect(() => () => {
     portfolioGenerationRef.current += 1;
-    portfolioRequestRef.current?.abort();
+    portfolioRequestRef.current?.abort(new ApiRequestAbortedError('manual'));
     portfolioRequestRef.current = null;
     activitiesRequestGenerationRef.current += 1;
     activitiesRequestRef.current?.abort('reset');

@@ -1,4 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
+import { ApiRequestAbortedError } from '../../api/client';
 import { discoverTokens, type DiscoveryCandidate } from '../../api/swap';
 import {
   DISCOVERY_BROWSER_TIMEOUT_MS,
@@ -14,8 +15,15 @@ export function useAssetDiscoveryQuery(category: DiscoveryCategory, limit = 12) 
     staleTime: 60_000,
     retry: false,
     queryFn: async ({ signal }) => {
+      if (signal.aborted) {
+        throw signal.reason ?? new ApiRequestAbortedError('manual');
+      }
       const request = createTimedAbortController(DISCOVERY_BROWSER_TIMEOUT_MS);
-      const onParentAbort = () => request.controller.abort();
+      const onParentAbort = () => {
+        if (!request.controller.signal.aborted) {
+          request.controller.abort(new ApiRequestAbortedError('manual'));
+        }
+      };
       signal.addEventListener('abort', onParentAbort, { once: true });
       try {
         const result = await discoverTokens(category, '1h', limit, {

@@ -10,6 +10,7 @@ from contextlib import asynccontextmanager
 from typing import Any
 from fastapi import Request
 from fastapi.responses import JSONResponse
+from hello_agents.infrastructure.database import db_operational_errors
 from hello_agents.infrastructure.http_client import aclose_http_clients
 from hello_agents.observability.metrics import METRICS
 from hello_agents.observability.structured_logging import (
@@ -176,6 +177,30 @@ def create_app():
         openapi_url=None if production else "/openapi.json",
     )
     configure_structured_logging()
+
+    async def _handle_database_error(request: Request, exc: Exception):
+        trace_id = getattr(request.state, "trace_id", "")
+        logger.warning(
+            "database_request_unavailable path=%s exception_type=%s trace_id=%s",
+            request.url.path,
+            type(exc).__name__,
+            trace_id,
+        )
+        response = JSONResponse(
+            status_code=503,
+            content={
+                "ok": False,
+                "code": "SERVICE_UNAVAILABLE",
+                "error": "数据服务暂时繁忙，请稍后重试",
+                "retryable": True,
+            },
+        )
+        if trace_id:
+            response.headers["X-Request-Id"] = trace_id
+        return response
+
+    for db_error_cls in db_operational_errors():
+        app.add_exception_handler(db_error_cls, _handle_database_error)
 
     @app.middleware("http")
     async def set_request_context(request: Request, call_next):

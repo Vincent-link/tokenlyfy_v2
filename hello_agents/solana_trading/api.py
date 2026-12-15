@@ -204,7 +204,12 @@ def build_solana_trading_router(
                 token,
                 timeout_seconds=min(request_budget.auth_seconds, remaining),
             )
-        except (TimeoutError, sqlite3.Error, OSError):
+        except (TimeoutError, sqlite3.Error, OSError) as exc:
+            _logger.warning(
+                "solana_trading_auth_unavailable exception_type=%s trace_id=%s",
+                type(exc).__name__,
+                getattr(request.state, "trace_id", ""),
+            )
             return JSONResponse(status_code=503, content={
                 "ok": False,
                 "code": "AUTH_UNAVAILABLE",

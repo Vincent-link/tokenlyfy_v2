@@ -128,10 +128,15 @@ export function TradingProvider({ children }: { children: ReactNode }) {
   );
   const tabIdRef = useRef(tabId);
   const locationRef = useRef(location);
+  const navigateRef = useRef(navigate);
 
   useEffect(() => {
     locationRef.current = location;
   }, [location]);
+
+  useEffect(() => {
+    navigateRef.current = navigate;
+  }, [navigate]);
 
   const bumpHistoryRefresh = useCallback(() => {
     setHistoryRefreshTick((n) => n + 1);
@@ -211,8 +216,8 @@ export function TradingProvider({ children }: { children: ReactNode }) {
     const current = locationRef.current;
     if (current.pathname === '/login') return;
     const from = encodeURIComponent(`${current.pathname}${current.search}`);
-    navigate(`/login?from=${from}`, { replace: true });
-  }, [navigate]);
+    navigateRef.current(`/login?from=${from}`, { replace: true });
+  }, []);
 
   const invalidateSession = useCallback(
     (reason: 'idle' | 'server' | 'unauthorized', options?: { broadcast?: boolean; revoke?: boolean }) => {
@@ -411,9 +416,9 @@ export function TradingProvider({ children }: { children: ReactNode }) {
     (sessionId: string) => {
       setActiveSessionId(sessionId);
       setResumeSessionId(sessionId);
-      navigate('/chat');
+      navigateRef.current('/chat');
     },
-    [navigate],
+    [],
   );
 
   const startNewChat = useCallback(() => {
@@ -421,8 +426,8 @@ export function TradingProvider({ children }: { children: ReactNode }) {
     setActiveSessionId(undefined);
     setResumeSessionId(undefined);
     setNewChatTick((n) => n + 1);
-    navigate('/chat');
-  }, [navigate]);
+    navigateRef.current('/chat');
+  }, []);
 
   const clearAuthNotice = useCallback(() => setAuthNotice(undefined), []);
 

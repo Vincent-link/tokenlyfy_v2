@@ -244,6 +244,43 @@ def test_explicit_session_heartbeat_refreshes_idle_timestamp(monkeypatch, tmp_pa
     assert _session_row(db_path)["last_seen_at"] > previous
 
 
+def test_recent_session_heartbeat_stays_read_only_without_sqlite_write(monkeypatch, tmp_path):
+    app, db_path = _create_app(monkeypatch, tmp_path)
+    client = TestClient(app, base_url=LOCAL_ORIGIN)
+    _login(client)
+    recent = (datetime.now(timezone.utc) - timedelta(seconds=30)).isoformat()
+    _update_session(db_path, last_seen_at=recent)
+
+    response = client.get("/wallet/auth/session")
+
+    assert response.status_code == 200
+    assert _session_row(db_path)["last_seen_at"] == recent
+
+
+def test_auth_session_unavailable_logs_redacted_warning_and_returns_503(
+    monkeypatch, tmp_path, caplog
+):
+    app, _db_path = _create_app(monkeypatch, tmp_path)
+    client = TestClient(app, base_url=LOCAL_ORIGIN)
+    _address, token = _login(client)
+
+    def broken_get_session(*_args, **_kwargs):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(app.state.services.auth_store, "get_session", broken_get_session)
+    with caplog.at_level("WARNING"):
+        session_res = client.get("/wallet/auth/session")
+        alerts_res = client.get("/alerts")
+
+    assert session_res.status_code == 503
+    assert session_res.json()["code"] == "AUTH_UNAVAILABLE"
+    assert alerts_res.status_code == 503
+    assert alerts_res.json()["code"] == "SERVICE_UNAVAILABLE"
+    assert "wallet_auth_session_unavailable exception_type=OperationalError" in caplog.text
+    assert "database_request_unavailable path=/alerts exception_type=OperationalError" in caplog.text
+    assert token not in caplog.text
+
+
 def test_background_authenticated_get_does_not_extend_idle_session(monkeypatch, tmp_path):
     app, db_path = _create_app(monkeypatch, tmp_path)
     client = TestClient(app, base_url=LOCAL_ORIGIN)

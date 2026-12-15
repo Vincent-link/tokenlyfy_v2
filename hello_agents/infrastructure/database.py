@@ -171,6 +171,8 @@ class SQLiteDatabase:
         connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA foreign_keys = ON")
         connection.execute("PRAGMA busy_timeout = 5000")
+        if self.db_path != ":memory:":
+            connection.execute("PRAGMA synchronous = NORMAL")
 
     def open_connection(self) -> sqlite3.Connection:
         """Open a dedicated unpooled connection and enforce artifact permissions."""

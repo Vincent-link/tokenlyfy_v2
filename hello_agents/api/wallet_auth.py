@@ -19,6 +19,9 @@ from nacl.signing import VerifyKey
 NONCE_TTL_MINUTES = int(os.getenv("WALLET_AUTH_NONCE_TTL_MINUTES", "10"))
 SESSION_TTL_DAYS = int(os.getenv("WALLET_AUTH_SESSION_TTL_DAYS", "7"))
 SESSION_IDLE_TTL_MINUTES = max(1, int(os.getenv("WALLET_AUTH_IDLE_TTL_MINUTES", "60")))
+SESSION_TOUCH_INTERVAL_SECONDS = max(
+    0, int(os.getenv("WALLET_AUTH_TOUCH_INTERVAL_SECONDS", "300"))
+)
 APP_NAME = os.getenv("WALLET_AUTH_APP_NAME", "Noa")
 SIWS_STATEMENT = os.getenv(
     "WALLET_AUTH_STATEMENT",
@@ -356,7 +359,8 @@ class WalletAuthStore:
         with self._s.connect() as conn:
             row = conn.execute(
                 """
-                SELECT token, user_id, address, expires_at FROM wallet_auth_sessions
+                SELECT token, user_id, address, last_seen_at, created_at, expires_at
+                FROM wallet_auth_sessions
                 WHERE token = ? AND expires_at >= ?
                   AND COALESCE(last_seen_at, created_at) >= ?
                 """,
@@ -364,7 +368,9 @@ class WalletAuthStore:
             ).fetchone()
             if not row:
                 return None
-            if touch:
+            if touch and _should_touch_session(
+                row["last_seen_at"] or row["created_at"], now_dt
+            ):
                 updated = conn.execute(
                     """UPDATE wallet_auth_sessions SET last_seen_at = ?
                     WHERE token = ? AND expires_at >= ?
@@ -467,3 +473,18 @@ def _origins_from_env() -> list[str]:
 
 def _token_digest(token: str) -> str:
     return "sha256:" + hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def _should_touch_session(last_seen_raw: Optional[str], now_dt: datetime) -> bool:
+    """Throttle last_seen_at updates so frequent heartbeats stay read-only."""
+    max_interval = max(0, SESSION_IDLE_TTL_MINUTES * 60 // 4)
+    interval_seconds = min(max(0, SESSION_TOUCH_INTERVAL_SECONDS), max_interval)
+    if interval_seconds <= 0 or not last_seen_raw:
+        return True
+    try:
+        last_seen_dt = datetime.fromisoformat(str(last_seen_raw))
+    except ValueError:
+        return True
+    if last_seen_dt.tzinfo is None:
+        last_seen_dt = last_seen_dt.replace(tzinfo=timezone.utc)
+    return (now_dt - last_seen_dt) >= timedelta(seconds=interval_seconds)
