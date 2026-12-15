@@ -10,6 +10,8 @@ from typing import Any, Dict, List, Optional
 
 import httpx
 
+from hello_agents.infrastructure.http_client import get_http_limits
+
 
 SOL_MINT = "So11111111111111111111111111111111111111112"
 
@@ -293,7 +295,10 @@ class JupiterClient:
             await client.aclose()
 
     def _new_http_client(self) -> httpx.AsyncClient:
-        return httpx.AsyncClient(timeout=self.timeout_seconds)
+        return httpx.AsyncClient(
+            timeout=self.timeout_seconds,
+            limits=get_http_limits(),
+        )
 
     def _discovery_attempt_timeout_seconds(self) -> float:
         raw = os.getenv("JUPITER_DISCOVERY_ATTEMPT_TIMEOUT_SECONDS", "2.5")

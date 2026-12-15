@@ -8,20 +8,17 @@ from hello_agents.api.trading_storage import TradingStorage
 from hello_agents.models.profile import UserProfile
 from hello_agents.trading.intent import IntentResult
 import json
-from typing import Any, Dict, List
+import time
+from typing import Any, Dict, List, Optional
 import hello_agents.api.chat_response as chat_response_module
 import hello_agents.api.chat_semantics as chat_semantics_module
 import hello_agents.api.configuration as configuration_module
 import hello_agents.api.engine_events as engine_events_module
 import hello_agents.api.follow_up_suggestions as follow_up_suggestions_module
 import hello_agents.api.trading_chat_ui as trading_chat_ui_module
+from hello_agents.observability.metrics import METRICS
 import hello_agents.trading as trading_module
-import hello_agents.trading.authority_policy as trading_authority_policy_module
-import hello_agents.trading.recommendation as trading_recommendation_module
-import hello_agents.trading.response_policy as trading_response_policy_module
-import hello_agents.trading.risk_evidence_policy as trading_risk_evidence_policy_module
-import hello_agents.trading.token_claim_policy as trading_token_claim_policy_module
-import hello_agents.trading.transfer_fee_policy as trading_transfer_fee_policy_module
+import hello_agents.trading.output_policy_pipeline as output_policy_pipeline_module
 
 _TOOL_PROGRESS_LABELS = {
     "get_balance": "钱包余额工具 · 查询最新余额",
@@ -55,7 +52,20 @@ async def run_agent_chat(
     user_id: str,
     user_meta: str | None,
 ) -> ChatResult:
+    turn_started_at = time.monotonic()
+    first_delta_at: Optional[float] = None
     await status("意图识别 · 已确定所需链上数据")
+    preview_ui = chat_semantics_module.structured_chat_ui(
+        profile, semantics, swap_intent=resolved_swap
+    )
+    has_swap_card = bool(preview_ui.get("swap_intent"))
+    allow_deposit_guidance = semantics.get("allow_deposit_guidance") is True
+    allow_trade_guidance = intent.intent in {"quote", "swap"}
+    live_filter = output_policy_pipeline_module.LiveLineContractFilter(
+        has_swap_card=has_swap_card,
+        allow_deposit_guidance=allow_deposit_guidance,
+        allow_trade_guidance=allow_trade_guidance,
+    )
     native_stream_parts: List[str] = []
     tool_asset_refs: List[Dict[str, Any]] = []
     engine_trace = engine_events_module.PublicEngineTrace()
@@ -113,11 +123,17 @@ async def run_agent_chat(
                 + "\n\n"
                 + model_system_prompt_extra
             )
-        engine_kwargs = (
-            {"on_event": on_engine_event}
-            if getattr(assistant, "supports_engine_events", False) is True
-            else {}
-        )
+        engine_kwargs: Dict[str, Any] = {}
+        if getattr(assistant, "supports_engine_events", False) is True:
+            engine_kwargs["on_event"] = on_engine_event
+        if getattr(assistant, "supports_short_circuit", False) is True:
+            def _short_circuit_check(tool_rows: List[Dict[str, str]]) -> Optional[str]:
+                match = output_policy_pipeline_module.resolve_deterministic_tool_reply(
+                    message, tool_rows
+                )
+                return match.reply if match is not None else None
+
+            engine_kwargs["short_circuit_check"] = _short_circuit_check
         if on_event is not None and callable(getattr(assistant, "run_stream", None)):
             stream_mode = "provider_native"
             loop = asyncio.get_running_loop()
@@ -135,18 +151,21 @@ async def run_agent_chat(
                     future.cancel()
 
             def on_token(delta: str) -> None:
-                nonlocal stream_started
+                nonlocal stream_started, first_delta_at
                 if not delta or (cancel_check and cancel_check()):
                     return
                 if not stream_started:
                     stream_started = True
                     run_on_loop(status("回答生成 · 正在组织查询结果"))
                 native_stream_parts.append(delta)
-                # 这里先只收集 provider 原始输出，不能直接展示。最终回答还要经过
-                # UI 契约校验；若先把原文流到前端，再在 done 时换成清洗后的文本，
-                # 用户会看到回答尾部在生成结束的一瞬间“消失”。
+                live_chunk = live_filter.push(delta)
+                if live_chunk:
+                    if first_delta_at is None:
+                        first_delta_at = time.monotonic()
+                    run_on_loop(emit("answer_delta", delta=live_chunk))
 
             def on_tool_call(name: str) -> None:
+                live_filter.disable()
                 if (
                     not name
                     or name in reported_tools
@@ -158,6 +177,7 @@ async def run_agent_chat(
                 run_on_loop(status(label))
 
             def on_tool_result(name: str, result: str) -> None:
+                live_filter.disable()
                 if not result or (cancel_check and cancel_check()):
                     return
                 tool_asset_refs.extend(
@@ -235,58 +255,26 @@ async def run_agent_chat(
     # The answer is display text. Actions have a separate structured Flash
     # response; do not parse Markdown tables/lists into executable controls.
     reply_preview = str(reply_raw or "").strip()
-    if on_event is not None and not native_stream_parts and reply_preview:
+    short_circuited = getattr(assistant, "last_short_circuited", False) is True
+    if on_event is not None and not native_stream_parts and reply_preview and not short_circuited:
         # 只用于不支持流接口的自定义 Agent 兼容路径；正式 TradingAgent 不走这里。
         stream_mode = "compatibility_fallback"
         await status("回答生成 · 正在组织查询结果")
 
     await status("结果校验 · 核对数据前提与可执行的下一步")
-    preview_ui = chat_semantics_module.structured_chat_ui(
-        profile, semantics, swap_intent=resolved_swap
-    )
     structured_recommendation = (
         trading_chat_ui_module.structured_recommendation_from_refs(tool_asset_refs)
     )
-    if structured_recommendation is not None:
-        reply_preview = trading_recommendation_module.enforce_recommendation_reply(
-            reply_preview,
-            structured_recommendation,
-        )
-    reply = trading_chat_ui_module.enforce_reply_ui_contract(
-        reply_preview,
-        has_swap_card=bool(preview_ui.get("swap_intent")),
-        allow_deposit_guidance=semantics.get("allow_deposit_guidance") is True,
-        allow_trade_guidance=intent.intent in {"quote", "swap"},
+    policy_result = output_policy_pipeline_module.apply_output_policies(
+        reply_raw=reply_preview,
+        message=message,
+        tool_results=raw_tool_results if isinstance(raw_tool_results, list) else [],
+        structured_recommendation=structured_recommendation,
+        has_swap_card=has_swap_card,
+        allow_deposit_guidance=allow_deposit_guidance,
+        allow_trade_guidance=allow_trade_guidance,
     )
-    # Monetary roles are calculated once from actual tool evidence, not
-    # rewritten by a model into a different top-up amount in its conclusion.
-    fee_reply = trading_response_policy_module.build_fee_shortfall_reply(
-        message, raw_tool_results if isinstance(raw_tool_results, list) else []
-    )
-    if fee_reply is not None:
-        reply = fee_reply
-    authority_reply = trading_authority_policy_module.build_authority_evidence_reply(
-        message, raw_tool_results if isinstance(raw_tool_results, list) else []
-    )
-    if authority_reply is not None:
-        reply = authority_reply
-    transfer_fee_reply = trading_transfer_fee_policy_module.build_transfer_fee_reply(
-        message, raw_tool_results if isinstance(raw_tool_results, list) else []
-    )
-    if transfer_fee_reply is not None:
-        reply = transfer_fee_reply
-    reply = trading_response_policy_module.enforce_concentration_scope(
-        reply, raw_tool_results if isinstance(raw_tool_results, list) else []
-    )
-    reply = trading_response_policy_module.enforce_fee_field_meaning(
-        reply, raw_tool_results if isinstance(raw_tool_results, list) else []
-    )
-    reply = trading_risk_evidence_policy_module.enforce_risk_evidence_summary(
-        reply, raw_tool_results if isinstance(raw_tool_results, list) else []
-    )
-    reply = trading_token_claim_policy_module.enforce_token_claim_meaning(
-        reply, raw_tool_results if isinstance(raw_tool_results, list) else []
-    )
+    reply = policy_result.reply
     if protocol_error:
         # The engine already supplied a bounded recovery explanation. Do
         # not convert a protocol failure into advice or a new trade card.
@@ -295,14 +283,47 @@ async def run_agent_chat(
         # Also protect custom engines and action-section-only output. Never
         # persist or emit an empty assistant message as a successful turn.
         raise RuntimeError("Empty displayable assistant answer")
+
+    if short_circuited:
+        stream_mode = "deterministic_shortcut"
+    elif on_event is None:
+        stream_mode = "non_stream"
+    elif not native_stream_parts:
+        stream_mode = "compatibility_fallback"
+    else:
+        stream_mode = "provider_native"
+
+    if short_circuited:
+        delivery_mode = "deterministic_shortcut"
+    elif on_event is None:
+        delivery_mode = "non_stream"
+    elif live_filter.has_emitted:
+        delivery_mode = "live_stream"
+    else:
+        delivery_mode = "buffered_verified"
+
     if on_event is not None and reply:
-        # 只把校验后的稳定文本交给浏览器。done.response.reply 与这些增量严格一致，
-        # 因此前端从流式占位切换为正式消息时不会丢段落或闪回旧文案。
-        for start in range(0, len(reply), 320):
-            await emit("answer_delta", delta=reply[start : start + 320])
+        # 已实时校验发出的前缀不再重复发送；剩余未发尾部按块补齐，确保
+        # 浏览器拼接的全部 answer_delta 与 done.response.reply 严格一致。
+        already_emitted = live_filter.emitted_text
+        if already_emitted and reply.startswith(already_emitted):
+            remaining = reply[len(already_emitted) :]
+            for start in range(0, len(remaining), 320):
+                await emit("answer_delta", delta=remaining[start : start + 320])
+        elif not already_emitted:
+            if first_delta_at is None:
+                first_delta_at = time.monotonic()
+            for start in range(0, len(reply), 320):
+                await emit("answer_delta", delta=reply[start : start + 320])
+
+    METRICS.observe_chat_ttft(
+        delivery_mode,
+        (first_delta_at if first_delta_at is not None else time.monotonic()) - turn_started_at,
+    )
     action_history = chat_response_module.repair_protocol_artifact_history(
         list(session_context.get("action_history") or history)
     )
+    action_plan: Dict[str, Any]
     if protocol_error:
         action_plan = {
             "suggestions": [],
@@ -360,6 +381,7 @@ async def run_agent_chat(
         "actions_model": action_plan.get("model"),
         "actions_reason": action_plan.get("reason"),
         "stream_mode": stream_mode,
+        "delivery_mode": delivery_mode,
         "memory_update": memory_update,
         "context_usage": {
             "budget": session_context.get("budget"),
@@ -397,6 +419,7 @@ async def run_agent_chat(
         "analysis_steps": analysis_steps,
         "execution_events": engine_trace.events,
         "stream_mode": stream_mode,
+        "delivery_mode": delivery_mode,
         "memory_update": meta_obj["memory_update"],
         "context_usage": meta_obj["context_usage"],
         "assistant_message_id": inserted_ids[-1] if inserted_ids else None,

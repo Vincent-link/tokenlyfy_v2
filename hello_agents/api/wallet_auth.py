@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import secrets
 import hashlib
 import json
@@ -433,6 +434,20 @@ def require_auth_user(headers: Any, auth_store: WalletAuthStore) -> Tuple[Option
     if not token:
         return None, "缺少登录凭证，请先使用 Solana 钱包签名登录"
     session = auth_store.get_session(token)
+    if not session:
+        return None, "登录已过期或无效，请重新签名登录"
+    return session["user_id"], None
+
+
+async def require_auth_user_async(
+    headers: Any,
+    auth_store: WalletAuthStore,
+) -> Tuple[Optional[str], Optional[str]]:
+    """Async counterpart to require_auth_user that offloads DB session lookup."""
+    token = extract_bearer_token(headers)
+    if not token:
+        return None, "缺少登录凭证，请先使用 Solana 钱包签名登录"
+    session = await asyncio.to_thread(auth_store.get_session, token)
     if not session:
         return None, "登录已过期或无效，请重新签名登录"
     return session["user_id"], None

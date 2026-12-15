@@ -15,7 +15,7 @@ export interface ParsedAssetRow {
 }
 
 function stripTrailingUsd(line: string): { text: string; usd?: number } {
-  const m = line.match(/\(\~\$([\d,.]+)\)\s*$/);
+  const m = line.match(/\(~\$([\d,.]+)\)\s*$/);
   if (!m || m.index === undefined) {
     return { text: line.trim() };
   }

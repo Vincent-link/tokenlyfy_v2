@@ -9,12 +9,9 @@ from urllib.parse import urlsplit
 from hello_agents.wallet import ChainId, parse_chain_id
 
 
-# 默认支持的链（与 wallet 一致）
+# 默认支持的链（当前仅支持 Solana）
 DEFAULT_CHAIN_IDS: List[str] = [
     ChainId.SOLANA.value,
-    ChainId.ETHEREUM.value,
-    ChainId.BSC.value,
-    ChainId.POLYGON.value,
 ]
 
 
@@ -54,6 +51,14 @@ def get_tool_timeout_seconds() -> float:
         return max(2.0, min(120.0, float(os.getenv("TRADING_TOOL_TIMEOUT_SECONDS", "15"))))
     except ValueError:
         return 15.0
+
+
+def get_qwen_thinking_budget() -> int:
+    """Qwen 复杂推理模式的思考 Token 上限（默认 4096；设为 0 表示不显式传上限）。"""
+    try:
+        return max(0, min(32_768, int(os.getenv("LLM_QWEN_THINKING_BUDGET", "4096"))))
+    except ValueError:
+        return 4096
 
 
 _DEEPSEEK_MODEL_ALIASES = {

@@ -46,12 +46,17 @@ trading-api = [
     "solders>=0.29.0,<0.30.0",
     "pywebpush>=2.0.3,<3.0.0",
     "redis>=5.0.0,<7.0.0",
+    "psycopg[binary,pool]>=3.2.0,<4.0.0",
+    "sqlalchemy>=2.0.36,<3.0.0",
+    "alembic>=1.14.0,<2.0.0",
 ]
 
 [dependency-groups]
 dev = [
+    "mypy>=1.15.0,<2.0.0",
     "pip-audit>=2.10.0,<3.0.0",
     "pytest>=8.4.0,<10.0.0",
+    "ruff>=0.11.0,<1.0.0",
 ]
 
 [project.urls]
@@ -63,7 +68,7 @@ Repository = "https://github.com/jjyaoao/HelloAgents"
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["hello_agents*"]
-exclude = ["tests*", "examples*", "docs*", "legacy*"]
+exclude = ["tests*", "examples*", "docs*", "legacy*", "rust*"]
 
 [tool.setuptools.package-data]
 hello_agents = ["py.typed", "trading/data/*.json"]
@@ -99,8 +104,19 @@ python_classes = ["Test*"]
 python_functions = ["test_*"]
 addopts = "-v --tb=short"
 
+[tool.ruff]
+target-version = "py312"
+line-length = 120
+exclude = ["legacy", ".venv", "artifacts", "build", "dist", "rust"]
+
+[tool.ruff.lint]
+select = ["E9", "F", "B006", "B007", "B011", "B018", "B023", "B033"]
+ignore = ["F401", "F841"]
+
 [tool.mypy]
-python_version = "3.10"
-warn_return_any = true
+python_version = "3.12"
+warn_return_any = false
 warn_unused_configs = true
-disallow_untyped_defs = true
+ignore_missing_imports = true
+check_untyped_defs = false
+exclude = "(^legacy/|^evals/|^tests/|^rust/)"

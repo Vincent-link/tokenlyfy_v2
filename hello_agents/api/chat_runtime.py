@@ -280,10 +280,11 @@ def optional_text(body: Dict[str, Any], field: str, *, max_bytes: int = 512) -> 
 
 
 class SessionTurnRegistry:
-    """Reject overlapping turns for one session in this API process.
+    """Reject overlapping turns for one session within this API process.
 
-    The production compose topology intentionally runs one API process.  The
-    token guards against an old request accidentally releasing a newer turn.
+    The token guards against an old request accidentally releasing a newer turn.
+    For multi-worker / multi-replica deployments, use RedisSessionTurnRegistry
+    via create_session_turn_registry().
     """
 
     def __init__(self) -> None:
@@ -302,6 +303,80 @@ class SessionTurnRegistry:
         with self._lock:
             if self._active.get(session_id) == token:
                 self._active.pop(session_id, None)
+
+    async def aclose(self) -> None:
+        return None
+
+
+class RedisSessionTurnRegistry:
+    """Distributed session turn lock backed by Redis SET NX EX + Lua token release."""
+
+    _RELEASE_SCRIPT = """
+if redis.call('GET', KEYS[1]) == ARGV[1] then
+  return redis.call('DEL', KEYS[1])
+end
+return 0
+"""
+
+    def __init__(self, redis_url: str, *, ttl_seconds: int = 120) -> None:
+        import redis
+
+        self._redis_url = redis_url
+        self._ttl_seconds = max(15, int(ttl_seconds))
+        self._redis = redis.Redis.from_url(
+            redis_url,
+            decode_responses=True,
+            socket_connect_timeout=1,
+            socket_timeout=1,
+        )
+        self._release_script = self._redis.register_script(self._RELEASE_SCRIPT)
+        self._redis.ping()
+
+    @staticmethod
+    def _key(session_id: str) -> str:
+        return f"noa:chat-turn:{session_id}"
+
+    def acquire(self, session_id: str) -> Optional[str]:
+        token = uuid.uuid4().hex
+        try:
+            acquired = self._redis.set(
+                self._key(session_id),
+                token,
+                nx=True,
+                ex=self._ttl_seconds,
+            )
+            return token if acquired else None
+        except Exception:
+            return None
+
+    def release(self, session_id: str, token: str) -> None:
+        try:
+            self._release_script(keys=[self._key(session_id)], args=[token])
+        except Exception:
+            pass
+
+    async def aclose(self) -> None:
+        try:
+            self._redis.close()
+        except Exception:
+            pass
+
+
+def create_session_turn_registry(
+    config: ChatRuntimeConfig,
+    *,
+    redis_url: str | None = None,
+) -> SessionTurnRegistry | RedisSessionTurnRegistry:
+    """Select Redis-backed distributed turn locks when Redis is active."""
+    resolved = (
+        redis_url
+        if redis_url is not None
+        else (os.getenv("CHAT_TURN_REDIS_URL") or "").strip()
+    )
+    if resolved:
+        ttl = max(30, int(config.deadline_seconds) + 30)
+        return RedisSessionTurnRegistry(resolved, ttl_seconds=ttl)
+    return SessionTurnRegistry()
 
 
 class BoundedEventBuffer:

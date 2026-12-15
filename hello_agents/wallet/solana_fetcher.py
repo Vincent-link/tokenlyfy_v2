@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import os
+import threading
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
-import requests
+import httpx
+
+from hello_agents.infrastructure.http_client import http_get, http_post
 
 from .balance_types import ChainId, ChainBalance, NativeBalance, TokenBalance
 from .fetcher import ChainBalanceFetcher
@@ -31,7 +34,11 @@ FALLBACK_SOL_LOGO_URI = (
     "https://assets.coingecko.com/coins/images/4128/large/solana.png"
 )
 
+_CACHE_LOCK = threading.Lock()
+_JUPITER_TOKENS_TTL_SECONDS = 6 * 3600
+_JUPITER_V2_ATTEMPTED_MAX = 4096
 _jupiter_tokens_memo: Optional[Dict[str, Dict[str, str]]] = None
+_jupiter_tokens_loaded_at: float = 0.0
 _jupiter_v2_lookup_attempted: set[str] = set()
 
 
@@ -56,14 +63,19 @@ def _fmt_usd(v: float) -> str:
 
 
 def _jupiter_token_meta() -> Dict[str, Dict[str, str]]:
-    """Jupiter token 列表：mint -> symbol / name / logo_uri（进程内缓存）。"""
-    global _jupiter_tokens_memo
-    if _jupiter_tokens_memo is not None:
-        return _jupiter_tokens_memo
+    """Jupiter token 列表：mint -> symbol / name / logo_uri（带锁与 TTL 的进程内缓存）。"""
+    global _jupiter_tokens_memo, _jupiter_tokens_loaded_at
+    now = time.monotonic()
+    with _CACHE_LOCK:
+        if (
+            _jupiter_tokens_memo is not None
+            and (now - _jupiter_tokens_loaded_at) < _JUPITER_TOKENS_TTL_SECONDS
+        ):
+            return _jupiter_tokens_memo
     out: Dict[str, Dict[str, str]] = {}
     for url in JUPITER_TOKEN_LIST_URLS:
         try:
-            r = requests.get(url, timeout=20)
+            r = http_get(url, timeout=20)
             r.raise_for_status()
             data = r.json()
             if isinstance(data, list):
@@ -99,7 +111,9 @@ def _jupiter_token_meta() -> Dict[str, Dict[str, str]]:
                 out[mint]["symbol"] = sym
             if not out[mint].get("name"):
                 out[mint]["name"] = sym
-    _jupiter_tokens_memo = out
+    with _CACHE_LOCK:
+        _jupiter_tokens_memo = out
+        _jupiter_tokens_loaded_at = time.monotonic()
     return out
 
 
@@ -110,15 +124,16 @@ def _enrich_jupiter_token_meta_for_mints(
     """用 Tokens V2 按持仓 mint 补齐 strict 列表缺失的名称、符号和图标。
 
     Tokens V2 的 search 支持逗号分隔的精确 mint；单钱包批量查询可避免逐币请求，
-    并通过进程内 attempted 集合避免 60 秒资产轮询反复消耗 Jupiter 配额。
+    并通过有界进程内 attempted 集合避免 60 秒资产轮询反复消耗 Jupiter 配额。
     """
     candidates: List[str] = []
-    for mint in dict.fromkeys(mints):
-        if not mint or mint in _jupiter_v2_lookup_attempted:
-            continue
-        current = meta.get(mint) or {}
-        if not current.get("symbol") or not current.get("name") or not current.get("logo_uri"):
-            candidates.append(mint)
+    with _CACHE_LOCK:
+        for mint in dict.fromkeys(mints):
+            if not mint or mint in _jupiter_v2_lookup_attempted:
+                continue
+            current = meta.get(mint) or {}
+            if not current.get("symbol") or not current.get("name") or not current.get("logo_uri"):
+                candidates.append(mint)
     if not candidates:
         return meta
 
@@ -130,7 +145,7 @@ def _enrich_jupiter_token_meta_for_mints(
     for index in range(0, len(candidates), 50):
         chunk = candidates[index : index + 50]
         try:
-            response = requests.get(
+            response = http_get(
                 f"{base_url}/search",
                 params={"query": ",".join(chunk)},
                 headers=headers,
@@ -140,32 +155,35 @@ def _enrich_jupiter_token_meta_for_mints(
             payload = response.json()
             if not isinstance(payload, list):
                 continue
-            for raw in payload:
-                if not isinstance(raw, dict):
-                    continue
-                mint = str(raw.get("id") or raw.get("address") or "").strip()
-                if mint not in chunk:
-                    continue
-                current = dict(meta.get(mint) or {})
-                symbol = str(raw.get("symbol") or "").strip()
-                name = str(raw.get("name") or symbol).strip()
-                logo = str(
-                    raw.get("icon") or raw.get("logoURI") or raw.get("logo_uri") or ""
-                ).strip()
-                if symbol:
-                    current["symbol"] = symbol
-                if name:
-                    current["name"] = name
-                if logo:
-                    current["logo_uri"] = logo
-                decimals_raw = raw.get("decimals")
-                if decimals_raw is not None:
-                    try:
-                        current["decimals"] = str(int(decimals_raw))
-                    except (TypeError, ValueError):
-                        pass
-                meta[mint] = current
-            _jupiter_v2_lookup_attempted.update(chunk)
+            with _CACHE_LOCK:
+                for raw in payload:
+                    if not isinstance(raw, dict):
+                        continue
+                    mint = str(raw.get("id") or raw.get("address") or "").strip()
+                    if mint not in chunk:
+                        continue
+                    current = dict(meta.get(mint) or {})
+                    symbol = str(raw.get("symbol") or "").strip()
+                    name = str(raw.get("name") or symbol).strip()
+                    logo = str(
+                        raw.get("icon") or raw.get("logoURI") or raw.get("logo_uri") or ""
+                    ).strip()
+                    if symbol:
+                        current["symbol"] = symbol
+                    if name:
+                        current["name"] = name
+                    if logo:
+                        current["logo_uri"] = logo
+                    decimals_raw = raw.get("decimals")
+                    if decimals_raw is not None:
+                        try:
+                            current["decimals"] = str(int(decimals_raw))
+                        except (TypeError, ValueError):
+                            pass
+                    meta[mint] = current
+                if len(_jupiter_v2_lookup_attempted) + len(chunk) > _JUPITER_V2_ATTEMPTED_MAX:
+                    _jupiter_v2_lookup_attempted.clear()
+                _jupiter_v2_lookup_attempted.update(chunk)
         except Exception:
             # 元数据失败不应阻断余额；下次刷新仍可重试。
             continue
@@ -181,7 +199,7 @@ def _jupiter_prices_usd(mints: List[str]) -> Dict[str, float]:
     for i in range(0, len(mints), chunk_size):
         part = mints[i : i + chunk_size]
         try:
-            r = requests.get(
+            r = http_get(
                 JUPITER_PRICE_URL,
                 params={"ids": ",".join(part)},
                 timeout=15,
@@ -275,7 +293,7 @@ class SolanaBalanceFetcher(ChainBalanceFetcher):
         last_error = "网络错误"
         for attempt in range(attempts):
             try:
-                resp = requests.post(
+                resp = http_post(
                     self._rpc_url,
                     json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params},
                     timeout=self._timeout,
@@ -298,7 +316,7 @@ class SolanaBalanceFetcher(ChainBalanceFetcher):
                 return data.get("result")
             except RuntimeError:
                 raise
-            except (requests.RequestException, ValueError) as exc:
+            except (httpx.HTTPError, ValueError) as exc:
                 # 不把 RPC URL 写进工具结果；付费 RPC 常把 API key 放在 query 中。
                 last_error = type(exc).__name__
                 if attempt + 1 < attempts:

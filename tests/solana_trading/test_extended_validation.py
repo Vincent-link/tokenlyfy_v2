@@ -372,3 +372,133 @@ def test_preview_and_prepare_expose_costs_without_authorizing_preview(buying, mo
     assert persisted['state'] == 'awaiting_signature'
     assert persisted['validation']['messageHash'] == prepared['validation']['messageHash']
     assert set(f.calls) <= {'getMultipleAccounts', 'getMinimumBalanceForRentExemption', 'simulateTransaction'}
+
+
+def _set_native_shared_authority(f: NativeFixture, authority_id: int, *, event_account: str | None = None) -> str:
+    authority = str(Pubkey.find_program_address([b'authority', bytes([authority_id])], pk(JUPITER))[0])
+    f.authority = authority
+    f.fee_owner = authority
+    f.accounts[authority] = account(SYSTEM)
+    f.token_specs[f.shared_in] = (f.input, authority, 0, f.ip)
+    f.token_specs[f.shared_out] = (f.output, authority, 0, f.op)
+    f.accounts[f.shared_in] = token_account(*f.token_specs[f.shared_in])
+    f.accounts[f.shared_out] = token_account(*f.token_specs[f.shared_out])
+    raw = bytearray(f.route_data)
+    raw[8] = authority_id
+    f.route_data = bytes(raw)
+    f.route_keys[0] = authority
+    f.route_keys[10] = event_account or authority
+    f.compile()
+    return authority
+
+
+@pytest.mark.parametrize('buying', [False, True])
+@pytest.mark.parametrize('authority_id', [0, 11, 15])
+@pytest.mark.parametrize('with_empty_pda', [False, True])
+def test_classic_spl_shared_route_with_platform_fee_and_program_event_authority(buying, authority_id, with_empty_pda):
+    f = NativeFixture(buying=buying, shared=True, token2022=False, native=False, new_output=False)
+    if buying:
+        # Non-native input already holds SPL balance (no WSOL wrap deposit).
+        f.token_specs[f.source] = (f.input, f.wallet, 50_000_000, f.ip)
+        f.accounts[f.source] = token_account(*f.token_specs[f.source])
+    empty_pda = None
+    if with_empty_pda:
+        empty_pda = str(Pubkey.find_program_address([b'optional_tick_array'], pk(DEX))[0])
+        assert not pk(empty_pda).is_on_curve()
+        f.accounts[empty_pda] = None
+        def make_ix_with_empty(program, data, keys):
+            return Instruction(
+                pk(program), data,
+                [AccountMeta(pk(k), k == f.wallet, k in f.token_specs or k in (f.wallet, f.pool, empty_pda)) for k in keys],
+            )
+        f.make_ix = make_ix_with_empty
+        f.route_keys.append(empty_pda)
+    _set_native_shared_authority(f, authority_id)
+    proof = f.verify()
+    assert proof['version'] == 'metis-accounts-v2'
+    assert proof['routeKind'] == 'shared'
+    assert proof['feeAccount'] == f.fee_account
+    assert proof['emptyAccounts'] == ([empty_pda] if with_empty_pda else [])
+    # Pre-RPC handoff avoids a wasted getMultipleAccounts round-trip.
+    assert f.calls.count('getMultipleAccounts') == 1
+    assert f.validator.check_record(f.intent(proof)) == proof
+    assert asyncio.run(f.validator.verify_confirmed(f.intent(proof))) is True
+
+
+def test_classic_spl_zero_fee_with_optional_uninitialized_amm_pda_hands_off_to_v2():
+    f = NativeFixture(buying=False, shared=True, token2022=False, native=False, new_output=False)
+    # Zero platform fee: hits v1 first and hands off cleanly to v2 on uninitialized AMM PDA.
+    f.fee = 0
+    f.output_amount = f.gross_output
+    f.order.update(
+        outAmount=str(f.output_amount),
+        otherAmountThreshold=str(f.output_amount * 9900 // 10000),
+        feeBps=0,
+        platformFee={'feeBps': 0},
+        feeMint=None,
+    )
+    f.route_keys.pop(12)  # No fee account when platform_fee_bps == 0.
+    raw = bytearray(f.route_data)
+    struct.pack_into('<Q', raw, 17, f.output_amount)
+    struct.pack_into('<H', raw, 27, 0)
+    f.route_data = bytes(raw)
+    empty_pda = str(Pubkey.find_program_address([b'optional_tick_array'], pk(DEX))[0])
+    assert not pk(empty_pda).is_on_curve()
+    f.accounts[empty_pda] = None
+    def make_ix_with_empty(program, data, keys):
+        return Instruction(
+            pk(program), data,
+            [AccountMeta(pk(k), k == f.wallet, k in f.token_specs or k in (f.wallet, f.pool, empty_pda)) for k in keys],
+        )
+    f.make_ix = make_ix_with_empty
+    f.route_keys.append(empty_pda)
+    _set_native_shared_authority(f, 9)
+    # Remove the 0-amount self-transfer emitted by NativeFixture.simulate() when fee == 0.
+    f.mutate = lambda sim: sim['innerInstructions'][-1]['instructions'].__setitem__(
+        slice(None),
+        [ix for ix in sim['innerInstructions'][-1]['instructions']
+         if ix['parsed']['info']['source'] != ix['parsed']['info']['destination']],
+    )
+    proof = f.verify()
+    assert proof['version'] == 'metis-accounts-v2'
+    assert proof['feeAccount'] is None
+    assert proof['emptyAccounts'] == [empty_pda]
+    assert asyncio.run(f.validator.verify_confirmed(f.intent(proof))) is True
+
+
+@pytest.mark.parametrize('case', ['id_16', 'wrong_authority_pda', 'stranger', 'empty_pda_initialized', 'fee_overcharge'])
+def test_classic_spl_shared_route_extended_boundaries_fail_closed(case):
+    f = NativeFixture(buying=False, shared=True, token2022=False, native=False, new_output=False)
+    if case == 'id_16':
+        _set_native_shared_authority(f, 16)
+    elif case == 'wrong_authority_pda':
+        wrong_pda = str(Pubkey.find_program_address([b'authority', bytes([2])], pk(JUPITER))[0])
+        f.accounts[wrong_pda] = account(SYSTEM)
+        _set_native_shared_authority(f, 11, event_account=wrong_pda)
+    elif case == 'stranger':
+        stranger = str(Pubkey.new_unique())
+        f.accounts[stranger] = account(SYSTEM)
+        _set_native_shared_authority(f, 11, event_account=stranger)
+    elif case == 'empty_pda_initialized':
+        empty_pda = str(Pubkey.find_program_address([b'optional_tick_array'], pk(DEX))[0])
+        f.accounts[empty_pda] = None
+        def make_ix_with_empty(program, data, keys):
+            return Instruction(
+                pk(program), data,
+                [AccountMeta(pk(k), k == f.wallet, k in f.token_specs or k in (f.wallet, f.pool, empty_pda)) for k in keys],
+            )
+        f.make_ix = make_ix_with_empty
+        f.route_keys.append(empty_pda)
+        _set_native_shared_authority(f, 11)
+        f.mutate = lambda sim: sim['snapshots'].__setitem__(empty_pda, account(DEX, b'init', lamports=1000))
+    else:
+        _set_native_shared_authority(f, 11)
+        def overcharge(sim):
+            rows = sim['innerInstructions'][-1]['instructions']
+            self_ix = next(r for r in rows if r['parsed']['info']['source'] == r['parsed']['info']['destination'])
+            self_ix['parsed']['info']['tokenAmount']['amount'] = str(f.fee + 1)
+        f.mutate = overcharge
+    with pytest.raises(TradingPolicyError):
+        f.verify()
+    if case in {'id_16', 'wrong_authority_pda', 'stranger'}:
+        assert 'simulateTransaction' not in f.calls

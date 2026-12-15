@@ -1,16 +1,9 @@
-"""POST /wallet/link user_id 推导（addr_evm_ / addr_sol_）"""
+"""POST /wallet/link user_id derivation (Solana-only addr_sol_)."""
 
 import pytest
 
 from hello_agents.api.services.wallet import _derive_user_id_from_connections
-from hello_agents.wallet import ChainId, Connection
-
-
-def test_derive_evm_lowercase():
-    uid = _derive_user_id_from_connections(
-        [Connection(chain_id=ChainId.ETHEREUM, address="0xAbCdef0000000000000000000000000000AbCd")]
-    )
-    assert uid == "addr_evm_0xabcdef0000000000000000000000000000abcd"
+from hello_agents.wallet import ChainId, Connection, parse_chain_id
 
 
 def test_derive_solana_preserves_case():
@@ -19,11 +12,10 @@ def test_derive_solana_preserves_case():
     assert uid == f"addr_sol_{pk}"
 
 
-def test_derive_evm_bsc():
-    uid = _derive_user_id_from_connections(
-        [Connection(chain_id=ChainId.BSC, address="0x0000000000000000000000000000000000000001")]
-    )
-    assert uid == "addr_evm_0x0000000000000000000000000000000000000001"
+def test_unsupported_evm_chain_id_is_rejected():
+    assert parse_chain_id("eip155:1") is None
+    assert parse_chain_id("eip155:56") is None
+    assert parse_chain_id("solana") == ChainId.SOLANA
 
 
 def test_empty_connections_raises():

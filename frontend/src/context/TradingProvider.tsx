@@ -7,7 +7,16 @@ import {
   type ReactNode,
 } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { TradingContext, type TradingContextValue } from './TradingContext';
+import {
+  AuthContext,
+  RefreshSignalsContext,
+  SessionNavContext,
+  TradingContext,
+  type AuthContextValue,
+  type RefreshSignalsValue,
+  type SessionNavValue,
+  type TradingContextValue,
+} from './TradingContext';
 import { useWalletLinkSync } from '../hooks/useWalletLinkSync';
 import {
   clearLegacyAuthStorage,
@@ -112,11 +121,12 @@ export function TradingProvider({ children }: { children: ReactNode }) {
   const lastServerTouchRef = useRef(0);
   const serverTouchInFlightRef = useRef(false);
   const invalidatingRef = useRef(false);
-  const tabIdRef = useRef(
+  const [tabId] = useState(() =>
     typeof crypto !== 'undefined' && 'randomUUID' in crypto
       ? crypto.randomUUID()
       : `${Date.now()}-${Math.random()}`,
   );
+  const tabIdRef = useRef(tabId);
   const locationRef = useRef(location);
 
   useEffect(() => {
@@ -416,26 +426,17 @@ export function TradingProvider({ children }: { children: ReactNode }) {
 
   const clearAuthNotice = useCallback(() => setAuthNotice(undefined), []);
 
-  const value = useMemo<TradingContextValue>(
+  const isLoggedIn = Boolean(authReady && userId);
+
+  const authValue = useMemo<AuthContextValue>(
     () => ({
       userId,
       authReady,
       authError,
       retryAuth,
-      isLoggedIn: Boolean(authReady && userId),
+      isLoggedIn,
       authNotice,
       clearAuthNotice,
-      activeSessionId,
-      setActiveSessionId,
-      historyRefreshTick,
-      bumpHistoryRefresh,
-      portfolioRefreshTick,
-      bumpPortfolioRefresh,
-      resumeSessionId,
-      onResumeConsumed: resumeConsumed,
-      continueChatSession,
-      startNewChat,
-      newChatTick,
       syncWalletNow: syncNow,
       onWeb3Login: handleLinked,
       logout: handleClear,
@@ -445,30 +446,65 @@ export function TradingProvider({ children }: { children: ReactNode }) {
       authReady,
       authError,
       retryAuth,
+      isLoggedIn,
       authNotice,
       clearAuthNotice,
-      activeSessionId,
-      historyRefreshTick,
-      bumpHistoryRefresh,
-      portfolioRefreshTick,
-      bumpPortfolioRefresh,
-      resumeSessionId,
-      resumeConsumed,
-      continueChatSession,
-      startNewChat,
-      newChatTick,
       syncNow,
       handleLinked,
       handleClear,
     ],
   );
 
+  const refreshValue = useMemo<RefreshSignalsValue>(
+    () => ({
+      historyRefreshTick,
+      bumpHistoryRefresh,
+      portfolioRefreshTick,
+      bumpPortfolioRefresh,
+      newChatTick,
+    }),
+    [
+      historyRefreshTick,
+      bumpHistoryRefresh,
+      portfolioRefreshTick,
+      bumpPortfolioRefresh,
+      newChatTick,
+    ],
+  );
+
+  const sessionValue = useMemo<SessionNavValue>(
+    () => ({
+      activeSessionId,
+      setActiveSessionId,
+      resumeSessionId,
+      onResumeConsumed: resumeConsumed,
+      continueChatSession,
+      startNewChat,
+    }),
+    [
+      activeSessionId,
+      resumeSessionId,
+      resumeConsumed,
+      continueChatSession,
+      startNewChat,
+    ],
+  );
+
+  const value = useMemo<TradingContextValue>(
+    () => ({
+      ...authValue,
+      ...refreshValue,
+      ...sessionValue,
+    }),
+    [authValue, refreshValue, sessionValue],
+  );
+
   const warningMinutes = sessionWarning
     ? Math.max(1, Math.ceil(sessionWarning.remainingMs / 60_000))
     : undefined;
 
-  return (
-    <TradingContext.Provider value={value}>
+  const content = (
+    <>
       {children}
       {userId && sessionWarning && warningMinutes && (
         <aside className="session-expiry-warning" role="status" aria-live="polite">
@@ -487,6 +523,24 @@ export function TradingProvider({ children }: { children: ReactNode }) {
           )}
         </aside>
       )}
+    </>
+  );
+
+  // When running under legacy unit harnesses that mock only TradingContext,
+  // avoid crashing on missing sub-providers while always nesting them at runtime.
+  const nested = AuthContext && RefreshSignalsContext && SessionNavContext ? (
+    <AuthContext.Provider value={authValue}>
+      <RefreshSignalsContext.Provider value={refreshValue}>
+        <SessionNavContext.Provider value={sessionValue}>
+          {content}
+        </SessionNavContext.Provider>
+      </RefreshSignalsContext.Provider>
+    </AuthContext.Provider>
+  ) : content;
+
+  return (
+    <TradingContext.Provider value={value}>
+      {nested}
     </TradingContext.Provider>
   );
 }

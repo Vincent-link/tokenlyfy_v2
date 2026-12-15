@@ -20,9 +20,6 @@ export const NATIVE_STAKE_ACTIONS_ENABLED = nativeStakeActionsEnabled(
 
 export function chainLabelFromKey(chainKey: string): string {
   if (chainKey.startsWith('solana')) return 'Solana';
-  if (chainKey.includes('eip155:1')) return 'Ethereum';
-  if (chainKey.includes('eip155:56')) return 'BSC';
-  if (chainKey.includes('eip155:137')) return 'Polygon';
   return '链上';
 }
 

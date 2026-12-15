@@ -1,16 +1,17 @@
-import { Component, Suspense, lazy } from 'react';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { Component, Suspense, lazy, useEffect, useRef } from 'react';
+import { QueryClientProvider, useQueryClient } from '@tanstack/react-query';
 import { BrowserRouter, Navigate, Outlet, Route, Routes } from 'react-router-dom';
+import { appQueryClient } from './config/queryClient';
 import { SolanaProviders } from './config/solana';
 import { AppSidebar } from './components/AppSidebar';
 import { UnifiedWalletBar } from './components/UnifiedWalletBar';
 import { AlertNotificationCenter } from './components/AlertNotificationCenter';
 import { RequireAuth } from './components/RequireAuth';
+import { useAuthContext } from './context/TradingContext';
 import { TradingProvider } from './context/TradingProvider';
 import { buildErrorPresentation } from './lib/errorPresentation';
 import './App.css';
 
-const queryClient = new QueryClient();
 const Chat = lazy(() => import('./components/Chat').then((module) => ({ default: module.Chat })));
 const SessionHistory = lazy(() =>
   import('./components/SessionHistory').then((module) => ({ default: module.SessionHistory })),
@@ -138,13 +139,35 @@ function AppRoutes() {
   );
 }
 
+function QueryCacheSync() {
+  const { userId } = useAuthContext();
+  const queryClient = useQueryClient();
+  const previousUserIdRef = useRef<string | undefined>(userId);
+
+  useEffect(() => {
+    const previous = previousUserIdRef.current;
+    previousUserIdRef.current = userId;
+    // Only clear account-scoped caches on logout or wallet account switch,
+    // never on initial hydration (undefined -> userId) which would wipe
+    // public queries already fetched on mount (e.g. /discover).
+    if (previous && previous !== userId) {
+      queryClient.removeQueries({
+        predicate: (query) => query.queryKey[0] !== 'asset-discovery',
+      });
+    }
+  }, [queryClient, userId]);
+
+  return null;
+}
+
 function App() {
   return (
     <ErrorBoundary>
-      <QueryClientProvider client={queryClient}>
+      <QueryClientProvider client={appQueryClient}>
         <SolanaProviders>
           <BrowserRouter>
             <TradingProvider>
+              <QueryCacheSync />
               <AppRoutes />
             </TradingProvider>
           </BrowserRouter>

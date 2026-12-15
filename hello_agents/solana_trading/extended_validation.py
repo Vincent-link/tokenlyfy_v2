@@ -23,6 +23,7 @@ from .semantic_validation import (
     TOKEN, TOKEN_2022, MEMO, ASSOCIATED_TOKEN, MAX_NETWORK_FEE,
     MAX_PLATFORM_FEE_BPS, SIGNATURE_FEE_LAMPORTS,
 )
+from . import validation_common
 from .account_lifecycle import parse_lifecycle
 
 EXTENDED_POLICY_VERSION = 'metis-accounts-v2'
@@ -52,62 +53,29 @@ class ExtendedMetisTransactionValidator(MetisTransactionValidator):
     async def _verify(self, *, request, wallet, order):
         ctx = extended_context(request, wallet, order)
         encoded = order['transaction']
-        raw = base64.b64decode(encoded, validate=True)
-        require(len(raw) <= 1232)
-        tx = VersionedTransaction.from_bytes(raw)
-        tx.sanitize()
-        require(bytes(tx) == raw)
-        m = tx.message
-        require(isinstance(m, MessageV0), 'TRANSACTION_ROUTE_UNSUPPORTED', route_reason='transaction_version')
-        require(m.header.num_required_signatures == 1 and m.header.num_readonly_signed_accounts == 0)
-        require(len(tx.signatures) == 1 and bytes(tx.signatures[0]) == bytes(64))
-        keys = list(map(str, m.account_keys))
-        require(keys[0] == wallet and not tx.uses_durable_nonce())
-        count = len(keys)
-        writable = [i < count - m.header.num_readonly_unsigned_accounts for i in range(count)]
-        slot, loaded = 0, {'writable': [], 'readonly': []}
-        if m.address_table_lookups:
-            lookup_keys = [str(x.account_key) for x in m.address_table_lookups]
-            require(len(set(lookup_keys)) == len(lookup_keys))
-            slot, tables = await self._accounts(lookup_keys)
-            for lookup, account in zip(m.address_table_lookups, tables):
-                require(account is not None and account.get('owner') == ALT and not account.get('executable'))
-                table = AddressLookupTable.deserialize(_raw(account))
-                require(table.meta.deactivation_slot == 2**64 - 1)
-                active = len(table.addresses) if table.meta.last_extended_slot < slot else table.meta.last_extended_slot_start_index
-                for name, indexes in (('writable', lookup.writable_indexes), ('readonly', lookup.readonly_indexes)):
-                    for i in indexes:
-                        require(i < active)
-                        loaded[name].append(str(table.addresses[i]))
-            keys += loaded['writable'] + loaded['readonly']
-            writable += [True] * len(loaded['writable']) + [False] * len(loaded['readonly'])
-        require(len(keys) <= 100 and len(set(keys)) == len(keys))
-        slot, accounts = await self._accounts(keys, slot)
-        require(accounts[0]['owner'] == SYSTEM and not accounts[0].get('executable') and not _raw(accounts[0]))
+        _tx, m, keys, writable = validation_common.decode_and_sanitize_v0_tx(
+            encoded, wallet, require_fn=require
+        )
+        slot, loaded, keys, writable, accounts = (
+            await validation_common.resolve_address_lookup_tables(
+                fetch_accounts=self._accounts,
+                message=m,
+                keys=keys,
+                writable=writable,
+                require_fn=require,
+                raw_fn=_raw,
+            )
+        )
         by_key = dict(zip(keys, accounts))
-        route_ix, route_index, other, seen_compute, cu_limit, cu_price = None, -1, [], set(), 0, 0
-        for index, ix in enumerate(m.instructions):
-            program = keys[ix.program_id_index]
-            require(not writable[ix.program_id_index])
-            if program == COMPUTE:
-                require(route_ix is None and not other and not ix.accounts and len(ix.data) > 0)
-                kind = ix.data[0]
-                require(kind in (2, 3) and kind not in seen_compute)
-                seen_compute.add(kind)
-                require(len(ix.data) == (5 if kind == 2 else 9))
-                if kind == 2:
-                    cu_limit = int.from_bytes(ix.data[1:], 'little')
-                    require(0 < cu_limit <= 1_400_000)
-                else:
-                    cu_price = int.from_bytes(ix.data[1:], 'little')
-            elif program == JUPITER:
-                require(route_ix is None)
-                route_ix, route_index = ix, index
-            else:
-                other.append((index, ix))
-        require(route_ix is not None and cu_limit > 0)
-        fee = SIGNATURE_FEE_LAMPORTS + (cu_limit * cu_price + 999_999) // 1_000_000
-        require(fee <= MAX_NETWORK_FEE, 'NETWORK_FEE_LIMIT_EXCEEDED')
+        route_ix, route_index, other, fee = (
+            validation_common.parse_compute_budget_and_route(
+                instructions=m.instructions,
+                keys=keys,
+                writable=writable,
+                allow_extra_instructions=True,
+                require_fn=require,
+            )
+        )
         authority_id, programs, steps = _route(bytes(route_ix.data), ctx, order.get('routePlan') or [])
         a = [keys[i] for i in route_ix.accounts]
         event = str(Pubkey.find_program_address([b'__event_authority'], Pubkey.from_string(JUPITER))[0])
@@ -142,8 +110,12 @@ class ExtendedMetisTransactionValidator(MetisTransactionValidator):
             bindings = [(source, ctx.input_mint, wallet), (destination, ctx.output_mint, wallet)]
         else:
             require(len(a) >= 12 and a[1] == wallet and a[6:10] == [ctx.input_mint, ctx.output_mint, ip, op])
+            assert authority_id is not None
             authority = str(Pubkey.find_program_address([b'authority', bytes([authority_id])], Pubkey.from_string(JUPITER))[0])
-            require(a[0] == authority and a[10:12] == [event, JUPITER])
+            # Jupiter's on-chain IDL (C88XWfp26heEmDkmfSzeXP7Fd7GQJ2j9dDTUsyiZbUTa)
+            # allows program_authority as event_authority when authority id < 16.
+            valid_event_authority = a[10] == event or (authority_id < 16 and a[10] == authority)
+            require(a[0] == authority and valid_event_authority and a[11] == JUPITER)
             source, destination, shared_source, shared_destination, remaining_start = a[2], a[5], a[3], a[4], 12
             if ctx.platform_fee_bps:
                 require(len(a) > 12)
@@ -280,24 +252,24 @@ class ExtendedMetisTransactionValidator(MetisTransactionValidator):
         return proof
 
     def check_record(self, intent, *, allow_expired=False):
-        proof = intent.get('validation')
-        require(isinstance(proof, dict) and proof.get('version') == EXTENDED_POLICY_VERSION)
-        require(digest({k: v for k, v in proof.items() if k != 'summaryHash'}) == proof.get('summaryHash'))
-        ctx = SwapContext(**proof['context'])
-        require((ctx.request_id, ctx.wallet, ctx.input_mint, ctx.output_mint, str(ctx.amount)) ==
-                (intent['request_id'], intent['wallet_address'], intent['input_mint'], intent['output_mint'], intent['amount']))
-        require(message_hash(intent['order']['transaction']) == proof['messageHash'])
-        require(allow_expired or time.time() < ctx.expires_at, 'TRANSACTION_REVIEW_EXPIRED')
-        return proof
+        return validation_common.check_proof_record(
+            intent,
+            expected_version=EXTENDED_POLICY_VERSION,
+            allow_expired=allow_expired,
+            swap_context_cls=SwapContext,
+            digest_fn=digest,
+            message_hash_fn=message_hash,
+            require_fn=require,
+        )
 
     async def verify_confirmed(self, intent):
         proof = self.check_record(intent, allow_expired=True)
-        reply = await self.client._rpc('getTransaction', [intent['signature'], {'encoding': 'base64', 'commitment': 'confirmed', 'maxSupportedTransactionVersion': 0}])
-        result = reply.get('result')
-        if result is None:
-            return False
-        require(message_hash(result['transaction'][0]) == proof['messageHash'])
-        require(result['meta']['err'] is None and result['meta'].get('loadedAddresses') == proof['loadedAddresses'])
         from .transaction_effects import check_extended_effects
-        check_extended_effects(proof, result['meta'])
-        return True
+        return await validation_common.verify_confirmed_transaction(
+            client=self.client,
+            proof=proof,
+            signature=intent['signature'],
+            message_hash_fn=message_hash,
+            check_effects_fn=check_extended_effects,
+            require_fn=require,
+        )

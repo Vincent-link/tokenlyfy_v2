@@ -7,7 +7,10 @@ import sqlite3
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Optional
 
-from hello_agents.infrastructure.database import ConnectionProvider
+from hello_agents.infrastructure.database import (
+    ConnectionProvider,
+    db_integrity_errors,
+)
 
 from .errors import (
     safe_execution_signature,
@@ -71,6 +74,8 @@ class TradeIntentStore:
                     ON solana_trade_intents(user_id, created_at);
                 CREATE INDEX IF NOT EXISTS idx_solana_trade_signature
                     ON solana_trade_intents(signature);
+                CREATE INDEX IF NOT EXISTS idx_solana_trade_state_expires
+                    ON solana_trade_intents(state, expires_at);
                 CREATE TABLE IF NOT EXISTS solana_trade_wallet_halts (
                     wallet_address TEXT PRIMARY KEY,
                     request_id TEXT NOT NULL,
@@ -129,13 +134,13 @@ class TradeIntentStore:
 
     @staticmethod
     def _expire_due_awaiting_signatures(
-        conn: sqlite3.Connection,
+        conn: Any,
         *,
         now: str,
-    ) -> None:
+    ) -> int:
         """Materialize quote expiry and erase any legacy signing material."""
 
-        conn.execute(
+        cursor = conn.execute(
             """
             UPDATE solana_trade_intents
             SET state = 'expired', signed_transaction = NULL, wallet_signature = NULL,
@@ -144,10 +149,44 @@ class TradeIntentStore:
             """,
             (now, now),
         )
+        return int(cursor.rowcount or 0)
+
+    def expire_due_awaiting_signatures(self, *, now: Optional[str] = None) -> int:
+        """Public maintenance hook to materialize expired awaiting_signature rows."""
+        effective_now = now or _iso(datetime.now(timezone.utc))
+        with self._storage.connect() as conn:
+            count = self._expire_due_awaiting_signatures(conn, now=effective_now)
+            conn.commit()
+            return count
 
     @staticmethod
-    def _scrub_legacy_provider_payloads(conn: sqlite3.Connection) -> None:
-        """Remove provider diagnostics that older releases may have persisted."""
+    def _project_intent_expiry(data: Dict[str, Any], *, now: str) -> Dict[str, Any]:
+        """Project quote expiry on reads without acquiring a SQLite write lock."""
+        if (
+            data.get("state") == "awaiting_signature"
+            and str(data.get("expires_at") or "") < now
+        ):
+            data["state"] = "expired"
+            data["signed_transaction"] = None
+            data["wallet_signature"] = None
+        return data
+
+    @staticmethod
+    def _scrub_legacy_provider_payloads(conn: Any) -> None:
+        """One-time versioned scrub for legacy provider diagnostics; skips clean rows."""
+
+        has_meta_table = (
+            conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'app_meta'"
+            ).fetchone()
+            is not None
+        )
+        if has_meta_table:
+            done_row = conn.execute(
+                "SELECT value FROM app_meta WHERE key = 'solana_trade_intents_payload_scrub_v1'"
+            ).fetchone()
+            if done_row and str(done_row["value"]) == "1":
+                return
 
         rows = conn.execute(
             """
@@ -167,6 +206,18 @@ class TradeIntentStore:
             signature = safe_execution_signature(row["signature"])
             if row["error_code"] or row["error_message"]:
                 error_code, error_message = stable_intent_error(row["error_code"])
+            new_order_json = json.dumps(order, ensure_ascii=False)
+            new_execute_json = (
+                json.dumps(execute, ensure_ascii=False) if execute is not None else None
+            )
+            if (
+                new_order_json == row["order_json"]
+                and new_execute_json == row["execute_json"]
+                and signature == row["signature"]
+                and error_code == row["error_code"]
+                and error_message == row["error_message"]
+            ):
+                continue
             conn.execute(
                 """
                 UPDATE solana_trade_intents
@@ -175,13 +226,19 @@ class TradeIntentStore:
                 WHERE request_id = ?
                 """,
                 (
-                    json.dumps(order, ensure_ascii=False),
-                    json.dumps(execute, ensure_ascii=False) if execute is not None else None,
+                    new_order_json,
+                    new_execute_json,
                     signature,
                     error_code,
                     error_message,
                     row["request_id"],
                 ),
+            )
+        if has_meta_table and rows:
+            conn.execute(
+                "INSERT INTO app_meta (key, value) "
+                "VALUES ('solana_trade_intents_payload_scrub_v1', '1') "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value"
             )
 
     def create(
@@ -230,14 +287,14 @@ class TradeIntentStore:
                         json.dumps(validation, ensure_ascii=False) if validation is not None else None,
                     ),
                 )
-            except sqlite3.IntegrityError as exc:
+            except db_integrity_errors() as exc:
                 raise ValueError("Jupiter request_id 已存在，拒绝覆盖已有交易状态") from exc
             conn.commit()
         return self.get_owned(request_id, user_id, wallet_address) or {}
 
     def get_owned(self, request_id: str, user_id: str, wallet_address: str) -> Optional[Dict[str, Any]]:
+        now = _iso(datetime.now(timezone.utc))
         with self._storage.connect() as conn:
-            self._expire_due_awaiting_signatures(conn, now=_iso(datetime.now(timezone.utc)))
             row = conn.execute(
                 """
                 SELECT * FROM solana_trade_intents
@@ -247,7 +304,7 @@ class TradeIntentStore:
             ).fetchone()
         if not row:
             return None
-        data = dict(row)
+        data = self._project_intent_expiry(dict(row), now=now)
         data["order"] = sanitize_order_for_storage(_load_json_object(data.pop("order_json")))
         data["validation"] = _load_json_object(data.pop("validation_json", None))
         raw_execute = data.pop("execute_json")
@@ -300,8 +357,8 @@ class TradeIntentStore:
         *,
         limit: int = 20,
     ) -> list[Dict[str, Any]]:
+        now = _iso(datetime.now(timezone.utc))
         with self._storage.connect() as conn:
-            self._expire_due_awaiting_signatures(conn, now=_iso(datetime.now(timezone.utc)))
             rows = conn.execute(
                 """
                 SELECT * FROM solana_trade_intents
@@ -312,7 +369,7 @@ class TradeIntentStore:
             ).fetchall()
         intents: list[Dict[str, Any]] = []
         for row in rows:
-            data = dict(row)
+            data = self._project_intent_expiry(dict(row), now=now)
             data["order"] = sanitize_order_for_storage(_load_json_object(data.pop("order_json")))
             raw_execute = data.pop("execute_json")
             data["execute"] = sanitize_execute_result(_load_json_object(raw_execute)) if raw_execute else None
@@ -322,7 +379,6 @@ class TradeIntentStore:
     def list_reconcilable(self, *, limit: int = 100) -> list[Dict[str, Any]]:
         """Return pending intents that have canonical signature or exact signed bytes."""
         with self._storage.connect() as conn:
-            self._expire_due_awaiting_signatures(conn, now=_iso(datetime.now(timezone.utc)))
             rows = conn.execute(
                 """
                 SELECT * FROM solana_trade_intents

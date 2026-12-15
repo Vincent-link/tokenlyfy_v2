@@ -1,3 +1,7 @@
+# Playwright artifacts
+playwright-report/
+test-results/
+
 # Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[cod]
@@ -122,6 +126,7 @@ celerybeat.pid
 # 环境变量文件
 .env
 .env.local
+.env.production
 .env.*.local
 
 # Local runtimes and generated application state

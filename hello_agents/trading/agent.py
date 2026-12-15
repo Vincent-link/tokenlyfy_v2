@@ -16,7 +16,7 @@ from hello_agents.core.llm import HelloAgentsLLM
 from hello_agents.tools.registry import ToolRegistry
 from hello_agents.wallet import create_default_registry
 
-from .config import get_max_turns, get_tool_timeout_seconds
+from .config import get_max_turns, get_qwen_thinking_budget, get_tool_timeout_seconds
 from .prompts import TRADING_SYSTEM_PROMPT
 from .tools import (
     ChainBalanceTool,
@@ -91,10 +91,15 @@ def _build_trading_registry(
     return _BoundWalletRegistry(tool_registry, bound_connections) if bound_connections is not None else tool_registry
 
 
+def _str_attr(obj: Any, name: str) -> str:
+    value = getattr(obj, name, None)
+    return value.strip().lower() if isinstance(value, str) else ""
+
+
 def _deepseek_thinking_kwargs(llm: HelloAgentsLLM) -> Dict[str, Any]:
     """启用 DeepSeek V4 thinking，以便响应含 reasoning_content。"""
-    provider = (getattr(llm, "provider", None) or "").lower()
-    model = (getattr(llm, "model", None) or "").lower()
+    provider = _str_attr(llm, "provider")
+    model = _str_attr(llm, "model")
     if provider != "deepseek" and "deepseek" not in model:
         return {}
     return {
@@ -103,6 +108,29 @@ def _deepseek_thinking_kwargs(llm: HelloAgentsLLM) -> Dict[str, Any]:
             "reasoning_effort": "high",
         }
     }
+
+
+def _provider_thinking_kwargs(
+    llm: HelloAgentsLLM, *, enable_thinking: bool
+) -> Dict[str, Any]:
+    """按模型厂商显式下发思考模式开关，避免依赖上游默认值导致简单对话变慢。"""
+    provider = _str_attr(llm, "provider")
+    model = _str_attr(llm, "model")
+    base_url = _str_attr(llm, "base_url")
+
+    if provider == "deepseek" or "deepseek" in model:
+        return _deepseek_thinking_kwargs(llm) if enable_thinking else {}
+
+    if provider == "qwen" or "dashscope" in base_url or model.startswith("qwen"):
+        if not enable_thinking:
+            return {"extra_body": {"enable_thinking": False}}
+        extra: Dict[str, Any] = {"enable_thinking": True}
+        budget = get_qwen_thinking_budget()
+        if budget > 0:
+            extra["thinking_budget"] = budget
+        return {"extra_body": extra}
+
+    return {}
 
 
 class TradingAgent:
@@ -171,8 +199,10 @@ class TradingAgent:
     ) -> str:
         """执行一轮对话，返回助手最终回复；推理轨迹写入 last_thinking。"""
         call_kwargs = dict(kwargs)
-        if self._enable_thinking and "extra_body" not in call_kwargs:
-            call_kwargs.update(_deepseek_thinking_kwargs(self.llm))
+        if "extra_body" not in call_kwargs:
+            call_kwargs.update(
+                _provider_thinking_kwargs(self.llm, enable_thinking=self._enable_thinking)
+            )
         return self._agent.run(
             messages,
             max_turns=max_turns,
@@ -195,8 +225,10 @@ class TradingAgent:
     ) -> str:
         """原生流式执行；on_token 在 provider 每个 content delta 到达时触发。"""
         call_kwargs = dict(kwargs)
-        if self._enable_thinking and "extra_body" not in call_kwargs:
-            call_kwargs.update(_deepseek_thinking_kwargs(self.llm))
+        if "extra_body" not in call_kwargs:
+            call_kwargs.update(
+                _provider_thinking_kwargs(self.llm, enable_thinking=self._enable_thinking)
+            )
         return self._agent.run_stream(
             messages,
             on_token=on_token,
@@ -232,6 +264,14 @@ class TradingAgent:
     @property
     def supports_engine_events(self) -> bool:
         return getattr(self._agent, "supports_engine_events", False) is True
+
+    @property
+    def supports_short_circuit(self) -> bool:
+        return getattr(self._agent, "supports_short_circuit", False) is True
+
+    @property
+    def last_short_circuited(self) -> bool:
+        return getattr(self._agent, "last_short_circuited", False) is True
 
     @property
     def tool_registry(self) -> ToolRegistry:

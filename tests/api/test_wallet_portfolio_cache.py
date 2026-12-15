@@ -130,7 +130,7 @@ def test_jupiter_tokens_v2_enriches_missing_portfolio_metadata(monkeypatch):
         seen.update(kwargs)
         return Response()
 
-    monkeypatch.setattr(solana_fetcher.requests, "get", fake_get)
+    monkeypatch.setattr(solana_fetcher, "http_get", fake_get)
     result = solana_fetcher._enrich_jupiter_token_meta_for_mints(
         {cate_mint: {"symbol": "", "name": "", "logo_uri": ""}},
         [cate_mint],

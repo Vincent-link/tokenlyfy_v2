@@ -29,6 +29,7 @@ from solders.transaction import VersionedTransaction
 
 from .constants import SOL_MINT
 from .errors import TradingPolicyError
+from . import rust_accelerator, validation_common
 
 _logger = logging.getLogger(__name__)
 
@@ -80,6 +81,10 @@ def require(condition: bool, code: str = "TRANSACTION_POLICY_REJECTED", *,
                                  details={"route_reason": route_reason} if route_reason else None)
 
 
+class _ExtendedPolicyRequired(Exception):
+    """Internal signal to run the complete metis-accounts-v2 review from scratch."""
+
+
 def digest(value: Any) -> str:
     return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
@@ -91,7 +96,8 @@ def _log_rejection(error: Exception) -> None:
     while tb:
         code = tb.tb_frame.f_code
         if code.co_filename.rsplit("/", 1)[-1] in {
-            "semantic_validation.py", "extended_validation.py", "account_lifecycle.py", "transaction_effects.py",
+            "semantic_validation.py", "extended_validation.py", "validation_common.py",
+            "account_lifecycle.py", "transaction_effects.py",
         } and code.co_name not in {"verify", "require"}:
             check, line = code.co_name, tb.tb_lineno
         tb = tb.tb_next
@@ -135,6 +141,8 @@ class SwapContext:
         require(slippage == (request.slippage_bps if request.slippage_bps is not None else 50))
         require(10 <= slippage <= 300 and 0 <= fee <= MAX_PLATFORM_FEE_BPS)
         require(int((order.get("platformFee") or {}).get("feeBps", 0)) == fee)
+        if order.get("feeMint") == request.input_mint:
+            raise _ExtendedPolicyRequired()
         require(order.get("feeMint") in (None, request.output_mint))
         minimum = out * (10_000 - slippage) // 10_000
         require(minimum > 0 and int(order["otherAmountThreshold"]) == minimum)
@@ -150,22 +158,12 @@ def _raw(account: dict | None) -> bytes:
 
 
 def _token2022_extensions(raw: bytes, *, account_type: int, base_size: int) -> dict[int, bytes]:
-    """Decode the SPL TLV envelope; unknown extensions are rejected by callers."""
-    if len(raw) == base_size:
-        return {}
-    require(len(raw) >= 166 and len(raw) != 355 and raw[165] == account_type)
-    require(not any(raw[base_size:165]))
-    extensions, cursor = {}, 166
-    while cursor < len(raw):
-        if not any(raw[cursor:]):  # Unallocated, zero-filled trailing space.
-            break
-        require(cursor + 4 <= len(raw))
-        kind, size = struct.unpack_from("<HH", raw, cursor)
-        cursor += 4
-        require(kind > 0 and kind not in extensions and cursor + size <= len(raw))
-        extensions[kind] = raw[cursor:cursor + size]
-        cursor += size
-    return extensions
+    """Decode the SPL TLV envelope via Rust/Python accelerator; unknown extensions fail closed."""
+    try:
+        return rust_accelerator.parse_token2022_tlv(raw, account_type, base_size)
+    except ValueError:
+        require(False)
+        raise  # pragma: no cover
 
 
 def _check_intermediate_mint(account: dict) -> None:
@@ -188,28 +186,29 @@ def _check_intermediate_mint(account: dict) -> None:
 
 def token_account(account: dict | None, *, allow_token2022: bool = False) -> tuple[str, str, int]:
     require(isinstance(account, dict) and not account.get("executable"))
+    assert isinstance(account, dict)
     program = account.get("owner")
     require(program == TOKEN or (allow_token2022 and program == TOKEN_2022),
             "TRANSACTION_ROUTE_UNSUPPORTED", route_reason="token_program")
     raw = _raw(account)
-    require(len(raw) >= 165 and raw[108] == 1)
+    try:
+        mint, owner, amount, extensions = rust_accelerator.parse_token_account(
+            raw, program == TOKEN_2022
+        )
+    except ValueError:
+        require(False)
+        raise  # pragma: no cover
     if program == TOKEN_2022:
-        extensions = _token2022_extensions(raw, account_type=2, base_size=165)
         require(set(extensions) <= {7, 15}, "TRANSACTION_ROUTE_UNSUPPORTED", route_reason="token_program")
         require(extensions.get(7, b"") == b"" and extensions.get(15, b"\0") == b"\0")
-        require(raw[109:113] == bytes(4))  # No wrapped-native Token-2022 accounts.
-    else:
-        require(len(raw) == 165)
-    # No delegates or custom close authority in this first supported subset.
-    require(raw[72:76] == bytes(4) and raw[129:133] == bytes(4))
-    return str(Pubkey(raw[:32])), str(Pubkey(raw[32:64])), int.from_bytes(raw[64:72], "little")
+    return mint, owner, amount
 
 
 def _route(data: bytes, ctx: SwapContext, api_plan: list) -> tuple[int | None, set[str], list[dict]]:
     require(len(data) >= 34 and data[:8] in (ROUTE_DISCRIMINATOR, DIRECT_ROUTE_DISCRIMINATOR),
             "TRANSACTION_ROUTE_UNSUPPORTED", route_reason="route_instruction")
     shared = data[:8] == ROUTE_DISCRIMINATOR
-    authority_id = data[8] if shared else None
+    require(not shared or len(data) >= 35)
     amount, out, slippage, fee, positive_fee, count = struct.unpack_from("<QQHHHI", data, 9 if shared else 8)
     require((amount, out, slippage, fee, positive_fee) ==
             (ctx.amount, ctx.quoted_output, ctx.slippage_bps, ctx.platform_fee_bps, 0))
@@ -217,42 +216,44 @@ def _route(data: bytes, ctx: SwapContext, api_plan: list) -> tuple[int | None, s
     # Non-shared routes currently support a single pool only. Multi-hop routes
     # need separate wallet-intermediate-account validation before acceptance.
     require(shared or count == 1, "TRANSACTION_ROUTE_UNSUPPORTED", route_reason="route_instruction")
-    cursor, programs, steps, allocation = (35 if shared else 34), set(), [], {}
-    for row in api_plan:
-        require(cursor < len(data))
-        variant = data[cursor]
-        cursor += 1
-        _require_supported_variant(variant in DEX_VARIANTS, row)
-        label, program, has_bool = DEX_VARIANTS[variant]
-        if has_bool:
-            require(cursor < len(data) and data[cursor] in (0, 1))
-            cursor += 1
-        # Deployed IDL: WhirlpoolSwapV2 has Option<RemainingAccountsInfo>;
-        # MeteoraDlmmSwapV2 has RemainingAccountsInfo directly. Only the empty
-        # form is supported here; hooks/supplemental accounts need separate
-        # validation, not a blind skip over provider-controlled bytes.
-        remaining_info = variant == 75
-        if variant == 47:
-            require(cursor < len(data) and data[cursor] in (0, 1))
-            remaining_info = data[cursor] == 1
-            cursor += 1
-        if remaining_info:
-            require(cursor + 4 <= len(data))
-            slices = struct.unpack_from("<I", data, cursor)[0]
-            _require_supported_variant(slices == 0, row)
-            cursor += 4
-        require(cursor + 4 <= len(data))
-        bps, src, dst = struct.unpack_from("<HBB", data, cursor)
-        cursor += 4
-        require(0 < bps <= 10_000 and src != dst)
+    try:
+        decoded = rust_accelerator.decode_jupiter_route_v2(
+            data, allow_extended_dexes=rust_accelerator.extended_dex_variants_enabled()
+        )
+    except ValueError as exc:
+        tag = str(exc)
+        if tag.startswith(("UNSUPPORTED_VARIANT:", "UNSUPPORTED_REMAINING_ACCOUNTS:")):
+            parts = tag.split(":")
+            step_idx = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 0
+            row = api_plan[step_idx] if 0 <= step_idx < len(api_plan) else {}
+            _require_supported_variant(False, row)
+        if tag == "UNSUPPORTED_ROUTE_INSTRUCTION":
+            require(False, "TRANSACTION_ROUTE_UNSUPPORTED", route_reason="route_instruction")
+        require(False)
+        raise  # pragma: no cover
+
+    authority_id = decoded["authority_id"]
+    programs: set[str] = set()
+    steps: list[dict] = []
+    allocation: dict[int, int] = {}
+    for decoded_step, row in zip(decoded["steps"], api_plan):
         info = row.get("swapInfo") or {}
-        require(info.get("label") == label and row.get("bps") == bps)
+        bps = decoded_step["bps"]
+        src = decoded_step["input_index"]
+        dst = decoded_step["output_index"]
+        require(info.get("label") == decoded_step["label"] and row.get("bps") == bps)
         allocation[src] = allocation.get(src, 0) + bps
-        programs.add(program)
-        steps.append({"variant": variant, "program": program, "pool": str(Pubkey.from_string(info["ammKey"])),
-                      "inputMint": info["inputMint"], "outputMint": info["outputMint"],
-                      "inputIndex": src, "outputIndex": dst})
-    require(cursor == len(data) and all(x == 10_000 for x in allocation.values()))
+        programs.add(decoded_step["program"])
+        steps.append({
+            "variant": decoded_step["variant"],
+            "program": decoded_step["program"],
+            "pool": str(Pubkey.from_string(info["ammKey"])),
+            "inputMint": info["inputMint"],
+            "outputMint": info["outputMint"],
+            "inputIndex": src,
+            "outputIndex": dst,
+        })
+    require(all(x == 10_000 for x in allocation.values()))
     # Bind the route graph to the two requested mints, including intermediate hops.
     nodes: dict[int, str] = {0: ctx.input_mint}
     for step in steps:
@@ -285,6 +286,10 @@ class MetisTransactionValidator:
                 return await ExtendedMetisTransactionValidator(self.client)._verify(request=request, wallet=wallet, order=order)
             try:
                 return await self._verify(request=request, wallet=wallet, order=order)
+            except _ExtendedPolicyRequired:
+                # The extended policy repeats the complete review, never skips
+                # a failed legacy check. Legacy receipts retain their policy.
+                return await ExtendedMetisTransactionValidator(self.client)._verify(request=request, wallet=wallet, order=order)
             except TradingPolicyError as exc:
                 if exc.code != "TRANSACTION_ROUTE_UNSUPPORTED" or exc.details.get("route_reason") not in {"token_program", "account_setup"}:
                     raise
@@ -301,64 +306,34 @@ class MetisTransactionValidator:
     async def _verify(self, *, request: Any, wallet: str, order: dict) -> dict:
         ctx = SwapContext.from_order(request, wallet, order)
         encoded = order["transaction"]
-        raw = base64.b64decode(encoded, validate=True)
-        require(len(raw) <= 1232)
-        tx = VersionedTransaction.from_bytes(raw)
-        tx.sanitize()
-        require(bytes(tx) == raw)
-        m = tx.message
-        require(isinstance(m, MessageV0), "TRANSACTION_ROUTE_UNSUPPORTED", route_reason="transaction_version")
-        require(m.header.num_required_signatures == 1 and m.header.num_readonly_signed_accounts == 0)
-        require(len(tx.signatures) == 1 and bytes(tx.signatures[0]) == bytes(64))
-        keys = list(map(str, m.account_keys))
-        require(keys[0] == wallet and not tx.uses_durable_nonce())
-        static_count = len(keys)
-        writable = [i < static_count - m.header.num_readonly_unsigned_accounts for i in range(static_count)]
-        slot, loaded = 0, {"writable": [], "readonly": []}
-        if m.address_table_lookups:
-            lookup_keys = [str(x.account_key) for x in m.address_table_lookups]
-            require(len(set(lookup_keys)) == len(lookup_keys))
-            slot, tables = await self._accounts(lookup_keys)
-            for lookup, account in zip(m.address_table_lookups, tables):
-                require(account is not None and account.get("owner") == ALT and not account.get("executable"))
-                table = AddressLookupTable.deserialize(_raw(account))
-                require(table.meta.deactivation_slot == 2**64 - 1)
-                active = len(table.addresses) if table.meta.last_extended_slot < slot else table.meta.last_extended_slot_start_index
-                for name, indexes in (("writable", lookup.writable_indexes), ("readonly", lookup.readonly_indexes)):
-                    for i in indexes:
-                        require(i < active)
-                        loaded[name].append(str(table.addresses[i]))
-            keys += loaded["writable"] + loaded["readonly"]
-            writable += [True] * len(loaded["writable"]) + [False] * len(loaded["readonly"])
-        require(len(keys) <= 100 and len(set(keys)) == len(keys))
-        slot, accounts = await self._accounts(keys, slot)
-        require(accounts[0]["owner"] == SYSTEM and not accounts[0]["executable"] and not _raw(accounts[0]))
+        _tx, m, keys, writable = validation_common.decode_and_sanitize_v0_tx(
+            encoded, wallet, require_fn=require
+        )
+        # Legacy metis-spl-v1 does not validate shared_accounts_route_v2
+        # platform fees (including self-transfer fee retention); hand off to
+        # metis-accounts-v2 before making RPC calls.
+        if ctx.platform_fee_bps and any(bytes(ix.data)[:8] == ROUTE_DISCRIMINATOR for ix in m.instructions):
+            raise _ExtendedPolicyRequired()
+        slot, loaded, keys, writable, accounts = (
+            await validation_common.resolve_address_lookup_tables(
+                fetch_accounts=self._accounts,
+                message=m,
+                keys=keys,
+                writable=writable,
+                require_fn=require,
+                raw_fn=_raw,
+            )
+        )
         by_key = dict(zip(keys, accounts))
-        route_ix, seen_compute, cu_limit, cu_price = None, set(), 0, 0
-        for ix in m.instructions:
-            program = keys[ix.program_id_index]
-            require(not writable[ix.program_id_index])
-            if program == COMPUTE:
-                require(route_ix is None and not ix.accounts and len(ix.data) > 0)
-                kind = ix.data[0]
-                require(kind in (2, 3) and kind not in seen_compute)
-                seen_compute.add(kind)
-                if kind == 2:
-                    require(len(ix.data) == 5)
-                    cu_limit = int.from_bytes(ix.data[1:], "little")
-                    require(0 < cu_limit <= 1_400_000)
-                else:
-                    require(len(ix.data) == 9)
-                    cu_price = int.from_bytes(ix.data[1:], "little")
-            else:
-                # Reject ALL outer transfers, approvals, close/authority changes,
-                # ATA creation, tips, and additional Jupiter calls.
-                require(program == JUPITER and route_ix is None, "TRANSACTION_ROUTE_UNSUPPORTED",
-                        route_reason="account_setup" if program == ASSOCIATED_TOKEN else "extra_instruction")
-                route_ix = ix
-        require(route_ix is not None and cu_limit > 0)
-        expected_fee = SIGNATURE_FEE_LAMPORTS + (cu_limit * cu_price + 999_999) // 1_000_000
-        require(expected_fee <= MAX_NETWORK_FEE, "NETWORK_FEE_LIMIT_EXCEEDED")
+        route_ix, _route_index, _other, expected_fee = (
+            validation_common.parse_compute_budget_and_route(
+                instructions=m.instructions,
+                keys=keys,
+                writable=writable,
+                allow_extra_instructions=False,
+                require_fn=require,
+            )
+        )
         authority_id, programs, steps = _route(bytes(route_ix.data), ctx, order.get("routePlan") or [])
         a = [keys[i] for i in route_ix.accounts]
         event = str(Pubkey.find_program_address([b"__event_authority"], Pubkey.from_string(JUPITER))[0])
@@ -385,8 +360,14 @@ class MetisTransactionValidator:
             require(len(a) >= 12)
             require(a[8:10] == [TOKEN, TOKEN], "TRANSACTION_ROUTE_UNSUPPORTED", route_reason="token_program")
             require(len(a) >= 12 and a[1] == wallet and a[6:10] == [ctx.input_mint, ctx.output_mint, TOKEN, TOKEN])
+            assert authority_id is not None
             authority = str(Pubkey.find_program_address([b"authority", bytes([authority_id])], Pubkey.from_string(JUPITER))[0])
-            require(a[0] == authority and a[10:12] == [event, JUPITER])
+            # Jupiter's on-chain IDL (C88XWfp26heEmDkmfSzeXP7Fd7GQJ2j9dDTUsyiZbUTa)
+            # allows program_authority as event_authority when authority id < 16.
+            valid_event_authority = a[10] == event or (authority_id < 16 and a[10] == authority)
+            require(a[0] == authority and valid_event_authority and a[11] == JUPITER)
+            if ctx.platform_fee_bps:
+                raise _ExtendedPolicyRequired()
             source, destination, shared_source, shared_destination = a[2], a[5], a[3], a[4]
             require(wallet not in a[12:] and source not in a[12:] and destination not in a[12:])
             remaining_start = 12
@@ -411,9 +392,14 @@ class MetisTransactionValidator:
                 _check_intermediate_mint(account)
                 intermediate_mints.add(mint)
         intermediate_accounts, direct_accounts = {}, {}
-        # Whirlpool SwapV2 requires the Memo program even on classic SPL pairs.
-        # It may only appear read-only within the reviewed Jupiter instruction.
-        auxiliary_programs = {MEMO} if any(step["variant"] == 47 for step in steps) else set()
+        # Whirlpool SwapV2 (and Meteora DLMM SwapV2 when Memo is present) require the
+        # Memo program even on classic SPL pairs, read-only inside the Jupiter instruction.
+        auxiliary_programs = (
+            {MEMO}
+            if any(step["variant"] == 47 for step in steps)
+            or (MEMO in keys and any(step["variant"] == 75 for step in steps))
+            else set()
+        )
         allowed_programs = programs | auxiliary_programs | {JUPITER, TOKEN, COMPUTE}
         if intermediate_mints:
             allowed_programs.add(TOKEN_2022)
@@ -422,6 +408,8 @@ class MetisTransactionValidator:
                 require(key in allowed_programs and not writable[i])
             if not writable[i] or i == 0:
                 continue
+            if account is None and i in used and key not in (source, destination) and not Pubkey.from_string(key).is_on_curve():
+                raise _ExtendedPolicyRequired()
             require(i in used and account is not None and not account.get("executable"))
             if account["owner"] in (TOKEN, TOKEN_2022):
                 mint, owner, _ = token_account(account, allow_token2022=True)
@@ -618,31 +606,29 @@ class MetisTransactionValidator:
         if isinstance(proof, dict) and proof.get("version") == "metis-accounts-v2":
             from .extended_validation import ExtendedMetisTransactionValidator
             return ExtendedMetisTransactionValidator(self.client).check_record(intent, allow_expired=allow_expired)
-        require(isinstance(proof, dict) and proof.get("version") == POLICY_VERSION)
-        body = {k: v for k, v in proof.items() if k != "summaryHash"}
-        require(digest(body) == proof.get("summaryHash"))
-        ctx = SwapContext(**proof["context"])
-        require((ctx.request_id, ctx.wallet, ctx.input_mint, ctx.output_mint, str(ctx.amount)) ==
-                (intent["request_id"], intent["wallet_address"], intent["input_mint"], intent["output_mint"], intent["amount"]))
-        require(message_hash(intent["order"]["transaction"]) == proof["messageHash"])
-        require(allow_expired or time.time() < ctx.expires_at, "TRANSACTION_REVIEW_EXPIRED")
-        return proof
+        return validation_common.check_proof_record(
+            intent,
+            expected_version=POLICY_VERSION,
+            allow_expired=allow_expired,
+            swap_context_cls=SwapContext,
+            digest_fn=digest,
+            message_hash_fn=message_hash,
+            require_fn=require,
+        )
 
     async def verify_confirmed(self, intent: dict) -> bool:
         if (intent.get("validation") or {}).get("version") == "metis-accounts-v2":
             from .extended_validation import ExtendedMetisTransactionValidator
             return await ExtendedMetisTransactionValidator(self.client).verify_confirmed(intent)
         proof = self.check_record(intent, allow_expired=True)
-        reply = await self.client._rpc("getTransaction", [intent["signature"], {
-            "encoding": "base64", "commitment": "confirmed", "maxSupportedTransactionVersion": 0,
-        }])
-        result = reply.get("result")
-        if result is None:
-            return False
-        require(message_hash(result["transaction"][0]) == proof["messageHash"])
-        require(result["meta"]["err"] is None and result["meta"].get("loadedAddresses") == proof["loadedAddresses"])
-        self._check_effects(proof, result["meta"])
-        return True
+        return await validation_common.verify_confirmed_transaction(
+            client=self.client,
+            proof=proof,
+            signature=intent["signature"],
+            message_hash_fn=message_hash,
+            check_effects_fn=self._check_effects,
+            require_fn=require,
+        )
 
     @staticmethod
     def summary(proof: dict) -> dict:

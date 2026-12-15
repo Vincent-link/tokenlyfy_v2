@@ -1,21 +1,39 @@
+import { memo, useEffect, useState } from 'react';
 import {
   ApiRequestAbortedError
 } from '../../api/client';
 import type { ChatController } from '../../hooks/useChatController';
 import { AssetIdentity } from '../AssetIdentity';
 
-export function ChatComposer({ controller }: { controller: ChatController }) {
+export const ChatComposer = memo(function ChatComposer({ controller }: { controller: ChatController }) {
   const {
     abortControllerRef,
     authReady,
+    composerDraft,
+    composerInputRef,
     draftAssets,
     historyLoading,
-    input,
     loading,
     setDraftAssets,
-    setInput,
     submitMessage,
   } = controller;
+  const [input, setInput] = useState(composerDraft.text);
+
+  useEffect(() => {
+    setInput(composerDraft.text);
+    composerInputRef.current = composerDraft.text;
+  }, [composerDraft.version, composerDraft.text, composerInputRef]);
+
+  const handleChange = (nextValue: string) => {
+    composerInputRef.current = nextValue;
+    setInput(nextValue);
+  };
+
+  const handleSubmit = () => {
+    if (!input.trim()) return;
+    void submitMessage(input, draftAssets);
+  };
+
   return (<>{draftAssets.length > 0 && (
     <div className="chat-selected-assets" aria-label="本次选择的资产">
       {draftAssets.map(asset => (
@@ -29,24 +47,26 @@ export function ChatComposer({ controller }: { controller: ChatController }) {
     </div>
   )}
     <div className="chat-input-bar">
-      <input
-        type="text"
-        className="chat-input-main"
-        value={input}
-        onChange={(e) => setInput(e.target.value)}
-        onKeyDown={(e) => e.key === 'Enter' && void submitMessage()}
-        placeholder="加密货币让您困惑？让我们聊聊！"
-        disabled={!authReady || loading || historyLoading}
-      />
-      <button
-        type="button"
-        className={`chat-send-fab${loading ? ' is-stop' : ''}`}
-        disabled={!authReady || historyLoading}
-        onClick={() => loading
-          ? abortControllerRef.current?.abort(new ApiRequestAbortedError('manual'))
-          : void submitMessage()}
-      >
-        {loading ? '停止' : '发送'}
-      </button>
+      <div className="chat-input-shell">
+        <input
+          type="text"
+          className="chat-input-main"
+          value={input}
+          onChange={(e) => handleChange(e.target.value)}
+          onKeyDown={(e) => e.key === 'Enter' && handleSubmit()}
+          placeholder="加密货币让您困惑？让我们聊聊！"
+          disabled={!authReady || loading || historyLoading}
+        />
+        <button
+          type="button"
+          className={`chat-send-fab${loading ? ' is-stop' : ''}`}
+          disabled={!authReady || historyLoading}
+          onClick={() => loading
+            ? abortControllerRef.current?.abort(new ApiRequestAbortedError('manual'))
+            : handleSubmit()}
+        >
+          {loading ? '停止' : '发送'}
+        </button>
+      </div>
     </div></>);
-}
+});

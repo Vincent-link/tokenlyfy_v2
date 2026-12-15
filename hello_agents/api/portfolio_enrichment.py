@@ -8,7 +8,9 @@ import time
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
-import requests
+import httpx
+
+from hello_agents.infrastructure.http_client import http_get
 
 from .portfolio_analytics import _activity_sol_price, _wallet_fee_sol
 from .trading_storage import TradingStorage
@@ -40,14 +42,14 @@ def sync_historical_sol_prices(storage: TradingStorage, activities: list[dict], 
         return
     points: list[dict] = []
     try:
-        response = requests.get(
+        response = http_get(
             'https://coins.llama.fi/batchHistorical',
             params={'coins': json.dumps({'coingecko:solana': pending}), 'searchWidth': '30m'},
             timeout=max(0.2, min(timeout, 8)),
         )
         response.raise_for_status()
         points = response.json().get('coins', {}).get('coingecko:solana', {}).get('prices', [])
-    except (requests.RequestException, ValueError, TypeError, AttributeError):
+    except (httpx.HTTPError, ValueError, TypeError, AttributeError):
         pass
     valid = []
     for point in points if isinstance(points, list) else []:

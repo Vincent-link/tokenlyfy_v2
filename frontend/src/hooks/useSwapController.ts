@@ -20,7 +20,7 @@ import {
   type SwapPreviewResponse,
   type TokenInfo,
 } from '../api/swap';
-import { useTradingContext } from '../context/TradingContext';
+import { useAuthContext } from '../context/TradingContext';
 import { useSolanaWalletConnect } from '../hooks/useSolanaWalletConnect';
 import {
   createAsyncRequestLifecycle,
@@ -89,7 +89,7 @@ export function useSwapController({
   onSwapSuccess,
 }: SwapReviewProps) {
   const wallet = useWallet();
-  const { userId } = useTradingContext();
+  const { userId } = useAuthContext();
   const walletConnect = useSolanaWalletConnect();
   const draftStorageKey = swapDraftStorageKey({
     sessionId,

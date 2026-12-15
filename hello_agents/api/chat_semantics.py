@@ -249,7 +249,8 @@ def _merge_swap_parameters(pending: dict, update: dict) -> dict:
 
 
 def _resolve_swap_parameters(raw: dict, refs: list[dict], wallet_assets: list[dict],
-                             user_message: str, selected_assets: list[dict] | None = None) -> tuple[dict | None, dict]:
+                             user_message: str, selected_assets: list[dict] | None = None,
+                             *, balance_verified: bool = False) -> tuple[dict | None, dict]:
     partial = {field: None for field in _SWAP_FIELDS}
     assets = {}
     missing = []
@@ -284,13 +285,30 @@ def _resolve_swap_parameters(raw: dict, refs: list[dict], wallet_assets: list[di
         balances = [r for r in wallet_assets
                     if inp and r.get("symbol") == inp["symbol"] and r.get("mint") == inp["mint"]]
         balance = balances[0] if len(balances) == 1 else {}
+        raw_balance_amount = balance.get("amount")
         amount = (_percentage_of_balance(balance, partial["amount_percent"])
-                  if partial["amount_percent"] else balance.get("amount"))
+                  if partial["amount_percent"] else raw_balance_amount)
         if partial["amount_percent"] and amount is not None and Decimal(amount).is_zero():
             missing.append("amount")
             partial["quantity_too_small"] = True
         elif not _positive_amount(amount):
             missing.append("balance")
+            if balance_verified and inp is not None and not _positive_amount(raw_balance_amount):
+                partial["zero_balance"] = True
+                held_alternatives = []
+                for ref in wallet_assets:
+                    if (
+                        ref.get("mint")
+                        and ref.get("mint") != inp["mint"]
+                        and (not assets["output"] or ref.get("mint") != assets["output"]["mint"])
+                        and _positive_amount(ref.get("amount"))
+                        and (valid_ref := _valid_asset_ref(ref)) is not None
+                    ):
+                        item = {"chain": "solana", "symbol": valid_ref["symbol"], "mint": valid_ref["mint"]}
+                        if item not in held_alternatives:
+                            held_alternatives.append(item)
+                if held_alternatives:
+                    partial["held_input_alternatives"] = held_alternatives[:3]
     elif not partial["amount"]:
         missing.append("amount")
     amount = _positive_amount(amount)
@@ -321,6 +339,8 @@ def swap_clarification_ui(partial: dict) -> tuple[str, list[dict]]:
     """Ask only for unfilled fields; suggestions are user messages, not orders."""
     missing = partial["missing"]
     symbol = partial.get("input_symbol") or "该资产"
+    output_symbol = partial.get("output_symbol")
+    output_mint = partial.get("output_mint")
     amount = partial.get("resolved_amount")
     if partial.get("amount") == "__ALL__":
         text = f"已记下：卖出全部 {symbol}" + (f"（当前余额 {amount} {symbol}）。" if amount else "。")
@@ -329,18 +349,42 @@ def swap_clarification_ui(partial: dict) -> tuple[str, list[dict]]:
         text += f"（按最新余额计算为 {amount} {symbol}）。" if amount else "。"
     elif amount and "input_asset" not in missing:
         text = f"已记下：用 {amount} {symbol} 兑换。"
+    elif partial.get("input_symbol") and output_symbol and "output_asset" not in missing:
+        text = f"已记下兑换请求：用 {symbol} 兑换 {output_symbol}。"
+    elif partial.get("input_symbol"):
+        text = f"已记下兑换请求：卖出 {symbol}。"
+    elif output_symbol and "output_asset" not in missing:
+        short_mint = (
+            f"（{output_mint[:4]}…{output_mint[-4:]}）"
+            if isinstance(output_mint, str) and len(output_mint) >= 8
+            else ""
+        )
+        text = f"已记下兑换请求：买入 {output_symbol}{short_mint}。"
     else:
-        text = f"已记下兑换请求{f'：卖出 {symbol}' if partial.get('input_symbol') else ''}。"
+        text = "已记下兑换请求。"
     prompts = []
     if "input_asset" in missing:
-        prompts.append("已保留支付资产的 mint，暂时无法读取该资产信息，请稍后重试或重新选币。"
-                       if partial.get("input_mint") else "请选择要支付的资产；同名币请核对缩略地址。")
-    if "amount" in missing:
+        if partial.get("input_mint"):
+            prompts.append("已保留支付资产的 mint，暂时无法读取该资产信息，请稍后重试或重新选币。")
+        elif "amount" in missing and not partial.get("quantity_too_small"):
+            prompts.append("请选择要支付的资产并说明支付数量（例如「用 0.1 SOL 支付」或点击下方快捷选项）；同名币请核对缩略地址。")
+        else:
+            prompts.append("请选择要支付的资产；同名币请核对缩略地址。")
+    if "amount" in missing and (
+        "input_asset" not in missing
+        or partial.get("input_mint")
+        or partial.get("quantity_too_small")
+    ):
         prompts.append("所选比例不足该币的最小交易单位，请提高比例或填写具体数量。"
                        if partial.get("quantity_too_small") else
                        f"你要卖出多少 {symbol}？可以选择 25%、50%、全部，也可以输入具体数量。")
     if "balance" in missing:
-        prompts.append(f"暂时无法核实可用的 {symbol} 余额或代币精度，请重试或明确填写数量。")
+        if partial.get("zero_balance"):
+            prompts.append(
+                f"当前钱包可用 {symbol} 余额为 0，无法按比例卖出。请更换其他已持有的支付资产，或充值后再重试。"
+            )
+        else:
+            prompts.append(f"暂时无法核实可用的 {symbol} 余额或代币精度，请重试或明确填写数量。")
     if "output_asset" in missing or "different_output_asset" in missing:
         prompts.append("目标资产不能与支付资产相同，请选择另一种资产。" if "different_output_asset" in missing
                        else "已保留接收资产的 mint，暂时无法读取该资产信息，请稍后重试或重新选币。"
@@ -362,6 +406,17 @@ def swap_clarification_ui(partial: dict) -> tuple[str, list[dict]]:
     elif any(f"{side}_asset" in missing and (partial.get(f"{side}_symbol") or partial.get(f"{side}_mint")) for side in ("input", "output")):
         actions.append({"id": "choose_asset", "kind": "navigate", "target": "discover", "label": "打开资产发现并选币"})
     else:
+        if "input_asset" in missing and not partial.get("input_symbol") and not partial.get("input_mint"):
+            actions.extend(
+                {
+                    "id": f"swap_input_{source.lower()}",
+                    "label": f"用 {source} 支付",
+                    "kind": "message",
+                    "message": f"用 {source} 支付",
+                }
+                for source in ("SOL", "USDC", "USDT")
+                if source != output_symbol
+            )
         if "amount" in missing and "input_asset" not in missing:
             actions.extend({"id": f"swap_amount_{percent}", "label": f"卖出 {percent}%",
                             "kind": "message", "message": f"卖出 {percent}%",
@@ -373,6 +428,17 @@ def swap_clarification_ui(partial: dict) -> tuple[str, list[dict]]:
                             "kind": "message", "message": f"换成 {target}"}
                            for target in ("USDC", "USDT", "SOL") if target != symbol)
         if "balance" in missing:
+            if partial.get("zero_balance"):
+                for alt in partial.get("held_input_alternatives") or []:
+                    alt_mint, alt_name = alt["mint"], alt["symbol"]
+                    actions.append({
+                        "id": f"swap_input_held:{alt_mint}",
+                        "label": f"改用 {alt_name} 支付",
+                        "description": f"当前钱包已持有 · {alt_mint[:4]}…{alt_mint[-4:]}",
+                        "kind": "message",
+                        "message": f"改用 {alt_name} 支付",
+                        "selected_assets": [{"chain": "solana", "symbol": alt_name, "mint": alt_mint}],
+                    })
             actions.append({"id": "swap_retry_balance", "label": "重新核对可用余额", "kind": "message",
                             "message": "保留刚才的兑换参数，重新核对可用余额并继续报价"})
     return "\n\n".join([text, *prompts]), actions
@@ -386,6 +452,7 @@ def resolve_semantic_controls(
     wallet_assets: list[dict],
     selected_assets: list[dict] | None = None,
     trusted_assets: list[dict] | None = None,
+    balance_verified: bool = False,
 ) -> dict:
     result = {"swap_intent": None, "swap_control": None, "swap_clarification": None,
               "price_alert": None, "price_alert_clarification": None}
@@ -438,8 +505,16 @@ def resolve_semantic_controls(
     elif control == "clarify":
         result["swap_control"] = "clarify"
         if pending is None:
-            return result
-        raw = _merge_swap_parameters(pending, raw if isinstance(raw, dict) else {})
+            selected_mints = {ref["mint"] for ref in selected_assets}
+            starts_from_selection = (
+                isinstance(raw, dict)
+                and bool(selected_mints)
+                and any(raw.get(f"{side}_mint") in selected_mints for side in ("input", "output"))
+            )
+            if not starts_from_selection:
+                return result
+        else:
+            raw = _merge_swap_parameters(pending, raw if isinstance(raw, dict) else {})
 
     if isinstance(raw, dict):
         # Only a merged, validated partial request carries these bindings.
@@ -450,7 +525,9 @@ def resolve_semantic_controls(
                     and any(raw.get(f"{side}_symbol") == ref["symbol"] and raw.get(f"{side}_mint") == ref["mint"]
                             for side in ("input", "output"))):
                 bindings.append(ref)
-        result["swap_intent"], partial = _resolve_swap_parameters(raw, refs, wallet_assets, user_message, bindings)
+        result["swap_intent"], partial = _resolve_swap_parameters(
+            raw, refs, wallet_assets, user_message, bindings, balance_verified=balance_verified,
+        )
         if result["swap_intent"] is None:
             result["swap_clarification"] = partial
 

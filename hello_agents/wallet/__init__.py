@@ -13,7 +13,6 @@ from .balance_types import (
 from .fetcher import ChainBalanceFetcher
 from .registry import ChainFetcherRegistry, create_default_registry
 from .solana_fetcher import SolanaBalanceFetcher
-from .evm_fetcher import EVMBalanceFetcher
 
 __all__ = [
     "ChainId",
@@ -28,5 +27,4 @@ __all__ = [
     "ChainFetcherRegistry",
     "create_default_registry",
     "SolanaBalanceFetcher",
-    "EVMBalanceFetcher",
 ]

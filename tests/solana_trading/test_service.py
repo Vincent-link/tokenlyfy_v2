@@ -975,6 +975,57 @@ def test_prepare_keeps_quote_unavailable_generic_without_sol_reserve_evidence(tm
     assert error.value.retryable is True
 
 
+def test_preview_reports_insufficient_native_fee_when_rpc_proves_zero_sol(tmp_path: Path):
+    client = WalletQuoteUnavailableJupiter({USDC: 20_000_000, SOL: 0})
+    service = _service(tmp_path, client)
+    request = SwapOrderRequest(
+        input_mint=USDC,
+        output_mint=CATE,
+        amount="1000000",
+        slippage_bps=100,
+    )
+
+    with pytest.raises(TradingPolicyError) as error:
+        asyncio.run(service.preview(request, wallet_address="wallet-1"))
+    assert error.value.code == "INSUFFICIENT_NATIVE_FEE"
+    assert error.value.retryable is False
+    assert error.value.details["asset"] == "SOL"
+    assert error.value.details["available"] == "0"
+    assert error.value.details["can_adjust_amount"] is False
+
+
+def test_preview_reports_sol_reserve_when_sol_swap_leaves_below_base_fee(tmp_path: Path):
+    client = WalletQuoteUnavailableJupiter({SOL: 10_000_000})
+    service = _service(tmp_path, client)
+    request = SwapOrderRequest(
+        input_mint=SOL,
+        output_mint=CATE,
+        amount="10000000",
+        slippage_bps=100,
+    )
+
+    with pytest.raises(TradingPolicyError) as error:
+        asyncio.run(service.preview(request, wallet_address="wallet-1"))
+    assert error.value.code == "INSUFFICIENT_SOL_RESERVE"
+    assert error.value.retryable is False
+    assert error.value.details["can_adjust_amount"] is True
+
+
+def test_preview_keeps_quote_unavailable_when_wallet_has_sol_for_base_fee(tmp_path: Path):
+    client = WalletQuoteUnavailableJupiter({USDC: 20_000_000, SOL: 5_000_000})
+    service = _service(tmp_path, client)
+    request = SwapOrderRequest(
+        input_mint=USDC,
+        output_mint=CATE,
+        amount="1000000",
+        slippage_bps=100,
+    )
+
+    with pytest.raises(JupiterError) as error:
+        asyncio.run(service.preview(request, wallet_address="wallet-1"))
+    assert error.value.code == "JUPITER_QUOTES_UNAVAILABLE"
+
+
 def test_order_is_bound_to_authenticated_wallet_and_single_use(tmp_path: Path):
     service = _service(tmp_path)
     request = SwapOrderRequest(

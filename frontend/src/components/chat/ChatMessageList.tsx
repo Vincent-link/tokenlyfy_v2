@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import type { ChatController } from '../../hooks/useChatController';
 import {
   getReplyRetryMessage,
@@ -18,7 +19,7 @@ import { ChatTradeStatusCard } from '../ChatTradeStatusCard';
 import { AssistantMessageContent, ChatExecutionTrace } from './AssistantMessageContent';
 import { messageRenderKey } from './messages';
 
-export function ChatMessageList({ controller }: { controller: ChatController }) {
+export const ChatMessageList = memo(function ChatMessageList({ controller }: { controller: ChatController }) {
   const {
     bumpHistoryRefresh,
     bumpPortfolioRefresh,
@@ -58,7 +59,10 @@ export function ChatMessageList({ controller }: { controller: ChatController }) 
             }`}
         >
           {m.role === 'assistant' && m.executionSteps?.trim() ? (
-            <ChatExecutionTrace text={m.executionSteps.trim()} />
+            <ChatExecutionTrace
+              text={m.executionSteps.trim()}
+              durationMs={m.thinkingDurationMs}
+            />
           ) : null}
           <div className="message-content">
             {m.role === 'assistant' ? (
@@ -164,4 +168,12 @@ export function ChatMessageList({ controller }: { controller: ChatController }) 
         </div>
       </div>
     ))}</>);
-}
+}, (prev, next) => (
+  prev.controller.empty === next.controller.empty &&
+  prev.controller.messages === next.controller.messages &&
+  prev.controller.loading === next.controller.loading &&
+  prev.controller.historyLoading === next.controller.historyLoading &&
+  prev.controller.sessionId === next.controller.sessionId &&
+  prev.controller.statusCardIndexes === next.controller.statusCardIndexes &&
+  prev.controller.unresolvedTrade === next.controller.unresolvedTrade
+));

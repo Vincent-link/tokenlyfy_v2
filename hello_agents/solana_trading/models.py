@@ -36,8 +36,12 @@ class SolanaToken(BaseModel):
 
     @classmethod
     def from_jupiter(cls, raw: Dict[str, Any]) -> "SolanaToken":
-        audit = raw.get("audit") if isinstance(raw.get("audit"), dict) else {}
-        first_pool = raw.get("firstPool") if isinstance(raw.get("firstPool"), dict) else {}
+        raw_audit = raw.get("audit")
+        audit: Dict[str, Any] = raw_audit if isinstance(raw_audit, dict) else {}
+        raw_first_pool = raw.get("firstPool")
+        first_pool: Dict[str, Any] = raw_first_pool if isinstance(raw_first_pool, dict) else {}
+        raw_stats_24h = raw.get("stats24h")
+        stats_24h: Dict[str, Any] = raw_stats_24h if isinstance(raw_stats_24h, dict) else {}
         return cls(
             mint=str(raw.get("id") or raw.get("mint") or "").strip(),
             symbol=str(raw.get("symbol") or "").strip(),
@@ -57,7 +61,7 @@ class SolanaToken(BaseModel):
             mint_authority_disabled=_optional_bool(audit.get("mintAuthorityDisabled")),
             freeze_authority_disabled=_optional_bool(audit.get("freezeAuthorityDisabled")),
             top_holders_percentage=_optional_float(audit.get("topHoldersPercentage")),
-            stats_24h=raw.get("stats24h") if isinstance(raw.get("stats24h"), dict) else {},
+            stats_24h=stats_24h,
         )
 
     @field_validator("mint", "symbol", "name")

@@ -24,6 +24,8 @@ export interface Message extends ChatReplyState {
   quick_actions?: ChatQuickAction[];
   /** 脱敏后的公开执行步骤；绝不承载模型私有推理。 */
   executionSteps?: string | null;
+  /** 本轮实时思考耗时（毫秒，仅前端当前会话展示用）。 */
+  thinkingDurationMs?: number;
   deposit_card?: ChatDepositCardPayload | null;
   portfolio_card?: ChatPortfolioCardPayload | null;
   swap_intent?: ChatSwapIntentPayload | null;

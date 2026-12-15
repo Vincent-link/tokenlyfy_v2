@@ -1,18 +1,19 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
-  announceAlertsChanged,
-  deletePriceAlert,
   enablePriceAlertPush,
-  listAlertNotifications,
-  listPriceAlerts,
-  markAlertNotificationRead,
-  markAllAlertNotificationsRead,
-  updatePriceAlert,
   type AlertNotification,
   type PriceAlert,
   type PriceAlertStatus,
 } from '../api/alerts';
+import {
+  useAlertNotificationsQuery,
+  useCancelPriceAlertMutation,
+  useMarkAllNotificationsReadMutation,
+  useMarkNotificationReadMutation,
+  usePriceAlertsQuery,
+  useUpdatePriceAlertMutation,
+} from '../hooks/queries/usePriceAlertsQuery';
 
 const STATUS_LABEL: Record<PriceAlertStatus, string> = {
   active: '监控中',
@@ -36,35 +37,24 @@ function formatTime(value?: string | null): string {
 
 export function AlertsPage() {
   const navigate = useNavigate();
-  const [alerts, setAlerts] = useState<PriceAlert[]>([]);
-  const [notifications, setNotifications] = useState<AlertNotification[]>([]);
-  const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState('');
   const [feedback, setFeedback] = useState('');
-  const [error, setError] = useState('');
 
-  const refresh = useCallback(async (showLoading = false) => {
-    if (showLoading) setLoading(true);
-    try {
-      const [alertResult, notificationResult] = await Promise.all([
-        listPriceAlerts(),
-        listAlertNotifications(false),
-      ]);
-      setAlerts(alertResult.alerts || []);
-      setNotifications(notificationResult.notifications || []);
-      setError('');
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : '价格提醒加载失败');
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+  const alertsQuery = usePriceAlertsQuery(true);
+  const notificationsQuery = useAlertNotificationsQuery(true);
+  const updateMutation = useUpdatePriceAlertMutation();
+  const cancelMutation = useCancelPriceAlertMutation();
+  const markReadMutation = useMarkNotificationReadMutation();
+  const markAllReadMutation = useMarkAllNotificationsReadMutation();
 
-  useEffect(() => {
-    void refresh(true);
-    const timer = window.setInterval(() => void refresh(), 30_000);
-    return () => window.clearInterval(timer);
-  }, [refresh]);
+  const alerts = useMemo(() => alertsQuery.data ?? [], [alertsQuery.data]);
+  const notifications = useMemo(() => notificationsQuery.data ?? [], [notificationsQuery.data]);
+  const loading = alertsQuery.isLoading || notificationsQuery.isLoading;
+  const error = alertsQuery.error instanceof Error
+    ? alertsQuery.error.message
+    : notificationsQuery.error instanceof Error
+      ? notificationsQuery.error.message
+      : '';
 
   const counts = useMemo(() => ({
     active: alerts.filter((item) => item.status === 'active').length,
@@ -77,10 +67,8 @@ export function AlertsPage() {
     setBusyId(alert.id);
     setFeedback('');
     try {
-      const result = await updatePriceAlert(alert.id, status);
-      setAlerts((previous) => previous.map((item) => item.id === alert.id ? result.alert : item));
+      await updateMutation.mutateAsync({ alertId: alert.id, status });
       setFeedback(status === 'active' ? `${alert.symbol} 提醒已恢复。` : `${alert.symbol} 提醒已暂停。`);
-      announceAlertsChanged();
     } catch (reason) {
       setFeedback(reason instanceof Error ? reason.message : '更新失败');
     } finally {
@@ -92,10 +80,8 @@ export function AlertsPage() {
     setBusyId(alert.id);
     setFeedback('');
     try {
-      const result = await deletePriceAlert(alert.id);
-      setAlerts((previous) => previous.map((item) => item.id === alert.id ? result.alert : item));
+      await cancelMutation.mutateAsync(alert.id);
       setFeedback(`${alert.symbol} 提醒已取消。`);
-      announceAlertsChanged();
     } catch (reason) {
       setFeedback(reason instanceof Error ? reason.message : '取消失败');
     } finally {
@@ -105,19 +91,12 @@ export function AlertsPage() {
 
   const readNotification = async (item: AlertNotification) => {
     if (!item.read_at) {
-      await markAlertNotificationRead(item.id).catch(() => undefined);
-      setNotifications((previous) => previous.map((value) => (
-        value.id === item.id ? { ...value, read_at: new Date().toISOString() } : value
-      )));
-      announceAlertsChanged();
+      await markReadMutation.mutateAsync(item.id).catch(() => undefined);
     }
   };
 
   const readAll = async () => {
-    await markAllAlertNotificationsRead();
-    const readAt = new Date().toISOString();
-    setNotifications((previous) => previous.map((item) => ({ ...item, read_at: item.read_at || readAt })));
-    announceAlertsChanged();
+    await markAllReadMutation.mutateAsync().catch(() => undefined);
   };
 
   return (

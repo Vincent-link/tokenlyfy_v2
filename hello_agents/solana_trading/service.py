@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import time
@@ -27,7 +28,13 @@ from .errors import (
     stable_intent_error,
 )
 from .transaction_validation import validate_signed_transaction
-from .semantic_validation import MetisTransactionValidator, SUPPORTED_DEX_LABELS, TOKEN, TOKEN_2022
+from .semantic_validation import (
+    MetisTransactionValidator,
+    SIGNATURE_FEE_LAMPORTS,
+    SUPPORTED_DEX_LABELS,
+    TOKEN,
+    TOKEN_2022,
+)
 from .capabilities import SEMANTIC_TRANSACTION_VALIDATION_AVAILABLE
 
 _logger = logging.getLogger(__name__)
@@ -138,6 +145,9 @@ class SolanaTradingService:
             raise TradingPolicyError("该钱包上一笔交易核对异常，已暂停后续交易",
                                      code="WALLET_TRADING_HALTED", http_status=409)
 
+    async def _assert_wallet_active_async(self, wallet_address: str) -> None:
+        await asyncio.to_thread(self._assert_wallet_active, wallet_address)
+
     async def search(self, query: str, *, limit: int = 20) -> List[Dict[str, Any]]:
         raw = await self.client.search_tokens(query)
         out: List[Dict[str, Any]] = []
@@ -203,16 +213,27 @@ class SolanaTradingService:
         check_route = submission["enabled"] and bool(wallet_address)
         costs = None
         if check_route:
-            self._assert_wallet_active(wallet_address)
-        quote = await self.client.order(
-            input_mint=request.input_mint,
-            output_mint=request.output_mint,
-            amount=request.amount,
-            slippage_bps=request.slippage_bps,
-            # A quote without a taker contains no transaction to check. Build and
-            # simulate only; previews never persist an intent or expose tx bytes.
-            taker=wallet_address if check_route else None,
-        )
+            await self._assert_wallet_active_async(wallet_address)
+        try:
+            quote = await self.client.order(
+                input_mint=request.input_mint,
+                output_mint=request.output_mint,
+                amount=request.amount,
+                slippage_bps=request.slippage_bps,
+                # A quote without a taker contains no transaction to check. Build and
+                # simulate only; previews never persist an intent or expose tx bytes.
+                taker=wallet_address if check_route else None,
+            )
+        except JupiterError as exc:
+            if check_route and wallet_address and exc.code == "JUPITER_QUOTES_UNAVAILABLE":
+                await self._raise_if_below_base_signature_fee(
+                    wallet_address=wallet_address,
+                    input_token=input_token,
+                    request=request,
+                    balance=balance,
+                    cause=exc,
+                )
+            raise
         self._validate_quote(quote, input_asset=input_token.symbol)
         if check_route:
             quote, validation, error = await self._review_route_with_fallback(
@@ -321,7 +342,7 @@ class SolanaTradingService:
         """Create one Jupiter order and return its exact review terms and transaction."""
 
         self._assert_stage_enabled("prepare", "SOLANA_PREPARE_ENABLED")
-        self._assert_wallet_active(wallet_address)
+        await self._assert_wallet_active_async(wallet_address)
         input_token, output_token = await self._pair_metadata(request)
         balance = await self._preflight_input_balance(
             request,
@@ -392,7 +413,8 @@ class SolanaTradingService:
             raise error
         transaction = safe_encoded_transaction(order.get("transaction"))
         request_id = safe_provider_request_id(order.get("requestId"))
-        self.intents.create(
+        await asyncio.to_thread(
+            self.intents.create,
             request_id=request_id,
             user_id=user_id,
             wallet_address=wallet_address,
@@ -445,8 +467,10 @@ class SolanaTradingService:
     ) -> Dict[str, Any]:
         self._assert_stage_enabled("submit", "SOLANA_SUBMIT_ENABLED")
         self._assert_semantic_validation_available()
-        self._assert_wallet_active(wallet_address)
-        intent = self.intents.get_owned(request_id, user_id, wallet_address)
+        await self._assert_wallet_active_async(wallet_address)
+        intent = await asyncio.to_thread(
+            self.intents.get_owned, request_id, user_id, wallet_address
+        )
         if not intent:
             raise TradingPolicyError("交易意图不存在，或不属于当前登录钱包")
         if intent.get("state") != "awaiting_signature":
@@ -458,7 +482,8 @@ class SolanaTradingService:
             signed_transaction,
             wallet_address,
         )
-        if not self.intents.mark_submitting(
+        if not await asyncio.to_thread(
+            self.intents.mark_submitting,
             request_id,
             user_id,
             wallet_address,
@@ -478,14 +503,17 @@ class SolanaTradingService:
             )
         except Exception as exc:
             _log_submission_error(exc, request_id, "execute", submission_started_at)
-            self.intents.mark_unknown(
+            await asyncio.to_thread(
+                self.intents.mark_unknown,
                 request_id,
                 user_id,
                 wallet_address,
                 error_message="交易提交状态暂时无法确认，请稍后核对",
             )
             raise
-        return self.intents.finish(request_id, user_id, wallet_address, result)
+        return await asyncio.to_thread(
+            self.intents.finish, request_id, user_id, wallet_address, result
+        )
 
     async def recover_submission(
         self,
@@ -498,7 +526,9 @@ class SolanaTradingService:
 
         self._assert_stage_enabled("reconcile", "SOLANA_RECONCILE_ENABLED")
 
-        intent = self.intents.get_owned(request_id, user_id, wallet_address)
+        intent = await asyncio.to_thread(
+            self.intents.get_owned, request_id, user_id, wallet_address
+        )
         if not intent:
             raise TradingPolicyError("交易意图不存在，或不属于当前登录钱包")
         if intent.get("state") in {"confirmed", "failed", "expired"}:
@@ -511,30 +541,42 @@ class SolanaTradingService:
             )
             if reconciled.get("state") != "unknown" or reconciled.get("errorCode") != "signature_not_found":
                 return reconciled
-            intent = self.intents.get_owned(request_id, user_id, wallet_address) or intent
+            intent = (
+                await asyncio.to_thread(
+                    self.intents.get_owned, request_id, user_id, wallet_address
+                )
+                or intent
+            )
         signed_transaction = str(intent.get("signed_transaction") or "")
         if signed_transaction:
             self._assert_stage_enabled("submit", "SOLANA_SUBMIT_ENABLED")
             self._assert_semantic_validation_available()
-            self._assert_wallet_active(wallet_address)
+            await self._assert_wallet_active_async(wallet_address)
             try:
                 self._semantic_validator.check_record(intent)
             except TradingPolicyError as exc:
                 if exc.code == "TRANSACTION_REVIEW_EXPIRED" or not intent.get("validation"):
-                    self.intents.discard_replay_material(request_id, user_id, wallet_address)
+                    await asyncio.to_thread(
+                        self.intents.discard_replay_material,
+                        request_id,
+                        user_id,
+                        wallet_address,
+                    )
                 raise
             self._transaction_validator(str((intent.get("order") or {}).get("transaction") or ""),
                                         signed_transaction, wallet_address)
         if not signed_transaction:
             return self._public_intent(intent)
-        if not self.intents.mark_submission_retry(
+        if not await asyncio.to_thread(
+            self.intents.mark_submission_retry,
             request_id,
             user_id,
             wallet_address,
         ):
             # Exhaustion erases replay material but leaves the original outcome
             # unresolved. Return fresh state so read-only reconciliation continues.
-            return self.intent_status(
+            return await asyncio.to_thread(
+                self.intent_status,
                 user_id=user_id,
                 wallet_address=wallet_address,
                 request_id=request_id,
@@ -549,25 +591,30 @@ class SolanaTradingService:
             )
         except Exception as exc:
             _log_submission_error(exc, request_id, "recover", submission_started_at)
-            self.intents.mark_unknown(
+            await asyncio.to_thread(
+                self.intents.mark_unknown,
                 request_id,
                 user_id,
                 wallet_address,
                 error_message="交易恢复状态暂时无法确认，请稍后核对",
             )
-            return self.intent_status(
+            return await asyncio.to_thread(
+                self.intent_status,
                 user_id=user_id,
                 wallet_address=wallet_address,
                 request_id=request_id,
             )
-        safe_result = self.intents.finish(request_id, user_id, wallet_address, result)
+        safe_result = await asyncio.to_thread(
+            self.intents.finish, request_id, user_id, wallet_address, result
+        )
         if str(safe_result.get("signature") or "").strip():
             return await self.reconcile_intent(
                 user_id=user_id,
                 wallet_address=wallet_address,
                 request_id=request_id,
             )
-        return self.intent_status(
+        return await asyncio.to_thread(
+            self.intent_status,
             user_id=user_id,
             wallet_address=wallet_address,
             request_id=request_id,
@@ -605,21 +652,25 @@ class SolanaTradingService:
         request_id: str,
     ) -> Dict[str, Any]:
         self._assert_stage_enabled("reconcile", "SOLANA_RECONCILE_ENABLED")
-        intent = self.intents.get_owned(request_id, user_id, wallet_address)
+        intent = await asyncio.to_thread(
+            self.intents.get_owned, request_id, user_id, wallet_address
+        )
         if not intent:
             raise TradingPolicyError("交易意图不存在，或不属于当前登录钱包")
         if intent.get("state") in {"confirmed", "failed", "expired"}:
             return self._public_intent(intent)
         signature = str(intent.get("signature") or "").strip()
         if not signature:
-            self.intents.mark_unknown(
+            await asyncio.to_thread(
+                self.intents.mark_unknown,
                 request_id,
                 user_id,
                 wallet_address,
                 error_code="signature_unavailable",
                 error_message="尚未取得链上签名，无法自动确认是否广播",
             )
-            return self.intent_status(
+            return await asyncio.to_thread(
+                self.intent_status,
                 user_id=user_id,
                 wallet_address=wallet_address,
                 request_id=request_id,
@@ -637,12 +688,22 @@ class SolanaTradingService:
                 # responses raise instead of unlocking a potentially live swap.
                 chain_status = await self.client.signature_status(signature, min_context_slot=expired_slot)
                 if chain_status is None:
-                    self.intents.mark_expired_unlanded(
-                        request_id, user_id, wallet_address, signature=signature,
+                    await asyncio.to_thread(
+                        self.intents.mark_expired_unlanded,
+                        request_id,
+                        user_id,
+                        wallet_address,
+                        signature=signature,
                     )
-                    return self.intent_status(user_id=user_id, wallet_address=wallet_address, request_id=request_id)
+                    return await asyncio.to_thread(
+                        self.intent_status,
+                        user_id=user_id,
+                        wallet_address=wallet_address,
+                        request_id=request_id,
+                    )
         if chain_status is None:
-            self.intents.mark_unknown(
+            await asyncio.to_thread(
+                self.intents.mark_unknown,
                 request_id,
                 user_id,
                 wallet_address,
@@ -650,7 +711,8 @@ class SolanaTradingService:
                 error_message="链上暂未找到该签名，请稍后再次核对",
             )
         elif chain_status.get("err") is not None:
-            self.intents.finish(
+            await asyncio.to_thread(
+                self.intents.finish,
                 request_id,
                 user_id,
                 wallet_address,
@@ -660,19 +722,32 @@ class SolanaTradingService:
         elif str(chain_status.get("confirmationStatus") or "").lower() in {"confirmed", "finalized"}:
             confirmation_status = str(chain_status.get("confirmationStatus") or "confirmed").lower()
             if not intent.get("validation"):
-                self.intents.mark_unknown(request_id, user_id, wallet_address,
-                                          error_code="transaction_review_missing",
-                                          error_message="旧交易缺少独立审核记录，需要人工核对")
-                return self.intent_status(user_id=user_id, wallet_address=wallet_address, request_id=request_id)
+                await asyncio.to_thread(
+                    self.intents.mark_unknown,
+                    request_id,
+                    user_id,
+                    wallet_address,
+                    error_code="transaction_review_missing",
+                    error_message="旧交易缺少独立审核记录，需要人工核对",
+                )
+                return await asyncio.to_thread(
+                    self.intent_status,
+                    user_id=user_id,
+                    wallet_address=wallet_address,
+                    request_id=request_id,
+                )
             try:
                 verified = await self._semantic_validator.verify_confirmed(intent)
             except (TradingPolicyError, ValueError, KeyError, TypeError, IndexError):
-                self.intents.halt_wallet(wallet_address, request_id)
+                await asyncio.to_thread(
+                    self.intents.halt_wallet, wallet_address, request_id
+                )
                 raise TradingPolicyError("链上交易结果与审核内容不符，已暂停该钱包的后续交易",
                                          code="WALLET_TRADING_HALTED", http_status=409)
             if not verified:
                 return self._public_intent(intent)
-            self.intents.mark_confirmed(
+            await asyncio.to_thread(
+                self.intents.mark_confirmed,
                 request_id,
                 user_id,
                 wallet_address,
@@ -681,13 +756,15 @@ class SolanaTradingService:
                 result={**previous, "status": "Success", "signature": signature},
             )
         else:
-            self.intents.finish(
+            await asyncio.to_thread(
+                self.intents.finish,
                 request_id,
                 user_id,
                 wallet_address,
                 {**previous, "status": "Pending", "signature": signature},
             )
-        return self.intent_status(
+        return await asyncio.to_thread(
+            self.intent_status,
             user_id=user_id,
             wallet_address=wallet_address,
             request_id=request_id,
@@ -825,6 +902,56 @@ class SolanaTradingService:
             "available": available,
             "availableAtomic": str(available_atomic),
         }
+
+    async def _raise_if_below_base_signature_fee(
+        self,
+        *,
+        wallet_address: str,
+        input_token: SolanaToken,
+        request: SwapOrderRequest,
+        balance: Dict[str, Any] | None,
+        cause: Exception,
+    ) -> None:
+        """Surface verified on-chain SOL shortfall below Solana's base signature fee.
+
+        Only triggers when live RPC confirms the wallet cannot even pay the
+        protocol-mandated 1-signature base fee (5,000 lamports), avoiding
+        false positives on genuinely illiquid pairs.
+        """
+        if input_token.mint == SOL_MINT and balance:
+            available_atomic = int(balance.get("availableAtomic") or 0)
+            requested_atomic = int(request.amount)
+            if available_atomic - requested_atomic < SIGNATURE_FEE_LAMPORTS:
+                raise TradingPolicyError(
+                    "SOL 余额不足以同时覆盖兑换数量与交易费用",
+                    code="INSUFFICIENT_SOL_RESERVE",
+                    details={
+                        "asset": "SOL",
+                        "requested": _human(request.amount, input_token.decimals),
+                        "available": balance.get("available") or "0",
+                        "required_estimate": _human(
+                            str(requested_atomic + SIGNATURE_FEE_LAMPORTS), 9
+                        ),
+                        "can_adjust_amount": True,
+                        "provider": "solana_rpc",
+                    },
+                    retryable=False,
+                ) from cause
+            return
+        native_lamports = await self._read_wallet_balance(wallet_address, SOL_MINT)
+        if native_lamports is not None and native_lamports < SIGNATURE_FEE_LAMPORTS:
+            raise TradingPolicyError(
+                "SOL 余额不足以支付本次网络费",
+                code="INSUFFICIENT_NATIVE_FEE",
+                details={
+                    "asset": "SOL",
+                    "available": _human(str(native_lamports), 9),
+                    "required_estimate": _human(str(SIGNATURE_FEE_LAMPORTS), 9),
+                    "can_adjust_amount": False,
+                    "provider": "solana_rpc",
+                },
+                retryable=False,
+            ) from cause
 
     @staticmethod
     def _risk_token(input_token: SolanaToken, output_token: SolanaToken) -> SolanaToken:

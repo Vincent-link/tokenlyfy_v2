@@ -7,7 +7,7 @@ import os
 import re
 from typing import Any, Dict, List, Optional
 from urllib.parse import urlparse
-import requests
+from hello_agents.infrastructure.http_client import http_get
 import hello_agents.solana_trading.capabilities as solana_trading_capabilities_module
 
 logger = logging.getLogger(__name__)
@@ -306,7 +306,7 @@ def _probe_llm_api_key() -> Optional[str]:
         return f"{preferred_key} 未配置或仍为占位符（{provider}）"
     base = (os.getenv("LLM_BASE_URL") or "https://api.deepseek.com").rstrip("/")
     try:
-        resp = requests.get(
+        resp = http_get(
             f"{base}/models",
             headers={"Authorization": f"Bearer {key}"},
             timeout=8,

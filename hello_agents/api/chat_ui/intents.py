@@ -66,13 +66,7 @@ def _chain_label(chain_id: str) -> str:
     c = (chain_id or "").lower()
     if "solana" in c or c == "solana":
         return "Solana（SOL / SPL）"
-    if "eip155:1" in c or c.endswith(":1"):
-        return "Ethereum"
-    if ":56" in c:
-        return "BSC"
-    if ":137" in c:
-        return "Polygon"
-    return "EVM"
+    return "Solana（SOL / SPL）"
 
 
 def _network_short(chain_id: str) -> str:

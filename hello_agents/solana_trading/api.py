@@ -16,7 +16,11 @@ from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 
 from hello_agents.api.wallet_auth import extract_bearer_token
-from hello_agents.api.rate_limit import RateLimiter, SlidingWindowRateLimiter
+from hello_agents.api.rate_limit import (
+    RateLimiter,
+    SlidingWindowRateLimiter,
+    allow_rate_limit,
+)
 
 from .jupiter import JupiterError
 from .models import SwapExecutionRequest, SwapOrderRequest
@@ -235,13 +239,15 @@ def build_solana_trading_router(
             return JSONResponse(status_code=401, content={"ok": False, "error": "登录会话缺少钱包地址"})
         return user_id, str(session["address"])
 
-    def public_limit(request: Request, action: str, *, limit: int) -> JSONResponse | None:
+    async def public_limit(request: Request, action: str, *, limit: int) -> JSONResponse | None:
         client_host = (
             client_ip_resolver(request)
             if client_ip_resolver is not None
             else (getattr(request.client, "host", None) or "unknown")
         )
-        if limiter.allow(f"solana-public:{action}:{client_host}", limit=limit, window_seconds=60):
+        if await allow_rate_limit(
+            limiter, f"solana-public:{action}:{client_host}", limit=limit, window_seconds=60
+        ):
             return None
         return JSONResponse(status_code=429, content={
             "ok": False,
@@ -256,7 +262,7 @@ def build_solana_trading_router(
         q: str = Query(""),
         limit: int = Query(20, ge=1, le=50),
     ):
-        limited = public_limit(request, "search", limit=60)
+        limited = await public_limit(request, "search", limit=60)
         if limited:
             return limited
         query = q.strip() or "SOL,USDC,USDT,JUP"
@@ -269,7 +275,7 @@ def build_solana_trading_router(
 
     @router.get("/tokens/{mint}/risk")
     async def token_risk(mint: str, request: Request):
-        limited = public_limit(request, "risk", limit=60)
+        limited = await public_limit(request, "risk", limit=60)
         if limited:
             return limited
         try:
@@ -294,7 +300,7 @@ def build_solana_trading_router(
         interval: str = Query("1h"),
         limit: int = Query(10, ge=1, le=25),
     ):
-        limited = public_limit(request, "discover", limit=30)
+        limited = await public_limit(request, "discover", limit=30)
         if limited:
             return limited
         try:
@@ -322,7 +328,9 @@ def build_solana_trading_router(
         if isinstance(identity, JSONResponse):
             return identity
         user_id, wallet_address = identity
-        if not limiter.allow(f"swap-preview:{user_id}", limit=30, window_seconds=60):
+        if not await allow_rate_limit(
+            limiter, f"swap-preview:{user_id}", limit=30, window_seconds=60
+        ):
             return JSONResponse(status_code=429, content={
                 "ok": False, "code": "RATE_LIMITED",
                 "error": "获取报价过于频繁，请稍后重试", "retryable": True,
@@ -351,7 +359,9 @@ def build_solana_trading_router(
         if isinstance(identity, JSONResponse):
             return identity
         user_id, wallet_address = identity
-        if not limiter.allow(f"swap-order:{user_id}", limit=10, window_seconds=60):
+        if not await allow_rate_limit(
+            limiter, f"swap-order:{user_id}", limit=10, window_seconds=60
+        ):
             return JSONResponse(status_code=429, content={
                 "ok": False, "code": "RATE_LIMITED",
                 "error": "创建交易过于频繁，请稍后重试", "retryable": True,
@@ -386,7 +396,9 @@ def build_solana_trading_router(
         if isinstance(identity, JSONResponse):
             return identity
         user_id, wallet_address = identity
-        if not limiter.allow(f"swap-prepare:{user_id}", limit=10, window_seconds=60):
+        if not await allow_rate_limit(
+            limiter, f"swap-prepare:{user_id}", limit=10, window_seconds=60
+        ):
             return JSONResponse(status_code=429, content={
                 "ok": False, "code": "RATE_LIMITED",
                 "error": "准备交易过于频繁，请稍后重试", "retryable": True,
@@ -418,7 +430,9 @@ def build_solana_trading_router(
         if isinstance(identity, JSONResponse):
             return identity
         user_id, wallet_address = identity
-        if not limiter.allow(f"swap-execute:{user_id}", limit=10, window_seconds=60):
+        if not await allow_rate_limit(
+            limiter, f"swap-execute:{user_id}", limit=10, window_seconds=60
+        ):
             return JSONResponse(status_code=429, content={
                 "ok": False, "code": "RATE_LIMITED",
                 "error": "执行交易过于频繁，请稍后重试", "retryable": True,
@@ -437,7 +451,8 @@ def build_solana_trading_router(
                 request_id=payload.request_id,
                 signed_transaction=payload.signed_transaction,
             )
-            intent = service.intent_status(
+            intent = await asyncio.to_thread(
+                service.intent_status,
                 user_id=user_id,
                 wallet_address=wallet_address,
                 request_id=payload.request_id,
@@ -473,7 +488,8 @@ def build_solana_trading_router(
         try:
             return {
                 "ok": True,
-                "intents": service.list_intents(
+                "intents": await asyncio.to_thread(
+                    service.list_intents,
                     user_id=user_id,
                     wallet_address=wallet_address,
                     limit=limit,
@@ -496,7 +512,8 @@ def build_solana_trading_router(
         try:
             return {
                 "ok": True,
-                "intent": service.intent_status(
+                "intent": await asyncio.to_thread(
+                    service.intent_status,
                     user_id=user_id,
                     wallet_address=wallet_address,
                     request_id=request_id,
@@ -516,7 +533,9 @@ def build_solana_trading_router(
         if isinstance(identity, JSONResponse):
             return identity
         user_id, wallet_address = identity
-        if not limiter.allow(f"swap-reconcile:{user_id}", limit=30, window_seconds=60):
+        if not await allow_rate_limit(
+            limiter, f"swap-reconcile:{user_id}", limit=30, window_seconds=60
+        ):
             return JSONResponse(status_code=429, content={
                 "ok": False, "code": "RATE_LIMITED",
                 "error": "状态核对过于频繁，请稍后重试", "retryable": True,

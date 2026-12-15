@@ -5,16 +5,16 @@ import asyncio
 import logging
 import os
 from typing import Any, Dict
-from fastapi import APIRouter, Header, Query
+from fastapi import APIRouter, Header, Query, Request
 from fastapi.responses import JSONResponse
 import hello_agents.api.diagnostics as diagnostics_module
 import hello_agents.api.portfolio_analytics as portfolio_analytics_module
 import hello_agents.api.portfolio_enrichment as portfolio_enrichment_module
-import hello_agents.api.request_context as request_context_module
 import hello_agents.api.services.wallet as wallet_service
 import hello_agents.api.solana_activities as solana_activities_module
 import hello_agents.api.wallet_auth as wallet_auth_module
 from hello_agents.api.dependencies import ApplicationServices
+from hello_agents.api.schemas import WalletActivitiesResponse
 
 logger = logging.getLogger(__name__)
 
@@ -30,8 +30,12 @@ def build(services: ApplicationServices):
     profile_store = services.profile_store
     trade_intents = services.trade_intents
 
-    @app.get("/wallet/activities")
+    @app.get(
+        "/wallet/activities",
+        responses={200: {"model": WalletActivitiesResponse}},
+    )
     async def wallet_activities(
+        req: Request,
         user_id: str | None = Query(None, description="用户 ID"),
         limit: int = Query(20, ge=1, le=100, description="返回条数"),
         offset: int = Query(0, ge=0, le=10000, description="持久化账本分页偏移"),
@@ -40,8 +44,7 @@ def build(services: ApplicationServices):
         x_user_id: str | None = Header(None, alias="x-user-id"),
     ):
         """Phase 2.4：Solana 近期链上活动（签名列表 + 轻量 Swap/Send 分类）。"""
-        req = request_context_module._current_request.get()
-        auth_uid, err = wallet_auth_module.require_auth_user(
+        auth_uid, err = await wallet_auth_module.require_auth_user_async(
             req.headers if req else None, auth_store
         )
         if err:
@@ -61,7 +64,7 @@ def build(services: ApplicationServices):
             return JSONResponse(
                 status_code=400, content={"ok": False, "error": "缺少 user_id"}
             )
-        p = profile_store.get(uid)
+        p = await asyncio.to_thread(profile_store.get, uid)
         connections = list(getattr(p, "wallet_connections", None) or []) if p else []
         address = solana_activities_module.pick_solana_address(connections, uid)
         if not address:
@@ -152,7 +155,7 @@ def build(services: ApplicationServices):
         # spend an RPC budget.  The client explicitly sets backfill=true once
         # the local ledger has been exhausted.
         if offset > 0 and not backfill:
-            cached_response = cached_activity_response(None)
+            cached_response = await asyncio.to_thread(cached_activity_response, None)
             if cached_response is not None:
                 return cached_response
 
@@ -182,7 +185,8 @@ def build(services: ApplicationServices):
         if limited is not None:
             return limited
         try:
-            sync_before = _storage.get_wallet_activity_sync(
+            sync_before = await asyncio.to_thread(
+                _storage.get_wallet_activity_sync,
                 user_id=uid,
                 wallet_address=address,
             )
@@ -239,7 +243,8 @@ def build(services: ApplicationServices):
                 ),
                 timeout=18,
             )
-            _storage.upsert_wallet_activities(
+            await asyncio.to_thread(
+                _storage.upsert_wallet_activities,
                 user_id=uid,
                 wallet_address=address,
                 activities=activities,
@@ -254,7 +259,8 @@ def build(services: ApplicationServices):
                 if timed_rows
                 else (activities[-1] if activities else None)
             )
-            sync_state = _storage.update_wallet_activity_sync(
+            sync_state = await asyncio.to_thread(
+                _storage.update_wallet_activity_sync,
                 user_id=uid,
                 wallet_address=address,
                 newest_signature=(
@@ -280,7 +286,8 @@ def build(services: ApplicationServices):
             )
             remaining = details_deadline - asyncio.get_running_loop().time()
             if remaining > 0:
-                detail_candidates = _storage.list_wallet_activities(
+                detail_candidates = await asyncio.to_thread(
+                    _storage.list_wallet_activities,
                     user_id=uid,
                     wallet_address=address,
                     limit=None,
@@ -305,30 +312,35 @@ def build(services: ApplicationServices):
                         ),
                         timeout=remaining + 1,
                     )
-                    _storage.upsert_wallet_activities(
+                    await asyncio.to_thread(
+                        _storage.upsert_wallet_activities,
                         user_id=uid,
                         wallet_address=address,
                         activities=repaired,
                     )
-            activities = _storage.list_wallet_activities(
+            activities = await asyncio.to_thread(
+                _storage.list_wallet_activities,
                 user_id=uid,
                 wallet_address=address,
                 limit=limit,
                 offset=offset,
             )
-            wallet_service._annotate_activity_sources(
+            await asyncio.to_thread(
+                wallet_service._annotate_activity_sources,
                 activities,
                 user_id=uid,
                 wallet_address=address,
                 storage=_storage,
                 trade_intents=trade_intents,
             )
-            analytics_activities = _storage.list_wallet_activities(
+            analytics_activities = await asyncio.to_thread(
+                _storage.list_wallet_activities,
                 user_id=uid,
                 wallet_address=address,
                 limit=None,
             )
-            wallet_service._annotate_activity_sources(
+            await asyncio.to_thread(
+                wallet_service._annotate_activity_sources,
                 analytics_activities,
                 user_id=uid,
                 wallet_address=address,
@@ -343,8 +355,12 @@ def build(services: ApplicationServices):
                     analytics_activities,
                     timeout=min(5, remaining),
                 )
-            enrichment = portfolio_enrichment_module.attach_portfolio_evidence(
-                _storage, analytics_activities, uid, address
+            enrichment = await asyncio.to_thread(
+                portfolio_enrichment_module.attach_portfolio_evidence,
+                _storage,
+                analytics_activities,
+                uid,
+                address,
             )
             portfolio_rows = wallet_service._portfolio_token_rows(p)
             analytics = portfolio_analytics_module.calculate_portfolio_analytics(
@@ -380,8 +396,9 @@ def build(services: ApplicationServices):
                 }
             )
         except asyncio.TimeoutError:
-            cached_response = cached_activity_response(
-                "Solana 活动同步超时，当前显示已持久化记录"
+            cached_response = await asyncio.to_thread(
+                cached_activity_response,
+                "Solana 活动同步超时，当前显示已持久化记录",
             )
             if cached_response is not None:
                 return cached_response
@@ -399,8 +416,9 @@ def build(services: ApplicationServices):
             )
         except Exception as exc:
             diagnostics_module._log_safe_failure("solana_activity_sync_failed", exc)
-            cached_response = cached_activity_response(
-                "Solana 活动同步失败，当前显示已持久化记录"
+            cached_response = await asyncio.to_thread(
+                cached_activity_response,
+                "Solana 活动同步失败，当前显示已持久化记录",
             )
             if cached_response is not None:
                 return cached_response

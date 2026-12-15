@@ -8,7 +8,10 @@ export async function componentHarness(file, exportName, imports, initialProps, 
   const slots = [];
   let cursor = 0, dirty = true, props = initialProps, tree, queued = [];
   const React = {
+    memo: (component) => component,
     forwardRef: (component) => component,
+    createContext: (defaultValue) => ({ _currentValue: defaultValue, Provider: ({ value, children }) => { void value; return children; } }),
+    useContext: (context) => context._currentValue,
     useImperativeHandle: () => {},
     useRef: (initial) => {
       const index = cursor++;

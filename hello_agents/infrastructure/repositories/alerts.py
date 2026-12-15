@@ -56,71 +56,75 @@ class AlertsRepository(Repository):
             conn.commit()
         return dict(row) if row else {}
 
-    def get_price_alert(self, user_id: str, alert_id: str) -> Optional[Dict[str, Any]]:
-        with self.connect() as conn:
-            row = conn.execute(
-                "SELECT * FROM price_alerts WHERE id = ? AND user_id = ?",
-                (alert_id, user_id),
-            ).fetchone()
-        return dict(row) if row else None
+    @staticmethod
+    def _project_alert_expiry(row: Dict[str, Any], *, now: str) -> Dict[str, Any]:
+        """Project expired status on reads without acquiring a SQLite write lock."""
+        expires_at = row.get("expires_at")
+        if (
+            row.get("status") in {"active", "paused"}
+            and expires_at is not None
+            and str(expires_at) <= now
+        ):
+            projected = dict(row)
+            projected["status"] = "expired"
+            projected["consecutive_hits"] = 0
+            return projected
+        return row
 
-    def list_price_alerts(
-        self, user_id: str, *, limit: int = 100
-    ) -> List[Dict[str, Any]]:
-        now = _utc_now_iso()
+    def expire_due_price_alerts(self, *, now: Optional[str] = None) -> int:
+        """Materialize expired price alerts in background maintenance ticks."""
+        effective_now = now or _utc_now_iso()
         with self.connect() as conn:
-            conn.execute(
-                """
-                UPDATE price_alerts
-                SET status = 'expired', consecutive_hits = 0, updated_at = ?
-                WHERE user_id = ? AND status IN ('active', 'paused')
-                  AND expires_at IS NOT NULL AND expires_at <= ?
-                """,
-                (now, user_id, now),
-            )
-            rows = conn.execute(
-                "SELECT * FROM price_alerts WHERE user_id = ? ORDER BY created_at DESC LIMIT ?",
-                (user_id, max(1, min(int(limit), 200))),
-            ).fetchall()
-            conn.commit()
-        return [dict(row) for row in rows]
-
-    def list_open_price_alerts(self, user_id: str) -> List[Dict[str, Any]]:
-        """List all active/paused alerts for a user without a 100-row history cap."""
-        now = _utc_now_iso()
-        with self.connect() as conn:
-            conn.execute(
-                """
-                UPDATE price_alerts
-                SET status = 'expired', consecutive_hits = 0, updated_at = ?
-                WHERE user_id = ? AND status IN ('active', 'paused')
-                  AND expires_at IS NOT NULL AND expires_at <= ?
-                """,
-                (now, user_id, now),
-            )
-            rows = conn.execute(
-                """
-                SELECT * FROM price_alerts
-                WHERE user_id = ? AND status IN ('active', 'paused')
-                ORDER BY created_at DESC
-                """,
-                (user_id,),
-            ).fetchall()
-            conn.commit()
-        return [dict(row) for row in rows]
-
-    def list_active_price_alerts(self) -> List[Dict[str, Any]]:
-        now = _utc_now_iso()
-        with self.connect() as conn:
-            conn.execute(
+            cursor = conn.execute(
                 """
                 UPDATE price_alerts
                 SET status = 'expired', consecutive_hits = 0, updated_at = ?
                 WHERE status IN ('active', 'paused')
                   AND expires_at IS NOT NULL AND expires_at <= ?
                 """,
-                (now, now),
+                (effective_now, effective_now),
             )
+            conn.commit()
+            return int(cursor.rowcount or 0)
+
+    def get_price_alert(self, user_id: str, alert_id: str) -> Optional[Dict[str, Any]]:
+        now = _utc_now_iso()
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM price_alerts WHERE id = ? AND user_id = ?",
+                (alert_id, user_id),
+            ).fetchone()
+        return self._project_alert_expiry(dict(row), now=now) if row else None
+
+    def list_price_alerts(
+        self, user_id: str, *, limit: int = 100
+    ) -> List[Dict[str, Any]]:
+        now = _utc_now_iso()
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM price_alerts WHERE user_id = ? ORDER BY created_at DESC LIMIT ?",
+                (user_id, max(1, min(int(limit), 200))),
+            ).fetchall()
+        return [self._project_alert_expiry(dict(row), now=now) for row in rows]
+
+    def list_open_price_alerts(self, user_id: str) -> List[Dict[str, Any]]:
+        """List all non-expired active/paused alerts for a user without a 100-row history cap."""
+        now = _utc_now_iso()
+        with self.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM price_alerts
+                WHERE user_id = ? AND status IN ('active', 'paused')
+                  AND (expires_at IS NULL OR expires_at > ?)
+                ORDER BY created_at DESC
+                """,
+                (user_id, now),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def list_active_price_alerts(self) -> List[Dict[str, Any]]:
+        now = _utc_now_iso()
+        with self.connect() as conn:
             rows = conn.execute(
                 """
                 SELECT * FROM price_alerts
@@ -129,7 +133,6 @@ class AlertsRepository(Repository):
                 """,
                 (now,),
             ).fetchall()
-            conn.commit()
         return [dict(row) for row in rows]
 
     def set_price_alert_status(

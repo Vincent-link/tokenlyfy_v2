@@ -3,12 +3,19 @@
 from __future__ import annotations
 import asyncio
 import logging
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Query, Request
 from fastapi.responses import JSONResponse
 import hello_agents.api.memory_service as memory_service_module
-import hello_agents.api.request_context as request_context_module
 import hello_agents.api.wallet_auth as wallet_auth_module
 from hello_agents.api.dependencies import ApplicationServices
+from hello_agents.api.schemas import (
+    MemoryCreateRequest,
+    MemoryForgetRequest,
+    MemoryListResponse,
+    MemoryProposalDismissRequest,
+    MemoryUpdateRequest,
+    json_body_openapi,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -19,21 +26,25 @@ def build(services: ApplicationServices):
     auth_store = services.auth_store
     memory_service = services.memory_service
 
-    @app.get("/memory")
+    @app.get(
+        "/memory",
+        responses={200: {"model": MemoryListResponse}},
+    )
     async def memory_list(
+        req: Request,
         namespace: str | None = Query(None),
         memory_type: str | None = Query(None),
         status: str = Query("active"),
         limit: int = Query(100, ge=1, le=500),
     ):
         """List only the authenticated wallet owner's long-term memories."""
-        req = request_context_module._current_request.get()
-        user_id, err = wallet_auth_module.require_auth_user(
+        user_id, err = await wallet_auth_module.require_auth_user_async(
             req.headers if req else None, auth_store
         )
         if err:
             return JSONResponse(status_code=401, content={"ok": False, "error": err})
-        rows = _storage.list_memories(
+        rows = await asyncio.to_thread(
+            _storage.list_memories,
             user_id,
             namespace=(namespace or "").strip() or None,
             memory_type=(memory_type or "").strip() or None,
@@ -49,11 +60,13 @@ def build(services: ApplicationServices):
             }
         )
 
-    @app.post("/memory")
-    async def memory_create():
+    @app.post(
+        "/memory",
+        openapi_extra=json_body_openapi(MemoryCreateRequest),
+    )
+    async def memory_create(req: Request):
         """Persist a user-confirmed memory candidate; identity comes from the signed session."""
-        req = request_context_module._current_request.get()
-        user_id, err = wallet_auth_module.require_auth_user(
+        user_id, err = await wallet_auth_module.require_auth_user_async(
             req.headers if req else None, auth_store
         )
         if err:
@@ -93,13 +106,13 @@ def build(services: ApplicationServices):
                 content={"ok": False, "error": "source_message_id 无效"},
             )
         if session_id:
-            owner = _storage.get_session_owner(session_id)
+            owner = await asyncio.to_thread(_storage.get_session_owner, session_id)
             if owner != user_id:
                 return JSONResponse(
                     status_code=403, content={"ok": False, "error": "无权关联该会话"}
                 )
-            if source_message_id is not None and not _storage.get_message(
-                session_id, source_message_id
+            if source_message_id is not None and not await asyncio.to_thread(
+                _storage.get_message, session_id, source_message_id
             ):
                 return JSONResponse(
                     status_code=404, content={"ok": False, "error": "来源消息不存在"}
@@ -129,7 +142,8 @@ def build(services: ApplicationServices):
             "can_undo": True,
         }
         if session_id and source_message_id is not None:
-            _storage.update_message_meta(
+            await asyncio.to_thread(
+                _storage.update_message_meta,
                 session_id,
                 source_message_id,
                 {"memory_update": memory_update_payload},
@@ -143,10 +157,12 @@ def build(services: ApplicationServices):
             }
         )
 
-    @app.post("/memory/forget")
-    async def memory_forget_many():
-        req = request_context_module._current_request.get()
-        user_id, err = wallet_auth_module.require_auth_user(
+    @app.post(
+        "/memory/forget",
+        openapi_extra=json_body_openapi(MemoryForgetRequest),
+    )
+    async def memory_forget_many(req: Request):
+        user_id, err = await wallet_auth_module.require_auth_user_async(
             req.headers if req else None, auth_store
         )
         if err:
@@ -175,7 +191,7 @@ def build(services: ApplicationServices):
                 status_code=400,
                 content={"ok": False, "error": "source_message_id 无效"},
             )
-        if session_id and _storage.get_session_owner(session_id) != user_id:
+        if session_id and await asyncio.to_thread(_storage.get_session_owner, session_id) != user_id:
             return JSONResponse(
                 status_code=403, content={"ok": False, "error": "无权关联该会话"}
             )
@@ -184,13 +200,18 @@ def build(services: ApplicationServices):
                 status_code=400, content={"ok": False, "error": "缺少删除范围"}
             )
         if memory_ids:
-            count = sum(
-                1
-                for memory_id in memory_ids
-                if _storage.forget_memory(user_id, memory_id)
-            )
+            def _forget_by_ids() -> int:
+                return sum(
+                    1
+                    for memory_id in memory_ids
+                    if _storage.forget_memory(user_id, memory_id)
+                )
+
+            count = await asyncio.to_thread(_forget_by_ids)
         else:
-            count = _storage.forget_memories(user_id, namespace=namespace, query=query)
+            count = await asyncio.to_thread(
+                _storage.forget_memories, user_id, namespace=namespace, query=query
+            )
         memory_update_payload = {
             "action": "forgotten",
             "title": "已撤销这次记忆" if memory_ids else "已忘记",
@@ -198,7 +219,8 @@ def build(services: ApplicationServices):
             "count": count,
         }
         if session_id and source_message_id is not None:
-            _storage.update_message_meta(
+            await asyncio.to_thread(
+                _storage.update_message_meta,
                 session_id,
                 source_message_id,
                 {"memory_update": memory_update_payload},
@@ -211,10 +233,12 @@ def build(services: ApplicationServices):
             }
         )
 
-    @app.post("/memory/proposal-dismiss")
-    async def memory_proposal_dismiss():
-        req = request_context_module._current_request.get()
-        user_id, err = wallet_auth_module.require_auth_user(
+    @app.post(
+        "/memory/proposal-dismiss",
+        openapi_extra=json_body_openapi(MemoryProposalDismissRequest),
+    )
+    async def memory_proposal_dismiss(req: Request):
+        user_id, err = await wallet_auth_module.require_auth_user_async(
             req.headers if req else None, auth_store
         )
         if err:
@@ -236,7 +260,7 @@ def build(services: ApplicationServices):
                 status_code=400,
                 content={"ok": False, "error": "source_message_id 无效"},
             )
-        if _storage.get_session_owner(session_id) != user_id:
+        if await asyncio.to_thread(_storage.get_session_owner, session_id) != user_id:
             return JSONResponse(
                 status_code=403, content={"ok": False, "error": "无权关联该会话"}
             )
@@ -245,7 +269,8 @@ def build(services: ApplicationServices):
             "title": "仅本次使用，未保存长期记忆",
             "items": [],
         }
-        updated = _storage.update_message_meta(
+        updated = await asyncio.to_thread(
+            _storage.update_message_meta,
             session_id,
             source_message_id,
             {"memory_update": memory_update_payload},
@@ -260,12 +285,12 @@ def build(services: ApplicationServices):
 
     @app.get("/memory/context-preview")
     async def memory_context_preview(
+        req: Request,
         q: str = Query(""),
         token_budget: int = Query(2_000, ge=256, le=16_000),
     ):
         """Explain which memories would be recalled, without exposing another wallet's data."""
-        req = request_context_module._current_request.get()
-        user_id, err = wallet_auth_module.require_auth_user(
+        user_id, err = await wallet_auth_module.require_auth_user_async(
             req.headers if req else None, auth_store
         )
         if err:
@@ -289,10 +314,12 @@ def build(services: ApplicationServices):
             }
         )
 
-    @app.patch("/memory/{memory_id}")
-    async def memory_update(memory_id: str):
-        req = request_context_module._current_request.get()
-        user_id, err = wallet_auth_module.require_auth_user(
+    @app.patch(
+        "/memory/{memory_id}",
+        openapi_extra=json_body_openapi(MemoryUpdateRequest),
+    )
+    async def memory_update(req: Request, memory_id: str):
+        user_id, err = await wallet_auth_module.require_auth_user_async(
             req.headers if req else None, auth_store
         )
         if err:
@@ -326,7 +353,8 @@ def build(services: ApplicationServices):
                     status_code=400,
                     content={"ok": False, "error": "importance 必须在 0 到 1 之间"},
                 )
-        item = _storage.update_memory(
+        item = await asyncio.to_thread(
+            _storage.update_memory,
             user_id,
             memory_id,
             content=str(content).strip() if content is not None else None,
@@ -350,14 +378,13 @@ def build(services: ApplicationServices):
         )
 
     @app.delete("/memory/{memory_id}")
-    async def memory_delete(memory_id: str):
-        req = request_context_module._current_request.get()
-        user_id, err = wallet_auth_module.require_auth_user(
+    async def memory_delete(req: Request, memory_id: str):
+        user_id, err = await wallet_auth_module.require_auth_user_async(
             req.headers if req else None, auth_store
         )
         if err:
             return JSONResponse(status_code=401, content={"ok": False, "error": err})
-        deleted = _storage.forget_memory(user_id, memory_id)
+        deleted = await asyncio.to_thread(_storage.forget_memory, user_id, memory_id)
         if not deleted:
             return JSONResponse(
                 status_code=404, content={"ok": False, "error": "记忆不存在"}

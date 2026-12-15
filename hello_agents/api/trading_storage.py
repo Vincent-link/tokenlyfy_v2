@@ -5,7 +5,7 @@ import os
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 from hello_agents.models.profile import UserProfile
 from hello_agents.infrastructure.paths import DEFAULT_DATA_DIR
-from hello_agents.infrastructure.database import SQLiteDatabase
+from hello_agents.infrastructure.database import create_database, is_postgres_dsn
 from hello_agents.infrastructure.schema import initialize_product_schema
 from hello_agents.infrastructure.repositories.common import (
     PushSubscriptionLimitExceeded,
@@ -25,12 +25,14 @@ from .recommended_prompts import select_recommendation_batch
 
 class TradingStorage:
     def __init__(self, db_path: Optional[str] = None, migrate_json: bool = True):
-        self.database = SQLiteDatabase(
-            db_path
-            or os.getenv(
+        env_database_url = (os.getenv("DATABASE_URL") or "").strip()
+        if db_path is None and is_postgres_dsn(env_database_url):
+            self.database = create_database(dsn=env_database_url)
+        else:
+            resolved = db_path or os.getenv(
                 "USER_PROFILE_DB_PATH", str(DEFAULT_DATA_DIR / "user_profiles.db")
             )
-        )
+            self.database = create_database(path=resolved)
         self.db_path = self.database.db_path
         initialize_product_schema(self.database)
         self.profiles = ProfilesRepository(self.database)
@@ -50,6 +52,11 @@ class TradingStorage:
 
     def connect(self):
         return self.database.connect()
+
+    def close(self) -> None:
+        close_fn = getattr(self.database, "close", None)
+        if callable(close_fn):
+            close_fn()
 
     def _connect(self):
         """Compatibility for local maintenance scripts predating repository extraction."""
@@ -485,6 +492,9 @@ class TradingStorage:
 
     def list_active_price_alerts(self) -> List[Dict[str, Any]]:
         return self.alerts.list_active_price_alerts()
+
+    def expire_due_price_alerts(self) -> int:
+        return self.alerts.expire_due_price_alerts()
 
     def set_price_alert_status(
         self, user_id: str, alert_id: str, status: str

@@ -39,6 +39,8 @@ def test_api_image_and_runtime_drop_root_and_linux_capabilities() -> None:
 
     assert "tokenlyfy_data:/app/memory_data" in _service_block(compose, "api")
     assert "tokenlyfy_data:/app/memory_data" in _service_block(compose, "worker")
+    assert "healthcheck:" in _service_block(compose, "worker")
+    assert "--healthcheck" in _service_block(compose, "worker")
 
 
 def test_redis_is_bounded_ephemeral_rate_limit_state() -> None:
@@ -47,7 +49,7 @@ def test_redis_is_bounded_ephemeral_rate_limit_state() -> None:
 
     assert "--save\n      - \"\"" in block
     assert "--appendonly\n      - \"no\"" in block
-    assert "--maxmemory-policy\n      - noeviction" in block
+    assert "--maxmemory-policy\n      - volatile-lru" in block
     assert "read_only: true" in block
     assert "no-new-privileges:true" in block
     assert "cap_drop:\n      - ALL" in block
@@ -99,3 +101,95 @@ def test_tls_bootstrap_is_explicit_one_shot_and_needs_no_bind_capability() -> No
     assert '- "8080"' in block
     assert '"${APP_HTTP_PORT:-80}:8080"' in block
     assert "cap_add:" not in block
+
+
+def test_postgres_compose_override_is_hardened_and_runs_migrations() -> None:
+    dockerfile = (REPOSITORY_ROOT / "deploy/api.Dockerfile").read_text(encoding="utf-8")
+    compose_pg = (REPOSITORY_ROOT / "compose.postgres.yaml").read_text(encoding="utf-8")
+
+    assert "alembic.ini" in dockerfile
+    assert "COPY migrations ./migrations" in dockerfile
+
+    pg_block = _service_block(compose_pg, "postgres")
+    assert "user: postgres" in pg_block
+    assert "init: true" in pg_block
+    assert "read_only: true" in pg_block
+    assert "no-new-privileges:true" in pg_block
+    assert "cap_drop:\n      - ALL" in pg_block
+    assert "/run/postgresql:rw,noexec,nosuid,nodev" in pg_block
+    assert "POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?" in pg_block
+    assert "pg_isready" in pg_block
+    assert "noa_postgres_data:/var/lib/postgresql/data" in pg_block
+
+    migrate_block = _service_block(compose_pg, "db-migrate")
+    assert 'restart: "no"' in migrate_block
+    assert 'user: "10001:10001"' in migrate_block
+    assert "read_only: true" in migrate_block
+    assert "no-new-privileges:true" in migrate_block
+    assert "cap_drop:\n      - ALL" in migrate_block
+    assert '["alembic", "upgrade", "head"]' in migrate_block
+
+    api_block = _service_block(compose_pg, "api")
+    assert "service_completed_successfully" in api_block
+    assert "API_THREADPOOL_WORKERS:" in api_block
+    assert "HTTP_MAX_CONNECTIONS:" in api_block
+
+
+def test_production_env_example_passes_preflight_when_secrets_filled() -> None:
+    from dotenv import dotenv_values
+    from scripts.preflight_production import validate
+
+    raw = {
+        key: value or ""
+        for key, value in dotenv_values(REPOSITORY_ROOT / ".env.production.example").items()
+    }
+    # Template ships with placeholder secrets and must fail preflight as-is.
+    raw_errors, _ = validate(raw, "controlled-beta")
+    assert raw_errors
+
+    # Replacing only domain/placeholder secrets must pass controlled-beta cleanly.
+    filled = dict(raw)
+    filled.update(
+        {
+            "APP_DOMAIN": "noa.acme.test",
+            "APP_ORIGIN": "https://noa.acme.test",
+            "TRUSTED_HOSTS": "noa.acme.test,localhost,127.0.0.1",
+            "WALLET_AUTH_ALLOWED_ORIGINS": "https://noa.acme.test",
+            "TRADING_CORS_ORIGINS": "https://noa.acme.test",
+            "LLM_API_KEY": "sk-live-synthetic-dashscope-key-123456",
+            "DASHSCOPE_API_KEY": "sk-live-synthetic-dashscope-key-123456",
+            "SOLANA_RPC_URL": "https://mainnet.helius-rpc.com/?api-key=synthetic-rpc-key-123456",
+            "JUPITER_API_KEY": "jup-synthetic-api-key-123456",
+            "POSTGRES_PASSWORD": "strong-synthetic-postgres-password-123456",
+        }
+    )
+    errors, warnings = validate(filled, "controlled-beta")
+    assert errors == []
+    assert warnings == []
+
+
+def test_http_and_threadpool_limits_are_configurable_and_bounded(monkeypatch) -> None:
+    from hello_agents.api.app import configured_threadpool_workers
+    from hello_agents.infrastructure.http_client import get_http_limits
+
+    monkeypatch.setenv("HTTP_MAX_CONNECTIONS", "250")
+    monkeypatch.setenv("HTTP_MAX_KEEPALIVE_CONNECTIONS", "90")
+    monkeypatch.setenv("HTTP_KEEPALIVE_EXPIRY_SECONDS", "45")
+    limits = get_http_limits()
+    assert limits.max_connections == 250
+    assert limits.max_keepalive_connections == 90
+    assert limits.keepalive_expiry == 45.0
+
+    # Keepalive cannot exceed max_connections, and extremes clamp cleanly.
+    monkeypatch.setenv("HTTP_MAX_CONNECTIONS", "5000")
+    monkeypatch.setenv("HTTP_MAX_KEEPALIVE_CONNECTIONS", "9999")
+    clamped = get_http_limits()
+    assert clamped.max_connections == 1000
+    assert clamped.max_keepalive_connections == 1000
+
+    monkeypatch.setenv("API_THREADPOOL_WORKERS", "64")
+    assert configured_threadpool_workers() == 64
+    monkeypatch.setenv("API_THREADPOOL_WORKERS", "999")
+    assert configured_threadpool_workers() == 256
+    monkeypatch.setenv("API_THREADPOOL_WORKERS", "invalid")
+    assert configured_threadpool_workers() == 32

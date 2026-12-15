@@ -27,7 +27,13 @@ function setup() {
     setActiveSessionId: noop, bumpHistoryRefresh: noop, bumpPortfolioRefresh: noop, onResumeConsumed: noop };
   const imports = {
     'react-router-dom': { useNavigate: () => noop, useLocation: () => location },
-    '../context/TradingContext': { useTradingContext: () => ctx, TradingContext: { Provider: 'provider' } },
+    '../context/TradingContext': {
+      useTradingContext: () => ctx,
+      useAuthContext: () => ctx,
+      useRefreshSignals: () => ctx,
+      useSessionNav: () => ctx,
+      TradingContext: { Provider: 'provider' },
+    },
     '../api/client': { ApiError, ApiRequestAbortedError, apiRequestAbortReason: e => e.reason },
     '../api/chat': {},
     '../lib/tradingUserId': { getStoredTradingSessionId: () => stored,
@@ -141,7 +147,7 @@ test('fresh portfolio wins over an old cache response; wallet switches clear old
 test('confirmed trade triggers one fresh request in an existing chat portfolio card', async () => {
   const s = setup(), calls = [];
   s.imports['../api/portfolio'] = { getWalletPortfolio: async (_uid, options) => { calls.push(options); return { ok: true, user_id: s.ctx().userId, by_chain_tokens: { solana: [] } }; } };
-  s.imports['./TokenAvatar'] = { TokenAvatar: () => null }; s.imports['./ChatPortfolioCard.css'] = {};
+  s.imports['./TokenAvatar'] = { TokenAvatar: () => null }; s.imports['./ChatPortfolioCard.module.css'] = { default: { sellButton: 'sellButton' } };
   const view = await componentHarness(new URL('components/ChatPortfolioCard.tsx', src), 'ChatPortfolioCard', s.imports,
     { value: { owner_id: s.ctx().userId, chain: 'solana' }, isHistory: true, onDetails: noop }, s.browser, localModules);
   assert.equal(calls.length, 1); assert.equal(calls[0].refresh, false);

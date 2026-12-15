@@ -12,7 +12,6 @@ import pytest
 from starlette.requests import Request
 
 from hello_agents.api.chat_runtime import ChatRuntimeConfig, SessionTurnRegistry
-from hello_agents.api.request_context import _current_request
 from hello_agents.api.routers.chat import build as build_chat
 from hello_agents.api.routers.trade_status import build as build_status
 from hello_agents.api.trading_storage import TradingStorage
@@ -58,11 +57,7 @@ async def invoke(services, path, body):
     ]}, receive)
     routes = (build_status if "post-swap" in path else build_chat)(services).routes
     endpoint = next(route.endpoint for route in routes if route.path == path)
-    context = _current_request.set(request)
-    try:
-        return await endpoint()
-    finally:
-        _current_request.reset(context)
+    return await endpoint(request)
 
 
 def create_intent(services, state="confirmed", uid="user-A", wallet="wallet-A"):

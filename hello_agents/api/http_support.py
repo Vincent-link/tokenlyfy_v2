@@ -8,6 +8,7 @@ from fastapi.responses import JSONResponse
 import hello_agents.api.chat_runtime as chat_runtime_module
 import hello_agents.api.diagnostics as diagnostics_module
 from hello_agents.api.dependencies import ApplicationServices
+from hello_agents.api.rate_limit import allow_rate_limit
 
 logger = logging.getLogger(__name__)
 
@@ -21,14 +22,14 @@ def build(services: ApplicationServices):
         client_host = chat_runtime_module.client_ip_for_rate_limit(req, chat_runtime)
         try:
             user_allowed, ip_allowed = await asyncio.gather(
-                asyncio.to_thread(
-                    rate_limiter.allow,
+                allow_rate_limit(
+                    rate_limiter,
                     f"chat-user:{user_id}",
                     limit=chat_runtime.user_rate_limit,
                     window_seconds=chat_runtime.rate_window_seconds,
                 ),
-                asyncio.to_thread(
-                    rate_limiter.allow,
+                allow_rate_limit(
+                    rate_limiter,
                     f"chat-ip:{client_host}",
                     limit=chat_runtime.ip_rate_limit,
                     window_seconds=chat_runtime.rate_window_seconds,
@@ -63,14 +64,14 @@ def build(services: ApplicationServices):
         client_host = chat_runtime_module.client_ip_for_rate_limit(req, chat_runtime)
         try:
             user_allowed, ip_allowed = await asyncio.gather(
-                asyncio.to_thread(
-                    rate_limiter.allow,
+                allow_rate_limit(
+                    rate_limiter,
                     f"expensive:{bucket}:user:{user_id}",
                     limit=user_limit,
                     window_seconds=expensive_rate_limits.window_seconds,
                 ),
-                asyncio.to_thread(
-                    rate_limiter.allow,
+                allow_rate_limit(
+                    rate_limiter,
                     f"expensive:{bucket}:ip:{client_host}",
                     limit=ip_limit,
                     window_seconds=expensive_rate_limits.window_seconds,

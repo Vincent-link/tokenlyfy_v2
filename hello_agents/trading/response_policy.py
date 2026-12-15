@@ -431,21 +431,26 @@ def enforce_fee_field_meaning(reply: str, tool_results: Iterable[dict[str, Any]]
         if "total_fee_bps" not in part:
             continue
 
-        def correct(match: re.Match[str]) -> str:
-            position = offsets[index] + match.start()
+        def correct(
+            match: re.Match[str],
+            *,
+            _index: int = index,
+            _part: str = part,
+        ) -> str:
+            position = offsets[_index] + match.start()
             if any(start <= position < end for start, end in protected):
                 return match[0]
-            field_start = part.rfind("total_fee_bps", 0, match.start())
+            field_start = _part.rfind("total_fee_bps", 0, match.start())
             if field_start < 0:
                 return match[0]
             field_end = field_start + len("total_fee_bps")
-            lead = part[field_end:match.start()]
+            lead = _part[field_end:match.start()]
             if not re.fullmatch(r"[\s*`_:：=（(]*(?:(?:总费用|总成本|费用|成本|定义为|表示|是|为)[\s*`_:：=（(]*)*", lead):
                 # A nearby field mention does not make an unrelated statement
                 # about round-trip economic costs a definition of that field.
                 return match[0]
-            prefix = re.split(r"[，,]", part[:match.start()])[-1]
-            suffix = re.split(r"[，,]", part[match.end():], maxsplit=1)[0]
+            prefix = re.split(r"[，,]", _part[:match.start()])[-1]
+            suffix = re.split(r"[，,]", _part[match.end():], maxsplit=1)[0]
             if "滑点" not in match[0] or re.search(r"不|未|错误|假设|举例|[\"'“‘]|\bnot\b", prefix, re.I):
                 return match[0]
             if re.search(r"错误|不准确|不成立|不是|并非|不能|不应", suffix):

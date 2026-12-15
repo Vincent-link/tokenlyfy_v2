@@ -581,3 +581,131 @@ def test_flash_history_actions_are_not_reclassified_from_button_wording(monkeypa
         "quick_actions": [{"id": "cost_records", "kind": "message", "label": "解释买入记录", "message": "只读说明买入记录的成本计算方法"}],
     }}]
     assert trading_chat_ui.repair_ungrounded_history_actions(rows) == rows
+
+
+@pytest.mark.parametrize("initial_control", ["none", "clarify"])
+def test_discovery_buy_prefill_starts_buy_clarification_and_completes(initial_control):
+    selected = [{"chain": "solana", "symbol": "FRONTIER", "mint": TOKEN_A}]
+    first = resolve(
+        {
+            "request_mode": "action",
+            "swap_control": initial_control,
+            "swap": {"output_symbol": "FRONTIER", "output_mint": TOKEN_A},
+        },
+        message="我想买入 FRONTIER，请先让我选择付款资产和数量，再获取报价",
+        history=[{"role": "assistant", "meta": {"intent": {"intent": "portfolio_analysis"}}}],
+        selected=selected,
+    )
+    assert first["swap_intent"] is None
+    partial = first["swap_clarification"]
+    assert partial is not None
+    assert partial["output_symbol"] == "FRONTIER"
+    assert partial["output_mint"] == TOKEN_A
+    assert partial["missing"] == ["input_asset", "amount"]
+
+    text, actions = swap_clarification_ui(partial)
+    assert "买入 FRONTIER" in text
+    assert "卖出多少 该资产" not in text
+    assert [action["message"] for action in actions] == [
+        "用 SOL 支付", "用 USDC 支付", "用 USDT 支付",
+    ]
+
+    second = resolve(
+        {"request_mode": "action", "swap_control": "clarify", "swap": {"input_symbol": "SOL"}},
+        message="用 SOL 支付",
+        history=[partial_row(partial)],
+    )
+    assert second["swap_intent"] is None
+    second_partial = second["swap_clarification"]
+    assert second_partial["missing"] == ["amount"]
+    assert second_partial["output_mint"] == TOKEN_A
+    second_text, second_actions = swap_clarification_ui(second_partial)
+    assert "用 SOL 兑换 FRONTIER" in second_text
+    assert [action["label"] for action in second_actions] == [
+        "卖出 25%", "卖出 50%", "卖出全部",
+    ]
+
+    completed = resolve(
+        {"request_mode": "action", "swap_control": "clarify", "swap": {"amount": "0.1"}},
+        message="0.1",
+        history=[partial_row(second_partial)],
+    )
+    assert completed["swap_intent"] == build_swap_intent(
+        "SOL", "FRONTIER", "0.1", input_mint=SOL, output_mint=TOKEN_A,
+    )
+    assert completed["swap_clarification"] is None
+
+
+def test_clarify_with_unrelated_selected_asset_still_cannot_cross_barrier():
+    pending = partial_row({"input_symbol": "JUP", "amount": "__ALL__"})
+    unrelated = [{"chain": "solana", "symbol": "FRONTIER", "mint": TOKEN_A}]
+    result = resolve(
+        {"request_mode": "action", "swap_control": "clarify", "swap": {"output_symbol": "USDC"}},
+        history=[pending, {"role": "assistant", "meta": {"trade_draft": {"state": "cancelled"}}}],
+        selected=unrelated,
+    )
+    assert result["swap_intent"] is None
+    assert result["swap_clarification"] is None
+
+
+def test_verified_zero_balance_explains_zero_and_suggests_held_payment_assets():
+    fresh_wallet = [
+        {"symbol": "SOL", "mint": SOL, "decimals": "9"},
+        {"symbol": "ACT", "mint": TOKEN_B, "amount": "33.835752", "decimals": "6"},
+    ]
+    result = resolve_semantic_controls(
+        {
+            "request_mode": "action",
+            "swap_control": "none",
+            "swap": {
+                "input_symbol": "SOL",
+                "output_symbol": "FRONTIER",
+                "output_mint": TOKEN_A,
+                "amount_percent": "25",
+            },
+        },
+        user_message="卖出 25%",
+        history=[],
+        wallet_assets=fresh_wallet,
+        selected_assets=[{"chain": "solana", "symbol": "FRONTIER", "mint": TOKEN_A}],
+        balance_verified=True,
+    )
+    assert result["swap_intent"] is None
+    partial = result["swap_clarification"]
+    assert partial["missing"] == ["balance"]
+    assert partial["zero_balance"] is True
+    text, actions = swap_clarification_ui(partial)
+    assert "当前钱包可用 SOL 余额为 0" in text
+    assert "暂时无法核实" not in text
+    assert actions[0]["label"] == "改用 ACT 支付"
+    assert actions[0]["selected_assets"] == [{"chain": "solana", "symbol": "ACT", "mint": TOKEN_B}]
+    assert actions[1]["label"] == "重新核对可用余额"
+
+    # Unverified RPC failure still reports unable-to-verify instead of zero balance.
+    unverified = resolve_semantic_controls(
+        {
+            "request_mode": "action",
+            "swap_control": "none",
+            "swap": {"input_symbol": "SOL", "output_symbol": "USDC", "amount_percent": "25"},
+        },
+        user_message="卖出 25%",
+        history=[],
+        wallet_assets=[],
+        balance_verified=False,
+    )
+    assert not unverified["swap_clarification"].get("zero_balance")
+    assert "暂时无法核实可用的 SOL 余额" in swap_clarification_ui(unverified["swap_clarification"])[0]
+
+    # Positive balance with unknown precision is still a precision error, not zero balance.
+    bad_precision = resolve_semantic_controls(
+        {
+            "request_mode": "action",
+            "swap_control": "none",
+            "swap": {"input_symbol": "USDC", "output_symbol": "SOL", "amount_percent": "25"},
+        },
+        user_message="卖出 25%",
+        history=[],
+        wallet_assets=[{"symbol": "USDC", "mint": USDC, "amount": "3", "decimals": None}],
+        balance_verified=True,
+    )
+    assert not bad_precision["swap_clarification"].get("zero_balance")

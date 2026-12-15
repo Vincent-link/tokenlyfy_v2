@@ -90,7 +90,12 @@ export interface TradingChatResponse extends ChatReplyState {
   thinking?: string | null;
   analysis_steps?: string[];
   execution_events?: EngineEvent[];
-  stream_mode?: 'provider_native' | 'compatibility_fallback' | 'non_stream';
+  stream_mode?:
+    | 'provider_native'
+    | 'deterministic_shortcut'
+    | 'compatibility_fallback'
+    | 'non_stream';
+  delivery_mode?: 'live_stream' | 'buffered_verified' | 'deterministic_shortcut' | 'non_stream';
   memory_update?: MemoryUpdatePayload | null;
   assistant_message_id?: number | null;
   context_usage?: {

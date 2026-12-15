@@ -11,6 +11,7 @@ from .rate_limit import RateLimiter
 from .chat_runtime import (
     ChatRuntimeConfig,
     ExpensiveEndpointRateLimitConfig,
+    RedisSessionTurnRegistry,
     SessionTurnRegistry,
 )
 from hello_agents.solana_trading import SolanaTradingService, TradeIntentStore
@@ -29,7 +30,7 @@ class ApplicationServices:
     rate_limiter: RateLimiter
     chat_runtime: ChatRuntimeConfig
     expensive_rate_limits: ExpensiveEndpointRateLimitConfig
-    chat_turns: SessionTurnRegistry
+    chat_turns: SessionTurnRegistry | RedisSessionTurnRegistry
     auth_lookup_timeout_seconds: float
     production: bool
     llm_probe_error: str | None

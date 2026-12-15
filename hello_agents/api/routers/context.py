@@ -1,12 +1,13 @@
 """Noa context responsibilities."""
 
 from __future__ import annotations
+import asyncio
 import logging
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Query, Request
 from fastapi.responses import JSONResponse
-import hello_agents.api.request_context as request_context_module
 import hello_agents.api.wallet_auth as wallet_auth_module
 from hello_agents.api.dependencies import ApplicationServices
+from hello_agents.api.schemas import UserContextResponse
 
 logger = logging.getLogger(__name__)
 
@@ -16,11 +17,13 @@ def build(services: ApplicationServices):
     auth_store = services.auth_store
     profile_store = services.profile_store
 
-    @app.get("/user/context")
-    async def user_context(user_id: str | None = Query(None)):
+    @app.get(
+        "/user/context",
+        responses={200: {"model": UserContextResponse}},
+    )
+    async def user_context(req: Request, user_id: str | None = Query(None)):
         """供首页/推荐：是否已连接钱包、connections、余额摘要。"""
-        req = request_context_module._current_request.get()
-        auth_uid, err = wallet_auth_module.require_auth_user(
+        auth_uid, err = await wallet_auth_module.require_auth_user_async(
             req.headers if req else None, auth_store
         )
         if err:
@@ -31,7 +34,7 @@ def build(services: ApplicationServices):
                 content={"ok": False, "error": "user_id 与登录凭证不一致"},
             )
         uid = str(auth_uid or "").strip()
-        p = profile_store.get(uid)
+        p = await asyncio.to_thread(profile_store.get, uid)
         if not p:
             return JSONResponse(
                 content={

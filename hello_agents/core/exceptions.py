@@ -1,21 +1,27 @@
-"""异常体系"""
+"""Noa runtime exception hierarchy."""
 
-class HelloAgentsException(Exception):
-    """HelloAgents基础异常类"""
-    pass
+from __future__ import annotations
 
-class LLMException(HelloAgentsException):
-    """LLM相关异常"""
-    pass
 
-class AgentException(HelloAgentsException):
-    """Agent相关异常"""
-    pass
+class NoaRuntimeException(Exception):
+    """Base exception for Noa agent runtime operations."""
 
-class ConfigException(HelloAgentsException):
-    """配置相关异常"""
-    pass
 
-class ToolException(HelloAgentsException):
-    """工具相关异常"""
-    pass
+# Compatibility alias retained for existing runtime imports.
+HelloAgentsException = NoaRuntimeException
+
+
+class LLMException(NoaRuntimeException):
+    """Raised when an LLM transport or protocol operation fails."""
+
+
+class AgentException(NoaRuntimeException):
+    """Raised when agent orchestration encounters an unrecoverable error."""
+
+
+class ConfigException(NoaRuntimeException):
+    """Raised on invalid runtime configuration."""
+
+
+class ToolException(NoaRuntimeException):
+    """Raised when tool schema or execution invariants fail."""

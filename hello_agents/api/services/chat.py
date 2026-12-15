@@ -230,6 +230,7 @@ def build(services: ApplicationServices) -> ChatExecutor:
             partial.get("amount") == "__ALL__"
             or partial.get("amount_percent") is not None
         )
+        fresh_assets: Optional[List[Dict[str, str]]] = None
         if needs_balance:
             await status("钱包余额 · 核实本次可用数量与代币精度")
             try:
@@ -252,6 +253,7 @@ def build(services: ApplicationServices) -> ChatExecutor:
                 wallet_assets=wallet_asset_refs,
                 selected_assets=selected_assets,
                 trusted_assets=identity_refs + metadata_refs,
+                balance_verified=bool(needs_balance and fresh_assets is not None),
             )
         swap_follow_up = controls["swap_control"]
         resolved_swap = controls["swap_intent"]

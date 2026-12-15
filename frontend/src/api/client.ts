@@ -153,7 +153,6 @@ export async function apiPostNdjson<TEvent = unknown>(
   const requestController = new AbortController();
   let firstEventTimer: ReturnType<typeof globalThis.setTimeout> | undefined;
   let idleTimer: ReturnType<typeof globalThis.setTimeout> | undefined;
-  let totalTimer: ReturnType<typeof globalThis.setTimeout> | undefined;
   let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
   let streamCompleted = false;
 
@@ -199,7 +198,7 @@ export async function apiPostNdjson<TEvent = unknown>(
     () => abortWith('first_event_timeout'),
     policy.firstEventMs,
   );
-  totalTimer = globalThis.setTimeout(() => abortWith('total_timeout'), policy.totalMs);
+  const totalTimer = globalThis.setTimeout(() => abortWith('total_timeout'), policy.totalMs);
 
   try {
     const res = await waitForRead(fetch(url, {

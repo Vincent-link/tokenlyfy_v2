@@ -5,13 +5,13 @@ import asyncio
 import logging
 import os
 from datetime import datetime, timedelta, timezone
-from fastapi import APIRouter, Header, Query
+from fastapi import APIRouter, Header, Query, Request
 from fastapi.responses import JSONResponse
 import hello_agents.api.diagnostics as diagnostics_module
 import hello_agents.api.recommended_prompts as recommended_prompts_module
-import hello_agents.api.request_context as request_context_module
 import hello_agents.api.wallet_auth as wallet_auth_module
 from hello_agents.api.dependencies import ApplicationServices
+from hello_agents.api.schemas import RecommendedPromptsResponse
 
 logger = logging.getLogger(__name__)
 
@@ -26,8 +26,12 @@ def build(services: ApplicationServices):
     expensive_rate_limits = services.expensive_rate_limits
     profile_store = services.profile_store
 
-    @app.get("/prompts/recommended")
+    @app.get(
+        "/prompts/recommended",
+        responses={200: {"model": RecommendedPromptsResponse}},
+    )
     async def prompts_recommended(
+        req: Request,
         user_id: str | None = Query(None),
         x_user_id: str | None = Header(None, alias="x-user-id"),
     ):
@@ -47,8 +51,7 @@ def build(services: ApplicationServices):
                 }
             )
 
-        req = request_context_module._current_request.get()
-        auth_uid, auth_error = wallet_auth_module.require_auth_user(
+        auth_uid, auth_error = await wallet_auth_module.require_auth_user_async(
             req.headers if req else None, auth_store
         )
         if auth_error:
@@ -61,7 +64,7 @@ def build(services: ApplicationServices):
                 content={"ok": False, "error": "user_id 与登录凭证不一致"},
             )
 
-        profile = profile_store.get(uid)
+        profile = await asyncio.to_thread(profile_store.get, uid)
         connected = bool(profile and (profile.wallet_connections or []))
         balance_summary = profile.wallet_summary_only() if profile else ""
         token_snapshot = getattr(profile, "wallet_tokens_snapshot", None) or {}

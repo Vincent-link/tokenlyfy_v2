@@ -1,23 +1,41 @@
-"""Noa chat responsibilities."""
+"""Noa chat endpoints with deduplicated request preparation and streaming turn lifecycle."""
 
 from __future__ import annotations
+
 import asyncio
+from dataclasses import dataclass
 import json
 import logging
 import os
 import threading
 import uuid
-from typing import Any, Dict
-from fastapi import APIRouter
+from typing import Any, Dict, List
+
+from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, StreamingResponse
+
 import hello_agents.api.chat_assets as chat_assets_module
 import hello_agents.api.chat_runtime as chat_runtime_module
 import hello_agents.api.diagnostics as diagnostics_module
-import hello_agents.api.request_context as request_context_module
-from hello_agents.api.services.auth import authenticate_request
 from hello_agents.api.dependencies import ApplicationServices
+from hello_agents.api.schemas import (
+    ChatTurnRequest,
+    ChatTurnResponse,
+    json_body_openapi,
+)
+from hello_agents.api.services.auth import authenticate_request
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class _PreparedChatTurn:
+    user_id: str
+    message: str
+    selected_assets: List[Dict[str, Any]]
+    session_id: str
+    created_session: bool
+    turn_token: str
 
 
 def build(services: ApplicationServices):
@@ -31,15 +49,12 @@ def build(services: ApplicationServices):
     chat_turns = services.chat_turns
     profile_store = services.profile_store
 
-    @app.post("/trading/chat")
-    async def trading_chat():
-        """
-        交易助手对话：body 为 { "message": "...", "user_id"?, "session_id"? }。
-        无 session_id 时创建新会话并返回 session_id；有则续写同一会话（多轮上下文）。
-        """
-        req = request_context_module._current_request.get()
-        if req is None:
-            return JSONResponse(
+    async def _prepare_chat_turn(
+        request: Request,
+    ) -> tuple[_PreparedChatTurn | None, JSONResponse | None]:
+        """Validate body, authenticate user, apply rate limits, verify/create session, and lock turn."""
+        if request is None:
+            return None, JSONResponse(
                 status_code=500,
                 content={
                     "ok": False,
@@ -48,7 +63,7 @@ def build(services: ApplicationServices):
                 },
             )
         try:
-            body = await chat_runtime_module.read_limited_json(req, chat_runtime)
+            body = await chat_runtime_module.read_limited_json(request, chat_runtime)
             message = chat_runtime_module.required_message(body, chat_runtime)
             selected_assets = chat_assets_module.parse_selected_assets(
                 body.get("selected_assets")
@@ -56,15 +71,18 @@ def build(services: ApplicationServices):
             body_uid = chat_runtime_module.optional_text(body, "user_id")
             session_id_in = chat_runtime_module.optional_text(body, "session_id")
         except chat_runtime_module.ChatRequestProblem as problem:
-            return _chat_problem_response(problem)
+            return None, _chat_problem_response(problem)
+
         auth_session, error = await authenticate_request(
-            req.headers, auth_store, services.auth_lookup_timeout_seconds,
+            request.headers,
+            auth_store,
+            services.auth_lookup_timeout_seconds,
         )
         if error is not None:
-            return error
+            return None, error
         user_id = auth_session["user_id"]
         if body_uid and body_uid != user_id:
-            return JSONResponse(
+            return None, JSONResponse(
                 status_code=403,
                 content={
                     "ok": False,
@@ -72,13 +90,15 @@ def build(services: ApplicationServices):
                     "error": "user_id 与登录凭证不一致",
                 },
             )
-        limited = await _chat_rate_limit_response(req, user_id)
+
+        limited = await _chat_rate_limit_response(request, user_id)
         if limited is not None:
-            return limited
+            return None, limited
+
         if os.getenv("TRADING_REQUIRE_WALLET", "").lower() in ("1", "true", "yes"):
             prof = await asyncio.to_thread(profile_store.get, user_id)
             if not prof or not (prof.wallet_connections or []):
-                return JSONResponse(
+                return None, JSONResponse(
                     status_code=401,
                     content={
                         "ok": False,
@@ -86,12 +106,12 @@ def build(services: ApplicationServices):
                         "error": "请先连接钱包后再提问",
                     },
                 )
+
         created_session = False
-        session_id: str
         if session_id_in:
             owner = await asyncio.to_thread(_storage.get_session_owner, session_id_in)
             if owner is None:
-                return JSONResponse(
+                return None, JSONResponse(
                     status_code=404,
                     content={
                         "ok": False,
@@ -100,7 +120,7 @@ def build(services: ApplicationServices):
                     },
                 )
             if owner != user_id:
-                return JSONResponse(
+                return None, JSONResponse(
                     status_code=403,
                     content={
                         "ok": False,
@@ -111,14 +131,18 @@ def build(services: ApplicationServices):
             session_id = session_id_in
         else:
             session_id = str(uuid.uuid4())
-            await asyncio.to_thread(_storage.create_session, session_id, user_id, title=message[:120])
+            await asyncio.to_thread(
+                _storage.create_session, session_id, user_id, title=message[:120]
+            )
             created_session = True
 
-        turn_token = chat_turns.acquire(session_id)
+        turn_token = await asyncio.to_thread(chat_turns.acquire, session_id)
         if turn_token is None:
             if created_session:
-                await asyncio.to_thread(_storage.delete_session_if_empty, session_id, user_id)
-            return JSONResponse(
+                await asyncio.to_thread(
+                    _storage.delete_session_if_empty, session_id, user_id
+                )
+            return None, JSONResponse(
                 status_code=409,
                 content={
                     "ok": False,
@@ -126,14 +150,38 @@ def build(services: ApplicationServices):
                     "error": "该会话已有请求正在处理，请等待完成后再试",
                 },
             )
+
+        return (
+            _PreparedChatTurn(
+                user_id=user_id,
+                message=message,
+                selected_assets=selected_assets,
+                session_id=session_id,
+                created_session=created_session,
+                turn_token=turn_token,
+            ),
+            None,
+        )
+
+    @app.post(
+        "/trading/chat",
+        openapi_extra=json_body_openapi(ChatTurnRequest),
+        responses={200: {"model": ChatTurnResponse}},
+    )
+    async def trading_chat(request: Request):
+        """交易助手对话：body 为 { "message": "...", "user_id"?, "session_id"? }。"""
+        prepared, error_response = await _prepare_chat_turn(request)
+        if error_response is not None or prepared is None:
+            return error_response
+
         cancelled = threading.Event()
         try:
             result = await asyncio.wait_for(
                 _execute_chat_turn(
-                    user_id=user_id,
-                    message=message,
-                    session_id=session_id,
-                    selected_assets=selected_assets,
+                    user_id=prepared.user_id,
+                    message=prepared.message,
+                    session_id=prepared.session_id,
+                    selected_assets=prepared.selected_assets,
                     cancel_check=cancelled.is_set,
                 ),
                 timeout=chat_runtime.deadline_seconds,
@@ -144,8 +192,12 @@ def build(services: ApplicationServices):
                 "chat_turn_deadline_exceeded deadline_seconds=%s",
                 chat_runtime.deadline_seconds,
             )
-            if created_session:
-                await asyncio.to_thread(_storage.delete_session_if_empty, session_id, user_id)
+            if prepared.created_session:
+                await asyncio.to_thread(
+                    _storage.delete_session_if_empty,
+                    prepared.session_id,
+                    prepared.user_id,
+                )
             public_error = chat_runtime_module.public_chat_error(exc)
             return JSONResponse(
                 status_code=504,
@@ -157,8 +209,12 @@ def build(services: ApplicationServices):
         except Exception as exc:
             cancelled.set()
             diagnostics_module._log_safe_failure("chat_turn_failed", exc)
-            if created_session:
-                await asyncio.to_thread(_storage.delete_session_if_empty, session_id, user_id)
+            if prepared.created_session:
+                await asyncio.to_thread(
+                    _storage.delete_session_if_empty,
+                    prepared.session_id,
+                    prepared.user_id,
+                )
             public_error = chat_runtime_module.public_chat_error(exc)
             return JSONResponse(
                 status_code=500,
@@ -168,101 +224,20 @@ def build(services: ApplicationServices):
                 },
             )
         finally:
-            chat_turns.release(session_id, turn_token)
+            await asyncio.to_thread(
+                chat_turns.release, prepared.session_id, prepared.turn_token
+            )
         return JSONResponse(content=result)
 
-    @app.post("/trading/chat/stream")
-    async def trading_chat_stream():
+    @app.post(
+        "/trading/chat/stream",
+        openapi_extra=json_body_openapi(ChatTurnRequest),
+    )
+    async def trading_chat_stream(request: Request):
         """NDJSON 流：输出脱敏执行状态、答案增量和最终结构化结果。"""
-        req = request_context_module._current_request.get()
-        if req is None:
-            return JSONResponse(
-                status_code=500,
-                content={
-                    "ok": False,
-                    "code": "CHAT_SERVICE_UNAVAILABLE",
-                    "error": "对话服务暂时不可用，请稍后重试",
-                },
-            )
-        try:
-            body = await chat_runtime_module.read_limited_json(req, chat_runtime)
-            message = chat_runtime_module.required_message(body, chat_runtime)
-            selected_assets = chat_assets_module.parse_selected_assets(
-                body.get("selected_assets")
-            )
-            body_uid = chat_runtime_module.optional_text(body, "user_id")
-            session_id_in = chat_runtime_module.optional_text(body, "session_id")
-        except chat_runtime_module.ChatRequestProblem as problem:
-            return _chat_problem_response(problem)
-        auth_session, error = await authenticate_request(
-            req.headers, auth_store, services.auth_lookup_timeout_seconds,
-        )
-        if error is not None:
-            return error
-        user_id = auth_session["user_id"]
-        if body_uid and body_uid != user_id:
-            return JSONResponse(
-                status_code=403,
-                content={
-                    "ok": False,
-                    "code": "USER_ID_MISMATCH",
-                    "error": "user_id 与登录凭证不一致",
-                },
-            )
-        limited = await _chat_rate_limit_response(req, user_id)
-        if limited is not None:
-            return limited
-        if os.getenv("TRADING_REQUIRE_WALLET", "").lower() in ("1", "true", "yes"):
-            prof = await asyncio.to_thread(profile_store.get, user_id)
-            if not prof or not (prof.wallet_connections or []):
-                return JSONResponse(
-                    status_code=401,
-                    content={
-                        "ok": False,
-                        "code": "WALLET_REQUIRED",
-                        "error": "请先连接钱包后再提问",
-                    },
-                )
-
-        created_session = False
-        if session_id_in:
-            owner = await asyncio.to_thread(_storage.get_session_owner, session_id_in)
-            if owner is None:
-                return JSONResponse(
-                    status_code=404,
-                    content={
-                        "ok": False,
-                        "code": "SESSION_NOT_FOUND",
-                        "error": "会话不存在",
-                    },
-                )
-            if owner != user_id:
-                return JSONResponse(
-                    status_code=403,
-                    content={
-                        "ok": False,
-                        "code": "SESSION_FORBIDDEN",
-                        "error": "无权访问该会话",
-                    },
-                )
-            session_id = session_id_in
-        else:
-            session_id = str(uuid.uuid4())
-            await asyncio.to_thread(_storage.create_session, session_id, user_id, title=message[:120])
-            created_session = True
-
-        turn_token = chat_turns.acquire(session_id)
-        if turn_token is None:
-            if created_session:
-                await asyncio.to_thread(_storage.delete_session_if_empty, session_id, user_id)
-            return JSONResponse(
-                status_code=409,
-                content={
-                    "ok": False,
-                    "code": "CHAT_TURN_IN_PROGRESS",
-                    "error": "该会话已有请求正在处理，请等待完成后再试",
-                },
-            )
+        prepared, error_response = await _prepare_chat_turn(request)
+        if error_response is not None or prepared is None:
+            return error_response
 
         events = chat_runtime_module.BoundedEventBuffer(chat_runtime.queue_capacity)
         cancelled = threading.Event()
@@ -275,10 +250,10 @@ def build(services: ApplicationServices):
             try:
                 result = await asyncio.wait_for(
                     _execute_chat_turn(
-                        user_id=user_id,
-                        message=message,
-                        session_id=session_id,
-                        selected_assets=selected_assets,
+                        user_id=prepared.user_id,
+                        message=prepared.message,
+                        session_id=prepared.session_id,
+                        selected_assets=prepared.selected_assets,
                         on_event=enqueue,
                         cancel_check=cancelled.is_set,
                     ),
@@ -302,9 +277,13 @@ def build(services: ApplicationServices):
             finally:
                 # Release before awaiting cleanup: a client closes its stream
                 # after `done`, which can cancel the cleanup await immediately.
-                chat_turns.release(session_id, turn_token)
-                if created_session:
-                    await asyncio.to_thread(_storage.delete_session_if_empty, session_id, user_id)
+                chat_turns.release(prepared.session_id, prepared.turn_token)
+                if prepared.created_session:
+                    await asyncio.to_thread(
+                        _storage.delete_session_if_empty,
+                        prepared.session_id,
+                        prepared.user_id,
+                    )
 
         async def event_stream():
             task = asyncio.create_task(run_turn())
@@ -318,33 +297,33 @@ def build(services: ApplicationServices):
                         # Keep proxies alive and make a slow provider visibly different
                         # from a frozen UI. Repeated identical statuses are deduplicated
                         # by the frontend and are not persisted as analysis steps.
-                        yield (
-                            json.dumps(
-                                {
-                                    "type": "status",
-                                    "message": "上游服务响应较慢，仍在等待；可随时点击停止",
-                                },
-                                ensure_ascii=False,
-                            )
-                            + "\n"
-                        )
-                        continue
+                        event = {
+                            "type": "status",
+                            "text": "仍在查询链上数据并生成回答，请稍候",
+                        }
                     yield json.dumps(event, ensure_ascii=False) + "\n"
-                    if event.get("type") in ("done", "error"):
+                    if event.get("type") in {"done", "error"}:
                         break
-            finally:
+            except (asyncio.CancelledError, GeneratorExit):
                 cancelled.set()
+                task.cancel()
+                raise
+            finally:
                 if not task.done():
+                    cancelled.set()
                     task.cancel()
-                    try:
-                        await task
-                    except asyncio.CancelledError:
-                        pass
+                try:
+                    await task
+                except (asyncio.CancelledError, Exception):
+                    pass
 
         return StreamingResponse(
             event_stream(),
             media_type="application/x-ndjson",
-            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+            headers={
+                "Cache-Control": "no-cache",
+                "X-Accel-Buffering": "no",
+            },
         )
 
     return app

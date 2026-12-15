@@ -1,6 +1,6 @@
 import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { SidebarHistory } from './SidebarHistory';
-import { useTradingContext } from '../context/TradingContext';
+import { useAuthContext, useSessionNav } from '../context/TradingContext';
 
 const nav = [
   { to: '/discover', label: '发现资产', end: false, icon: '✦', requireLogin: false },
@@ -9,7 +9,8 @@ const nav = [
 ];
 
 export function AppSidebar() {
-  const { isLoggedIn, startNewChat, activeSessionId } = useTradingContext();
+  const { isLoggedIn } = useAuthContext();
+  const { startNewChat, activeSessionId } = useSessionNav();
   const navigate = useNavigate();
   const { pathname } = useLocation();
   const onChat = pathname === '/chat' || pathname === '/';

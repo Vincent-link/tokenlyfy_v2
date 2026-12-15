@@ -111,3 +111,42 @@ def test_permission_helper_works_without_follow_symlinks_chmod_like_linux(
     symlink_db.symlink_to(db_path)
     with pytest.raises(OSError):
         secure_sqlite_artifacts(str(symlink_db))
+
+
+def test_secure_sqlite_artifacts_skips_open_on_compliant_files_and_preserves_wal_locks(
+    tmp_path, monkeypatch
+):
+    import subprocess
+    import sys
+
+    db_path = tmp_path / "wal-locks.db"
+    storage = TradingStorage(str(db_path), migrate_json=False)
+    try:
+        with storage.connect() as conn:
+            conn.execute("INSERT INTO user_profiles(user_id) VALUES (?)", ("lock-owner",))
+        assert (tmp_path / "wal-locks.db-shm").exists()
+
+        # Already 0o600: securing artifacts must never open()+close() the inode,
+        # which on POSIX would drop all process fcntl WAL locks.
+        def forbid_open(*_args, **_kwargs):
+            raise AssertionError("os.open must not run on already-compliant SQLite files")
+
+        monkeypatch.setattr(os, "open", forbid_open)
+        secure_sqlite_artifacts(str(db_path))
+        monkeypatch.undo()
+
+        # Because our pooled connection still holds valid WAL fcntl locks, an
+        # external process opening and closing the DB must NOT unlink -shm.
+        subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                f"import sqlite3; c=sqlite3.connect({str(db_path)!r}); c.execute('SELECT COUNT(*) FROM user_profiles').fetchone(); c.close()",
+            ],
+            check=True,
+        )
+        assert (tmp_path / "wal-locks.db-shm").exists()
+        with storage.connect() as conn:
+            assert conn.execute("SELECT COUNT(*) FROM user_profiles").fetchone()[0] == 1
+    finally:
+        storage.close()

@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 
 import requests
 
+from hello_agents.infrastructure.http_client import http_get
 from .trading_storage import TradingStorage
 
 logger = logging.getLogger(__name__)
@@ -226,7 +227,7 @@ def fetch_jupiter_prices_usd(mints: Iterable[str]) -> Dict[str, float]:
     result: Dict[str, float] = {}
     for start in range(0, len(unique), 50):
         batch = unique[start : start + 50]
-        response = requests.get(
+        response = http_get(
             url,
             params={"ids": ",".join(batch)},
             headers=headers,
@@ -381,6 +382,9 @@ class PriceAlertMonitor:
         self._stop = asyncio.Event()
 
     def tick(self) -> int:
+        expire_fn = getattr(self.storage, "expire_due_price_alerts", None)
+        if callable(expire_fn):
+            expire_fn()
         alerts = self.storage.list_active_price_alerts()
         prices = fetch_jupiter_prices_usd(row["mint"] for row in alerts)
         delivered = 0

@@ -1,0 +1,16 @@
+[package]
+name = "noa_tx_verifier"
+version = "0.1.0"
+edition = "2021"
+description = "Native Rust PyO3 binary verifier for Noa Solana swaps (Token-2022 TLV, Jupiter v2 routes, v0 transaction envelopes)"
+
+[lib]
+name = "noa_tx_verifier"
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = []
+extension-module = ["pyo3/extension-module"]
+
+[dependencies]
+pyo3 = { version = "0.29", features = ["abi3-py310"] }

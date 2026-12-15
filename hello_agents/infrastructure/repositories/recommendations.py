@@ -133,7 +133,7 @@ class RecommendationsRepository(Repository):
             conn.execute("BEGIN IMMEDIATE")
             recent = conn.execute(
                 "SELECT prompt_id FROM prompt_impressions "
-                "WHERE user_id = ? AND shown_at >= ? ORDER BY shown_at DESC, rowid DESC",
+                "WHERE user_id = ? AND shown_at >= ? ORDER BY shown_at DESC, prompt_id DESC",
                 (user_id, since),
             ).fetchall()
             prompts = self.select_batch(

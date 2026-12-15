@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
-import { useTradingContext } from '../context/TradingContext';
+import { useAuthContext } from '../context/TradingContext';
 import { useWeb3Login } from '../hooks/useWeb3Login';
 import { normalizeChatAssets } from '../lib/chatAssets';
 
@@ -18,7 +18,7 @@ export function LoginPage() {
     ? { draftMessage: draft.draftMessage, selected_assets: normalizeChatAssets(draft.selected_assets) } : undefined;
   const [params] = useSearchParams();
   const from = safeRedirectPath(params.get('from'));
-  const { isLoggedIn, authReady, authError, retryAuth, authNotice, clearAuthNotice, onWeb3Login } = useTradingContext();
+  const { isLoggedIn, authReady, authError, retryAuth, authNotice, clearAuthNotice, onWeb3Login } = useAuthContext();
   const {
     loginWithSignature,
     signingIn,

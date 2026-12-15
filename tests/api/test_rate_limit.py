@@ -96,3 +96,39 @@ def test_two_redis_limiter_instances_share_the_same_budget():
     assert first.allow(key, limit=2, window_seconds=60)
     assert second.allow(key, limit=2, window_seconds=60)
     assert not first.allow(key, limit=2, window_seconds=60)
+
+
+def test_sliding_window_prunes_stale_keys_above_threshold(monkeypatch):
+    import asyncio
+
+    now = [100.0]
+    monkeypatch.setattr(rate_limit_module, "monotonic", lambda: now[0])
+    limiter = SlidingWindowRateLimiter()
+    limiter._PRUNE_THRESHOLD = 4
+    for idx in range(6):
+        assert limiter.allow(f"k-{idx}", limit=1, window_seconds=10)
+    now[0] = 120.0
+    assert asyncio.run(
+        rate_limit_module.allow_rate_limit(
+            limiter, "fresh", limit=1, window_seconds=10
+        )
+    )
+    assert list(limiter._events.keys()) == ["fresh"]
+
+
+def test_allow_rate_limit_works_with_sync_only_custom_limiter():
+    import asyncio
+
+    class _SyncOnlyLimiter:
+        def __init__(self) -> None:
+            self.calls: list[tuple[str, int, float]] = []
+
+        def allow(self, key: str, *, limit: int, window_seconds: float) -> bool:
+            self.calls.append((key, limit, window_seconds))
+            return True
+
+    custom = _SyncOnlyLimiter()
+    assert asyncio.run(
+        rate_limit_module.allow_rate_limit(custom, "k", limit=5, window_seconds=30)
+    )
+    assert custom.calls == [("k", 5, 30)]
