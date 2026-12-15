@@ -50,6 +50,10 @@ class TradingStorage:
         ).lower() not in ("1", "true", "yes"):
             self.profiles._migrate_json_profiles_once()
 
+    @property
+    def dialect(self) -> str:
+        return str(getattr(self.database, "dialect", "sqlite"))
+
     def connect(self):
         return self.database.connect()
 

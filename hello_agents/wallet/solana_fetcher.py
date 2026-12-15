@@ -75,7 +75,7 @@ def _jupiter_token_meta() -> Dict[str, Dict[str, str]]:
     out: Dict[str, Dict[str, str]] = {}
     for url in JUPITER_TOKEN_LIST_URLS:
         try:
-            r = http_get(url, timeout=20)
+            r = http_get(url, timeout=20, follow_redirects=True)
             r.raise_for_status()
             data = r.json()
             if isinstance(data, list):
@@ -193,15 +193,22 @@ def _enrich_jupiter_token_meta_for_mints(
 def _jupiter_prices_usd(mints: List[str]) -> Dict[str, float]:
     if not mints:
         return {}
-    # lite-api 单次可传多个 ids
-    chunk_size = 80
+    api_key = (os.getenv("JUPITER_API_KEY") or "").strip()
+    price_url = (
+        os.getenv("JUPITER_PRICE_URL")
+        or ("https://api.jup.ag/price/v3" if api_key else JUPITER_PRICE_URL)
+    ).strip()
+    headers = {"x-api-key": api_key} if api_key else {}
+    # Jupiter Price V3 limits each request to at most 50 mints.
+    chunk_size = 50
     prices: Dict[str, float] = {}
     for i in range(0, len(mints), chunk_size):
         part = mints[i : i + chunk_size]
         try:
             r = http_get(
-                JUPITER_PRICE_URL,
+                price_url,
                 params={"ids": ",".join(part)},
+                headers=headers,
                 timeout=15,
             )
             r.raise_for_status()
@@ -330,13 +337,10 @@ class SolanaBalanceFetcher(ChainBalanceFetcher):
     def _collect_spl_accounts(self, owner: str) -> List[Tuple[str, int, int]]:
         rows: List[Tuple[str, int, int]] = []
         for program in (TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID):
-            try:
-                token_result = self._rpc(
-                    "getTokenAccountsByOwner",
-                    [owner, {"programId": program}, {"encoding": "jsonParsed"}],
-                )
-            except Exception:
-                continue
+            token_result = self._rpc(
+                "getTokenAccountsByOwner",
+                [owner, {"programId": program}, {"encoding": "jsonParsed"}],
+            )
             for item in (token_result or {}).get("value", []) or []:
                 if not isinstance(item, dict):
                     continue

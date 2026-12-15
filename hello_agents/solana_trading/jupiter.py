@@ -57,7 +57,7 @@ class JupiterClient:
         self._retired_clients: List[httpx.AsyncClient] = []
         self._client_in_flight: Dict[int, int] = {}
         self._client_recovery_lock = asyncio.Lock()
-        self._dex_filter: tuple[float, str] | None = None
+        self._dex_filter: tuple[float, frozenset[str], str] | None = None
         self.referral_account = os.getenv("TOKENLYFY_REFERRAL_ACCOUNT", "").strip()
         try:
             self.referral_fee_bps = int(os.getenv("TOKENLYFY_REFERRAL_FEE_BPS", "0") or "0")
@@ -149,15 +149,21 @@ class JupiterClient:
 
     async def _unsupported_dexes(self) -> str:
         """Request supported routes; the binary verifier remains authoritative."""
-        if self._dex_filter and time.monotonic() < self._dex_filter[0]:
-            return self._dex_filter[1]
-        from .semantic_validation import SUPPORTED_DEX_LABELS
+        from .semantic_validation import supported_dex_labels
+
+        active_labels = supported_dex_labels()
+        if (
+            self._dex_filter
+            and time.monotonic() < self._dex_filter[0]
+            and self._dex_filter[1] == active_labels
+        ):
+            return self._dex_filter[2]
 
         data = await self._request("GET", f"{self.swap_base_url}/program-id-to-label")
         if not isinstance(data, dict) or not data or not all(isinstance(v, str) for v in data.values()):
             raise JupiterError("Jupiter DEX 列表返回格式异常")
-        excluded = ",".join(sorted(set(data.values()) - SUPPORTED_DEX_LABELS))
-        self._dex_filter = (time.monotonic() + 300, excluded)
+        excluded = ",".join(sorted(set(data.values()) - active_labels))
+        self._dex_filter = (time.monotonic() + 300, active_labels, excluded)
         return excluded
 
     async def execute(
@@ -256,8 +262,11 @@ class JupiterClient:
         return max(0, total)
 
     async def _rpc(self, method: str, params: List[Any]) -> Dict[str, Any]:
+        client = self._client
+        client_id = id(client)
+        self._client_in_flight[client_id] = self._client_in_flight.get(client_id, 0) + 1
         try:
-            response = await self._client.post(
+            response = await client.post(
                 self.solana_rpc_url,
                 json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params},
             )
@@ -270,6 +279,12 @@ class JupiterClient:
             ) from exc
         except httpx.HTTPError as exc:
             raise JupiterError("Solana RPC 请求失败", provider="solana_rpc") from exc
+        finally:
+            remaining_refs = self._client_in_flight.get(client_id, 1) - 1
+            if remaining_refs <= 0:
+                self._client_in_flight.pop(client_id, None)
+            else:
+                self._client_in_flight[client_id] = remaining_refs
         try:
             payload = response.json()
         except ValueError as exc:
@@ -344,12 +359,17 @@ class JupiterClient:
             if method.upper() != "GET" or not retry_read_once:
                 self._raise_request_error(first_exc)
             recovered_client = self._new_http_client()
+            promoted = False
             try:
-                response = await recovered_client.request(method, url, headers=headers, **kwargs)
-            except httpx.HTTPError as retry_exc:
-                await recovered_client.aclose()
-                self._raise_request_error(retry_exc)
-            await self._promote_recovered_client(failed_client, recovered_client)
+                try:
+                    response = await recovered_client.request(method, url, headers=headers, **kwargs)
+                except httpx.HTTPError as retry_exc:
+                    self._raise_request_error(retry_exc)
+                await self._promote_recovered_client(failed_client, recovered_client)
+                promoted = True
+            finally:
+                if not promoted:
+                    await recovered_client.aclose()
         finally:
             remaining_refs = self._client_in_flight.get(client_id, 1) - 1
             if remaining_refs <= 0:

@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Optional
 
 from hello_agents.infrastructure.database import (
     ConnectionProvider,
+    acquire_write_lock,
     db_integrity_errors,
 )
 
@@ -35,84 +37,93 @@ class TradeIntentStore:
 
     def _init_schema(self) -> None:
         with self._storage.connect() as conn:
-            conn.executescript(
-                """
-                CREATE TABLE IF NOT EXISTS solana_trade_intents (
-                    request_id TEXT PRIMARY KEY,
-                    user_id TEXT NOT NULL,
-                    wallet_address TEXT NOT NULL,
-                    input_mint TEXT NOT NULL,
-                    output_mint TEXT NOT NULL,
-                    amount TEXT NOT NULL,
-                    input_symbol TEXT,
-                    output_symbol TEXT,
-                    input_decimals INTEGER,
-                    output_decimals INTEGER,
-                    state TEXT NOT NULL,
-                    order_json TEXT NOT NULL,
-                    execute_json TEXT,
-                    signature TEXT,
-                    created_at TEXT NOT NULL,
-                    expires_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL,
-                    error_code TEXT,
-                    error_message TEXT,
-                    submitted_at TEXT,
-                    confirmed_at TEXT,
-                    last_checked_at TEXT,
-                    attempt_count INTEGER NOT NULL DEFAULT 0,
-                    version INTEGER NOT NULL DEFAULT 1,
-                    prepared_message_hash TEXT,
-                    signed_message_hash TEXT,
-                    wallet_signature TEXT,
-                    signed_transaction TEXT,
-                    provider_status TEXT,
-                    chain_status TEXT,
-                    submission_started_at TEXT
-                );
-                CREATE INDEX IF NOT EXISTS idx_solana_trade_user
-                    ON solana_trade_intents(user_id, created_at);
-                CREATE INDEX IF NOT EXISTS idx_solana_trade_signature
-                    ON solana_trade_intents(signature);
-                CREATE INDEX IF NOT EXISTS idx_solana_trade_state_expires
-                    ON solana_trade_intents(state, expires_at);
-                CREATE TABLE IF NOT EXISTS solana_trade_wallet_halts (
-                    wallet_address TEXT PRIMARY KEY,
-                    request_id TEXT NOT NULL,
-                    created_at TEXT NOT NULL
-                );
-                """
-            )
-            columns = {
-                str(row["name"])
-                for row in conn.execute("PRAGMA table_info(solana_trade_intents)").fetchall()
+            is_postgres = getattr(conn, "dialect", "sqlite") == "postgresql"
+            skip_ddl = is_postgres and os.getenv("SKIP_RUNTIME_SCHEMA_INIT", "").strip().lower() in {
+                "1",
+                "true",
+                "yes",
             }
-            migrations = {
-                "error_code": "TEXT",
-                "error_message": "TEXT",
-                "submitted_at": "TEXT",
-                "confirmed_at": "TEXT",
-                "last_checked_at": "TEXT",
-                "attempt_count": "INTEGER NOT NULL DEFAULT 0",
-                "version": "INTEGER NOT NULL DEFAULT 1",
-                "prepared_message_hash": "TEXT",
-                "signed_message_hash": "TEXT",
-                "wallet_signature": "TEXT",
-                "signed_transaction": "TEXT",
-                "provider_status": "TEXT",
-                "chain_status": "TEXT",
-                "submission_started_at": "TEXT",
-                "input_symbol": "TEXT",
-                "output_symbol": "TEXT",
-                "input_decimals": "INTEGER",
-                "output_decimals": "INTEGER",
-                "validation_json": "TEXT",
-            }
-            for name, definition in migrations.items():
-                if name not in columns:
-                    conn.execute(
-                        f"ALTER TABLE solana_trade_intents ADD COLUMN {name} {definition}"
-                    )
+            if is_postgres and not skip_ddl:
+                acquire_write_lock(conn, "schema:init")
+            if not skip_ddl:
+                conn.executescript(
+                    """
+                    CREATE TABLE IF NOT EXISTS solana_trade_intents (
+                        request_id TEXT PRIMARY KEY,
+                        user_id TEXT NOT NULL,
+                        wallet_address TEXT NOT NULL,
+                        input_mint TEXT NOT NULL,
+                        output_mint TEXT NOT NULL,
+                        amount TEXT NOT NULL,
+                        input_symbol TEXT,
+                        output_symbol TEXT,
+                        input_decimals INTEGER,
+                        output_decimals INTEGER,
+                        state TEXT NOT NULL,
+                        order_json TEXT NOT NULL,
+                        execute_json TEXT,
+                        signature TEXT,
+                        created_at TEXT NOT NULL,
+                        expires_at TEXT NOT NULL,
+                        updated_at TEXT NOT NULL,
+                        error_code TEXT,
+                        error_message TEXT,
+                        submitted_at TEXT,
+                        confirmed_at TEXT,
+                        last_checked_at TEXT,
+                        attempt_count INTEGER NOT NULL DEFAULT 0,
+                        version INTEGER NOT NULL DEFAULT 1,
+                        prepared_message_hash TEXT,
+                        signed_message_hash TEXT,
+                        wallet_signature TEXT,
+                        signed_transaction TEXT,
+                        provider_status TEXT,
+                        chain_status TEXT,
+                        submission_started_at TEXT
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_solana_trade_user
+                        ON solana_trade_intents(user_id, created_at);
+                    CREATE INDEX IF NOT EXISTS idx_solana_trade_signature
+                        ON solana_trade_intents(signature);
+                    CREATE INDEX IF NOT EXISTS idx_solana_trade_state_expires
+                        ON solana_trade_intents(state, expires_at);
+                    CREATE TABLE IF NOT EXISTS solana_trade_wallet_halts (
+                        wallet_address TEXT PRIMARY KEY,
+                        request_id TEXT NOT NULL,
+                        created_at TEXT NOT NULL
+                    );
+                    """
+                )
+                columns = {
+                    str(row["name"])
+                    for row in conn.execute("PRAGMA table_info(solana_trade_intents)").fetchall()
+                }
+                migrations = {
+                    "error_code": "TEXT",
+                    "error_message": "TEXT",
+                    "submitted_at": "TEXT",
+                    "confirmed_at": "TEXT",
+                    "last_checked_at": "TEXT",
+                    "attempt_count": "INTEGER NOT NULL DEFAULT 0",
+                    "version": "INTEGER NOT NULL DEFAULT 1",
+                    "prepared_message_hash": "TEXT",
+                    "signed_message_hash": "TEXT",
+                    "wallet_signature": "TEXT",
+                    "signed_transaction": "TEXT",
+                    "provider_status": "TEXT",
+                    "chain_status": "TEXT",
+                    "submission_started_at": "TEXT",
+                    "input_symbol": "TEXT",
+                    "output_symbol": "TEXT",
+                    "input_decimals": "INTEGER",
+                    "output_decimals": "INTEGER",
+                    "validation_json": "TEXT",
+                }
+                for name, definition in migrations.items():
+                    if name not in columns:
+                        conn.execute(
+                            f"ALTER TABLE solana_trade_intents ADD COLUMN {name} {definition}"
+                        )
             self._scrub_legacy_provider_payloads(conn)
             self._scrub_terminal_sensitive_material(conn)
             conn.commit()
@@ -594,7 +605,7 @@ class TradeIntentStore:
         with self._storage.connect() as conn:
             # Read and update under one write lock: neither a concurrent receipt
             # nor an incomplete provider response may replace transaction identity.
-            conn.execute("BEGIN IMMEDIATE")
+            acquire_write_lock(conn, f"trade_intent:{request_id}")
             row = conn.execute(
                 "SELECT signature, state FROM solana_trade_intents "
                 "WHERE request_id = ? AND user_id = ? AND wallet_address = ?",
@@ -620,6 +631,7 @@ class TradeIntentStore:
             if error_code:
                 safe_result.update(errorCode=error_code, error=error_message)
             discard_material = state == "failed" or mismatch
+            has_signature = bool(signature)
             conn.execute(
                 """
                 UPDATE solana_trade_intents
@@ -627,7 +639,7 @@ class TradeIntentStore:
                     error_code = ?, error_message = ?,
                     signed_transaction = CASE WHEN ? THEN NULL ELSE signed_transaction END,
                     wallet_signature = CASE WHEN ? THEN NULL ELSE wallet_signature END,
-                    submitted_at = CASE WHEN ? IS NOT NULL THEN COALESCE(submitted_at, ?) ELSE submitted_at END,
+                    submitted_at = CASE WHEN ? THEN COALESCE(submitted_at, ?) ELSE submitted_at END,
                     provider_status = ?, last_checked_at = ?, updated_at = ?, version = version + 1
                 WHERE request_id = ? AND user_id = ? AND wallet_address = ?
                   AND state IN ('executing', 'submitting', 'submitted', 'unknown')
@@ -640,7 +652,7 @@ class TradeIntentStore:
                     error_message,
                     discard_material,
                     discard_material,
-                    signature,
+                    has_signature,
                     now,
                     provider_status,
                     now,

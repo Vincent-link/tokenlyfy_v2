@@ -75,6 +75,10 @@ def build(services: ApplicationServices):
             body = await req.json() if req is not None else {}
         except Exception:
             body = {}
+        if not isinstance(body, dict):
+            return JSONResponse(
+                status_code=400, content={"ok": False, "error": "请求格式无效"}
+            )
         raw_candidates = (
             body.get("candidates") if isinstance(body.get("candidates"), list) else None
         )
@@ -171,11 +175,16 @@ def build(services: ApplicationServices):
             body = await req.json() if req is not None else {}
         except Exception:
             body = {}
+        if not isinstance(body, dict):
+            return JSONResponse(
+                status_code=400, content={"ok": False, "error": "请求格式无效"}
+            )
         namespace = str(body.get("namespace") or "").strip() or None
         query = str(body.get("query") or "").strip() or None
+        raw_memory_ids = body.get("memory_ids")
         memory_ids = [
             str(value).strip()
-            for value in (body.get("memory_ids") or [])
+            for value in (raw_memory_ids if isinstance(raw_memory_ids, list) else [])
             if str(value).strip()
         ]
         session_id = str(body.get("session_id") or "").strip() or None
@@ -247,6 +256,10 @@ def build(services: ApplicationServices):
             body = await req.json() if req is not None else {}
         except Exception:
             body = {}
+        if not isinstance(body, dict):
+            return JSONResponse(
+                status_code=400, content={"ok": False, "error": "请求格式无效"}
+            )
         session_id = str(body.get("session_id") or "").strip()
         source_message_id_raw = body.get("source_message_id")
         if not session_id or source_message_id_raw is None:
@@ -328,6 +341,10 @@ def build(services: ApplicationServices):
             body = await req.json() if req is not None else {}
         except Exception:
             body = {}
+        if not isinstance(body, dict):
+            return JSONResponse(
+                status_code=400, content={"ok": False, "error": "请求格式无效"}
+            )
         content = body.get("content")
         if content is not None and memory_service.contains_sensitive_material(
             str(content)

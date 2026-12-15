@@ -22,6 +22,7 @@ async def handle_memory_command(
     *,
     _storage: TradingStorage,
     analysis_steps: list[str],
+    cancel_check: CancelCheck = None,
     emit: EmitEvent,
     memory_service: MemoryService,
     message: str,
@@ -30,6 +31,8 @@ async def handle_memory_command(
     user_id: str,
     user_meta: str | None,
 ) -> ChatResult | None:
+    if cancel_check and cancel_check():
+        raise asyncio.CancelledError()
     memory_command = await asyncio.to_thread(
         memory_service.handle_command,
         user_id,
@@ -39,6 +42,8 @@ async def handle_memory_command(
     if memory_command.get("handled"):
         await status("正在安全更新你的长期记忆")
         reply = str(memory_command.get("reply") or "记忆操作已完成。")
+        if cancel_check and cancel_check():
+            raise asyncio.CancelledError()
         await emit("answer_delta", delta=reply)
         memory_update = memory_command.get("memory_update") or None
         meta_obj = {
@@ -51,6 +56,8 @@ async def handle_memory_command(
             "stream_mode": "non_stream",
             "memory_update": memory_update,
         }
+        if cancel_check and cancel_check():
+            raise asyncio.CancelledError()
         inserted_ids = await asyncio.to_thread(
             _storage.append_messages,
             session_id,
@@ -291,6 +298,7 @@ async def handle_price_alert(
     *,
     _storage: TradingStorage,
     analysis_steps: list[str],
+    cancel_check: CancelCheck = None,
     emit: EmitEvent,
     intent: IntentResult,
     memory_update: dict[str, Any] | None,
@@ -314,6 +322,8 @@ async def handle_price_alert(
             "请在下方核对代币 mint 与触发条件，再点击「启用提醒」。"
             "提醒只会发送通知，不会自动交易。"
         )
+        if cancel_check and cancel_check():
+            raise asyncio.CancelledError()
         await emit("intent", intent=intent.to_dict())
         await emit("answer_delta", delta=reply)
         meta_obj = {
@@ -329,6 +339,8 @@ async def handle_price_alert(
             "stream_mode": "non_stream",
             "memory_update": memory_update,
         }
+        if cancel_check and cancel_check():
+            raise asyncio.CancelledError()
         inserted_ids = await asyncio.to_thread(
             _storage.append_messages,
             session_id,
@@ -409,6 +421,8 @@ async def handle_price_alert(
                 f"`{symbol} 跌破 0.0024 提醒我`。提醒只会发送通知，不会自动交易。"
             )
 
+        if cancel_check and cancel_check():
+            raise asyncio.CancelledError()
         intent_payload = {
             "intent": "price_alert_clarification",
             "source": intent.source,
@@ -429,6 +443,8 @@ async def handle_price_alert(
             "stream_mode": "non_stream",
             "memory_update": memory_update,
         }
+        if cancel_check and cancel_check():
+            raise asyncio.CancelledError()
         inserted_ids = await asyncio.to_thread(
             _storage.append_messages,
             session_id,
@@ -457,6 +473,7 @@ async def handle_swap_control(
     *,
     _storage: TradingStorage,
     analysis_steps: list[str],
+    cancel_check: CancelCheck = None,
     deterministic_swap_control: bool,
     emit: EmitEvent,
     history_rows: list[dict[str, Any]],
@@ -548,6 +565,8 @@ async def handle_swap_control(
                     semantic_context=semantics,
                 )
             )
+        if cancel_check and cancel_check():
+            raise asyncio.CancelledError()
         quick_actions = action_plan["suggestions"]
         await emit("answer_delta", delta=reply)
         trade_draft = (
@@ -587,6 +606,8 @@ async def handle_swap_control(
                 "recalled_events": len(memory_context.get("events") or []),
             },
         }
+        if cancel_check and cancel_check():
+            raise asyncio.CancelledError()
         inserted_ids = await asyncio.to_thread(
             _storage.append_messages,
             session_id,

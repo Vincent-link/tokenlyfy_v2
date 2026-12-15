@@ -173,14 +173,14 @@ def build(services: ApplicationServices):
         if err:
             return JSONResponse(status_code=401, content={"ok": False, "error": err})
         if not await allow_rate_limit(
-            rate_limiter, f"price-alert-create:{user_id}", limit=20, window_seconds=60
+            rate_limiter, f"price-alert-update:{user_id}", limit=20, window_seconds=60
         ):
             return JSONResponse(
                 status_code=429,
                 content={
                     "ok": False,
                     "code": "RATE_LIMITED",
-                    "error": "创建价格提醒过于频繁，请稍后重试",
+                    "error": "更新价格提醒过于频繁，请稍后重试",
                     "retryable": True,
                 },
             )

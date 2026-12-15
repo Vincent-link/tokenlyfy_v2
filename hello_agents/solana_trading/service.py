@@ -31,9 +31,9 @@ from .transaction_validation import validate_signed_transaction
 from .semantic_validation import (
     MetisTransactionValidator,
     SIGNATURE_FEE_LAMPORTS,
-    SUPPORTED_DEX_LABELS,
     TOKEN,
     TOKEN_2022,
+    supported_dex_labels,
 )
 from .capabilities import SEMANTIC_TRANSACTION_VALIDATION_AVAILABLE
 
@@ -293,14 +293,14 @@ class SolanaTradingService:
                 can_retry = (
                     exc.code == "TRANSACTION_ROUTE_UNSUPPORTED"
                     and exc.details.get("route_reason") == "dex_variant"
-                    and isinstance(label, str) and label in SUPPORTED_DEX_LABELS
+                    and isinstance(label, str) and label in supported_dex_labels()
                     and label not in excluded and attempt < 2
                 )
                 if not can_retry:
                     return order, None, exc
                 excluded.add(label)
                 _logger.info("solana_route_fallback attempt=%s excluded_dex=%s", attempt + 2, label)
-                self._assert_wallet_active(wallet_address)
+                await self._assert_wallet_active_async(wallet_address)
                 try:
                     alternative = await self.client.order(
                         input_mint=request.input_mint, output_mint=request.output_mint,

@@ -123,14 +123,25 @@ def prepare_sqlite_storage(db_path: str) -> str:
         raise OSError(f"SQLite data directory must be a real directory: {data_directory}")
     _chmod_no_follow(data_directory, SQLITE_DIRECTORY_MODE, expect_dir=True)
 
-    flags = os.O_RDWR | os.O_CREAT
-    flags |= getattr(os, "O_CLOEXEC", 0)
-    flags |= getattr(os, "O_NOFOLLOW", 0)
-    descriptor = os.open(absolute_path, flags, SQLITE_FILE_MODE)
     try:
-        os.fchmod(descriptor, SQLITE_FILE_MODE)
-    finally:
-        os.close(descriptor)
+        os.lstat(absolute_path)
+    except FileNotFoundError:
+        flags = os.O_RDWR | os.O_CREAT | os.O_EXCL
+        flags |= getattr(os, "O_CLOEXEC", 0)
+        flags |= getattr(os, "O_NOFOLLOW", 0)
+        try:
+            descriptor = os.open(absolute_path, flags, SQLITE_FILE_MODE)
+        except FileExistsError:
+            _require_regular_file(absolute_path)
+            _chmod_no_follow(absolute_path, SQLITE_FILE_MODE, expect_dir=False)
+        else:
+            try:
+                os.fchmod(descriptor, SQLITE_FILE_MODE)
+            finally:
+                os.close(descriptor)
+    else:
+        _require_regular_file(absolute_path)
+        _chmod_no_follow(absolute_path, SQLITE_FILE_MODE, expect_dir=False)
 
     secure_sqlite_artifacts(absolute_path)
     return absolute_path

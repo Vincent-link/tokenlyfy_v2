@@ -142,7 +142,7 @@ def test_live_postgresql_alembic_and_full_storage_roundtrip(tmp_path, monkeypatc
             assert len(ids) == 2 and ids[1] > ids[0]
             assert storage.get_message("pg-sess-1", ids[0])["content"] == "check SOL"
 
-            # Memories + native PostgreSQL tsvector GIN search
+            # Memories + native PostgreSQL tsvector GIN search (OR semantics)
             storage.upsert_memory(
                 memory_id="pg-mem-1",
                 owner_id="pg-user-1",
@@ -153,6 +153,93 @@ def test_live_postgresql_alembic_and_full_storage_roundtrip(tmp_path, monkeypatc
             )
             hits = storage.search_memories("pg-user-1", "conservative Jupiter")
             assert [row["id"] for row in hits] == ["pg-mem-1"]
+            or_hits = storage.search_memories("pg-user-1", "conservative nonexistent_token")
+            assert [row["id"] for row in or_hits] == ["pg-mem-1"]
+            # Wildcard characters must not wipe memories; ILIKE matches case-insensitively on PG.
+            assert storage.forget_memories("pg-user-1", query="%") == 0
+            assert storage.forget_memories("pg-user-1", query="_") == 0
+            assert storage.forget_memories("pg-user-1", query="sol") == 1
+
+            # Cursor iteration + PG advisory xact lock on session helpers & negative limit clamping
+            assert storage.append_trade_status_once(
+                "pg-sess-1",
+                "Swap submitted",
+                {"request_id": "pg-req-1", "status": "pending"},
+            ) is True
+            assert storage.append_trade_status_once(
+                "pg-sess-1",
+                "Swap submitted",
+                {"request_id": "pg-req-1", "status": "pending"},
+            ) is False
+            follow_up_1 = storage.append_post_swap_follow_up_once(
+                "pg-sess-1", "pg-req-1", "Done", [{"label": "Check"}]
+            )
+            follow_up_2 = storage.append_post_swap_follow_up_once(
+                "pg-sess-1", "pg-req-1", "Done", [{"label": "Check"}]
+            )
+            assert follow_up_1["id"] == follow_up_2["id"]
+            assert len(storage.list_sessions("pg-user-1", limit=-5)) == 1
+
+            # Wallet activity ledger (JSONB fee_evidence_version, WHEN ? = 1, history_complete)
+            wallet_addr = "WalletPg11111111111111111111111111111111"
+            storage.upsert_wallet_activities(
+                user_id="pg-user-1",
+                wallet_address=wallet_addr,
+                activities=[
+                    {
+                        "signature": "pg-sig-1",
+                        "block_time": 1_700_000_000,
+                        "enrichment_status": "enriched",
+                        "fee_evidence_version": 2,
+                    }
+                ],
+            )
+            storage.upsert_wallet_activities(
+                user_id="pg-user-1",
+                wallet_address=wallet_addr,
+                activities=[
+                    {
+                        "signature": "pg-sig-1",
+                        "block_time": 1_700_000_000,
+                        "enrichment_status": "enriched",
+                        "fee_evidence_version": 1,
+                    }
+                ],
+            )
+            activities = storage.list_wallet_activities(
+                user_id="pg-user-1", wallet_address=wallet_addr
+            )
+            assert activities[0]["fee_evidence_version"] == 2
+            sync_state = storage.update_wallet_activity_sync(
+                user_id="pg-user-1",
+                wallet_address=wallet_addr,
+                newest_signature="pg-sig-1",
+                oldest_signature="pg-sig-1",
+                oldest_block_time=1_700_000_000,
+                history_complete=True,
+                advance_oldest=True,
+            )
+            assert sync_state["history_complete"] is True
+            sync_state_2 = storage.update_wallet_activity_sync(
+                user_id="pg-user-1",
+                wallet_address=wallet_addr,
+                newest_signature="pg-sig-1",
+                oldest_signature="pg-sig-0",
+                oldest_block_time=1_699_999_000,
+                history_complete=False,
+                advance_oldest=True,
+            )
+            assert sync_state_2["history_complete"] is True
+            assert sync_state_2["oldest_signature"] == "pg-sig-0"
+
+            # Direct open_connection() context manager and explicit close()
+            with storage._connect() as raw_conn:
+                assert raw_conn.execute("SELECT 1").fetchone()[0] == 1
+            manual_conn = storage._connect()
+            try:
+                assert manual_conn.execute("SELECT 1").fetchone()[0] == 1
+            finally:
+                manual_conn.close()
 
             # Price alerts
             storage.create_price_alert(
@@ -165,16 +252,16 @@ def test_live_postgresql_alembic_and_full_storage_roundtrip(tmp_path, monkeypatc
             )
             assert len(storage.list_active_price_alerts()) == 1
 
-            # Wallet auth sessions + TradeIntentStore
+            # Wallet auth sessions + TradeIntentStore (including finish() with None and str signature)
             auth_store = WalletAuthStore(storage, allowed_origins=["http://localhost:5173"])
-            session = auth_store.create_session("pg-user-1", "WalletPg11111111111111111111111111111111")
+            session = auth_store.create_session("pg-user-1", wallet_addr)
             assert auth_store.get_session(session["auth_token"])["user_id"] == "pg-user-1"
 
             intents = TradeIntentStore(storage)
             intents.create(
                 request_id="pg-req-1",
                 user_id="pg-user-1",
-                wallet_address="WalletPg11111111111111111111111111111111",
+                wallet_address=wallet_addr,
                 input_mint="in",
                 output_mint="out",
                 amount="1000",
@@ -184,15 +271,38 @@ def test_live_postgresql_alembic_and_full_storage_roundtrip(tmp_path, monkeypatc
                 intents.create(
                     request_id="pg-req-1",
                     user_id="pg-user-1",
-                    wallet_address="WalletPg11111111111111111111111111111111",
+                    wallet_address=wallet_addr,
                     input_mint="in",
                     output_mint="out",
                     amount="1000",
                     order={"transaction": "tx-b64"},
                 )
-            assert intents.get_owned(
-                "pg-req-1", "pg-user-1", "WalletPg11111111111111111111111111111111"
-            )["state"] == "awaiting_signature"
+            assert intents.get_owned("pg-req-1", "pg-user-1", wallet_addr)["state"] == "awaiting_signature"
+            assert intents.mark_executing("pg-req-1", "pg-user-1", wallet_addr) is True
+            # finish() with None signature must not raise PG IndeterminateDatatype
+            res_unknown = intents.finish(
+                "pg-req-1", "pg-user-1", wallet_addr, {"status": "Unknown"}
+            )
+            assert res_unknown["status"] == "Unknown"
+            # finish() with valid signature must record submitted_at cleanly
+            res_sub = intents.finish(
+                "pg-req-1",
+                "pg-user-1",
+                wallet_addr,
+                {"status": "Success", "signature": "5" * 87},
+            )
+            assert res_sub["signature"] == "5" * 87
+            finished_row = intents.get_owned("pg-req-1", "pg-user-1", wallet_addr)
+            assert finished_row["state"] == "submitted"
+            assert finished_row["submitted_at"] is not None
+
+            # Second storage boot with SKIP_RUNTIME_SCHEMA_INIT=1 skips DDL cleanly
+            monkeypatch.setenv("SKIP_RUNTIME_SCHEMA_INIT", "1")
+            storage2 = TradingStorage(migrate_json=False)
+            try:
+                assert storage2.get_profile("pg-user-1").notes == "second"
+            finally:
+                storage2.close()
 
             stats = storage.database.pool_stats()
             assert stats["pool_size"] >= 2

@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import logging
 from typing import Any, Dict, List, Optional
-from hello_agents.infrastructure.database import Repository
+from hello_agents.infrastructure.database import Repository, acquire_write_lock
 from .common import (
     _utc_now_iso,
     PushSubscriptionLimitExceeded,
@@ -177,7 +177,7 @@ class AlertsRepository(Repository):
         """原子记录采样；连续命中后只生成一次通知。"""
         now = _utc_now_iso()
         with self.connect() as conn:
-            conn.execute("BEGIN IMMEDIATE")
+            acquire_write_lock(conn, f"price_alert:{alert_id}")
             conn.execute(
                 """
                 UPDATE price_alerts
@@ -332,7 +332,7 @@ class AlertsRepository(Repository):
         max_per_user = max(1, min(int(max_per_user), 100))
         now = _utc_now_iso()
         with self.connect() as conn:
-            conn.execute("BEGIN IMMEDIATE")
+            acquire_write_lock(conn, f"push_endpoint:{endpoint}", f"push_user:{user_id}")
             existing = conn.execute(
                 "SELECT user_id FROM push_subscriptions WHERE endpoint = ?",
                 (endpoint,),

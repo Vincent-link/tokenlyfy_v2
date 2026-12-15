@@ -41,7 +41,8 @@ def build(services: ApplicationServices):
             return JSONResponse(
                 status_code=403, content={"ok": False, "error": "无权访问该用户会话"}
             )
-        rows = await asyncio.to_thread(_storage.list_sessions, user_id, min(limit, 200))
+        bounded_limit = max(1, min(int(limit), 200))
+        rows = await asyncio.to_thread(_storage.list_sessions, user_id, bounded_limit)
         return JSONResponse(content={"ok": True, "user_id": user_id, "sessions": rows})
 
     @app.get(

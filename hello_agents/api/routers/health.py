@@ -112,6 +112,8 @@ def build(services: ApplicationServices):
     @app.get("/metrics", include_in_schema=False)
     async def prometheus_metrics(request: Request):
         expected_token = (os.getenv("METRICS_AUTH_TOKEN") or "").strip()
+        if production and not expected_token:
+            return PlainTextResponse("Not Found\n", status_code=404)
         if expected_token:
             auth = str(request.headers.get("authorization") or "")
             supplied = auth[7:].strip() if auth.lower().startswith("bearer ") else ""

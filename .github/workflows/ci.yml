@@ -16,7 +16,7 @@ jobs:
       - name: Reject generated or local runtime files
         shell: bash
         run: |
-          if git ls-files | grep -E '(^|/)(node_modules|\.venv)/|(^|/)memory_data/(.*\.db(-.*)?|session_id|gradio_chat_sessions\.json)$|\.tsbuildinfo$|^frontend/vite\.config\.(js|d\.ts)$|(^|/)(nohup\.out|encrypted\.data|\.env)$'; then
+          if git ls-files | grep -E '(^|/)(node_modules|\.venv)/|(^|/)memory_data/(.*\.db(-.*)?|session_id|gradio_chat_sessions\.json)$|\.tsbuildinfo$|^frontend/vite\.config\.(js|d\.ts)$|(^|/)(nohup\.out|encrypted\.data|\.env|\.env\.production)$'; then
             echo "Generated or local runtime files must not be committed."
             exit 1
           fi
@@ -79,3 +79,23 @@ jobs:
         run: npm test
       - name: Build frontend
         run: npm run build
+
+  rust-verifier:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Run Rust crate unit tests
+        working-directory: rust/noa_tx_verifier
+        run: cargo test --locked || cargo test
+      - name: Build native extension and run strict parity tests
+        env:
+          REQUIRE_NATIVE_RUST: "1"
+        run: |
+          python -m pip install "uv==0.10.12" maturin
+          uv sync --frozen --extra trading-api --group dev
+          VIRTUAL_ENV=.venv maturin develop --manifest-path rust/noa_tx_verifier/Cargo.toml --release
+          .venv/bin/python -m pytest -q tests/solana_trading/test_rust_verifier_parity.py

@@ -6,7 +6,6 @@ import asyncio
 import logging
 import math
 import os
-import sqlite3
 from dataclasses import dataclass
 from functools import partial
 from typing import Any, Awaitable, Callable, Dict
@@ -16,6 +15,7 @@ from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 
 from hello_agents.api.wallet_auth import extract_bearer_token
+from hello_agents.infrastructure.database import db_operational_errors
 from hello_agents.api.rate_limit import (
     RateLimiter,
     SlidingWindowRateLimiter,
@@ -204,7 +204,7 @@ def build_solana_trading_router(
                 token,
                 timeout_seconds=min(request_budget.auth_seconds, remaining),
             )
-        except (TimeoutError, sqlite3.Error, OSError) as exc:
+        except (TimeoutError, OSError, *db_operational_errors()) as exc:
             _logger.warning(
                 "solana_trading_auth_unavailable exception_type=%s trace_id=%s",
                 type(exc).__name__,
@@ -444,6 +444,8 @@ def build_solana_trading_router(
             })
         try:
             body = await request.json()
+            if not isinstance(body, dict):
+                raise ValueError("请求体必须是 JSON 对象")
             payload = SwapExecutionRequest.model_validate(
                 {
                     "request_id": body.get("requestId") or body.get("request_id"),
@@ -562,12 +564,19 @@ def build_solana_trading_router(
     return router
 
 
-def _snake_swap_body(body: Dict[str, Any]) -> Dict[str, Any]:
+def _snake_swap_body(body: Any) -> Dict[str, Any]:
+    if not isinstance(body, dict):
+        raise ValueError("请求体必须是 JSON 对象")
+    slippage = (
+        body["slippageBps"]
+        if body.get("slippageBps") is not None
+        else body.get("slippage_bps")
+    )
     return {
         "input_mint": body.get("inputMint") or body.get("input_mint"),
         "output_mint": body.get("outputMint") or body.get("output_mint"),
         "amount": body.get("amount"),
-        "slippage_bps": body.get("slippageBps") or body.get("slippage_bps"),
+        "slippage_bps": slippage,
     }
 
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import threading
 from typing import Any
@@ -11,6 +12,7 @@ import httpx
 _LOCK = threading.Lock()
 _SYNC_CLIENT: httpx.Client | None = None
 _ASYNC_CLIENT: httpx.AsyncClient | None = None
+_ASYNC_LOOP: asyncio.AbstractEventLoop | None = None
 
 
 def _bounded_int_env(name: str, default: int, minimum: int, maximum: int) -> int:
@@ -58,22 +60,31 @@ def get_sync_http_client() -> httpx.Client:
         if _SYNC_CLIENT is None or _SYNC_CLIENT.is_closed:
             _SYNC_CLIENT = httpx.Client(
                 limits=get_http_limits(),
-                follow_redirects=True,
+                follow_redirects=False,
                 timeout=15.0,
             )
         return _SYNC_CLIENT
 
 
 def get_async_http_client() -> httpx.AsyncClient:
-    """Return a process-wide pooled httpx.AsyncClient for async handlers."""
-    global _ASYNC_CLIENT
+    """Return a pooled httpx.AsyncClient bound to the current running event loop."""
+    global _ASYNC_CLIENT, _ASYNC_LOOP
+    try:
+        current_loop: asyncio.AbstractEventLoop | None = asyncio.get_running_loop()
+    except RuntimeError:
+        current_loop = None
     with _LOCK:
-        if _ASYNC_CLIENT is None or _ASYNC_CLIENT.is_closed:
+        if (
+            _ASYNC_CLIENT is None
+            or _ASYNC_CLIENT.is_closed
+            or (current_loop is not None and _ASYNC_LOOP is not current_loop)
+        ):
             _ASYNC_CLIENT = httpx.AsyncClient(
                 limits=get_http_limits(),
-                follow_redirects=True,
+                follow_redirects=False,
                 timeout=15.0,
             )
+            _ASYNC_LOOP = current_loop
         return _ASYNC_CLIENT
 
 
@@ -95,10 +106,11 @@ def close_sync_http_client() -> None:
 
 
 async def aclose_http_clients() -> None:
-    global _ASYNC_CLIENT
+    global _ASYNC_CLIENT, _ASYNC_LOOP
     with _LOCK:
         async_client = _ASYNC_CLIENT
         _ASYNC_CLIENT = None
+        _ASYNC_LOOP = None
     if async_client is not None and not async_client.is_closed:
         await async_client.aclose()
     close_sync_http_client()

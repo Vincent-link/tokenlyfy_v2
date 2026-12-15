@@ -9,6 +9,7 @@ import hello_agents.api.chat_runtime as chat_runtime_module
 import hello_agents.api.diagnostics as diagnostics_module
 from hello_agents.api.dependencies import ApplicationServices
 from hello_agents.api.rate_limit import allow_rate_limit
+from hello_agents.observability.metrics import METRICS
 
 logger = logging.getLogger(__name__)
 
@@ -37,6 +38,7 @@ def build(services: ApplicationServices):
             )
         except Exception as exc:
             diagnostics_module._log_safe_failure("chat_rate_limiter_failed_closed", exc)
+            METRICS.inc_rate_limit_rejection("chat-fail-closed")
             user_allowed = ip_allowed = False
         if user_allowed and ip_allowed:
             return None
@@ -81,6 +83,7 @@ def build(services: ApplicationServices):
             diagnostics_module._log_safe_failure(
                 "expensive_endpoint_rate_limiter_failed_closed", exc
             )
+            METRICS.inc_rate_limit_rejection(f"expensive:{bucket}:fail-closed")
             user_allowed = ip_allowed = False
         if user_allowed and ip_allowed:
             return None

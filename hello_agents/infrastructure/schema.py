@@ -1,20 +1,35 @@
 """Idempotent product schema initialization; existing table/column names are retained."""
 
 import logging
+import os
 import sqlite3
+from hello_agents.infrastructure.database import acquire_write_lock
 from hello_agents.utils.sqlite_security import secure_sqlite_artifacts
 
 logger = logging.getLogger(__name__)
 
 
+def _skip_runtime_schema_init(is_postgres: bool) -> bool:
+    return is_postgres and os.getenv("SKIP_RUNTIME_SCHEMA_INIT", "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+    }
+
+
 def initialize_product_schema(database) -> None:
     is_postgres = getattr(database, "dialect", "sqlite") == "postgresql"
+    if _skip_runtime_schema_init(is_postgres):
+        return
+    int64_type = "BIGINT" if is_postgres else "INTEGER"
     with database.connect() as conn:
-        if not is_postgres:
+        if is_postgres:
+            acquire_write_lock(conn, "schema:init")
+        else:
             conn.execute("PRAGMA journal_mode = WAL")
             conn.execute("PRAGMA synchronous = NORMAL")
         conn.executescript(
-            """
+            f"""
             CREATE TABLE IF NOT EXISTS user_profiles (
                 user_id TEXT PRIMARY KEY,
                 coins TEXT NOT NULL DEFAULT '[]',
@@ -22,7 +37,7 @@ def initialize_product_schema(database) -> None:
                 risk_preference TEXT NOT NULL DEFAULT '',
                 notes TEXT NOT NULL DEFAULT '',
                 wallet_connections TEXT NOT NULL DEFAULT '[]',
-                wallet_balance_snapshot TEXT NOT NULL DEFAULT '{}',
+                wallet_balance_snapshot TEXT NOT NULL DEFAULT '{{}}',
                 wallet_synced_at TEXT NOT NULL DEFAULT ''
             );
             CREATE TABLE IF NOT EXISTS chat_sessions (
@@ -45,8 +60,8 @@ def initialize_product_schema(database) -> None:
             CREATE TABLE IF NOT EXISTS session_summaries (
                 session_id TEXT PRIMARY KEY,
                 summary TEXT NOT NULL,
-                state_json TEXT NOT NULL DEFAULT '{}',
-                summarized_through_message_id INTEGER NOT NULL DEFAULT 0,
+                state_json TEXT NOT NULL DEFAULT '{{}}',
+                summarized_through_message_id {int64_type} NOT NULL DEFAULT 0,
                 token_count INTEGER NOT NULL DEFAULT 0,
                 version INTEGER NOT NULL DEFAULT 1,
                 updated_at TEXT NOT NULL,
@@ -59,11 +74,11 @@ def initialize_product_schema(database) -> None:
                 memory_type TEXT NOT NULL,
                 memory_key TEXT,
                 content TEXT NOT NULL,
-                structured_value TEXT NOT NULL DEFAULT '{}',
+                structured_value TEXT NOT NULL DEFAULT '{{}}',
                 asset_symbol TEXT,
                 asset_mint TEXT,
                 source_session_id TEXT,
-                source_message_id INTEGER,
+                source_message_id {int64_type},
                 confidence REAL NOT NULL DEFAULT 1.0,
                 importance REAL NOT NULL DEFAULT 0.5,
                 status TEXT NOT NULL DEFAULT 'active',
@@ -115,7 +130,7 @@ def initialize_product_schema(database) -> None:
                 signature TEXT NOT NULL,
                 user_id TEXT NOT NULL,
                 wallet_address TEXT NOT NULL,
-                block_time INTEGER,
+                block_time {int64_type},
                 activity_json TEXT NOT NULL,
                 enrichment_status TEXT NOT NULL DEFAULT 'signature_only',
                 created_at TEXT NOT NULL,
@@ -130,7 +145,7 @@ def initialize_product_schema(database) -> None:
                 wallet_address TEXT NOT NULL,
                 newest_signature TEXT,
                 oldest_signature TEXT,
-                oldest_block_time INTEGER,
+                oldest_block_time {int64_type},
                 history_complete INTEGER NOT NULL DEFAULT 0,
                 synced_count INTEGER NOT NULL DEFAULT 0,
                 last_error TEXT,
@@ -138,9 +153,9 @@ def initialize_product_schema(database) -> None:
                 PRIMARY KEY(chain, user_id, wallet_address)
             );
             CREATE TABLE IF NOT EXISTS historical_sol_prices (
-                requested_at INTEGER PRIMARY KEY,
+                requested_at {int64_type} PRIMARY KEY,
                 evidence_json TEXT,
-                checked_at INTEGER NOT NULL
+                checked_at {int64_type} NOT NULL
             );
             CREATE TABLE IF NOT EXISTS wallet_cost_basis (
                 user_id TEXT NOT NULL,
@@ -202,7 +217,7 @@ def initialize_product_schema(database) -> None:
                 user_id TEXT NOT NULL,
                 title TEXT NOT NULL,
                 body TEXT NOT NULL,
-                payload TEXT NOT NULL DEFAULT '{}',
+                payload TEXT NOT NULL DEFAULT '{{}}',
                 created_at TEXT NOT NULL,
                 read_at TEXT,
                 FOREIGN KEY(alert_id) REFERENCES price_alerts(id)
@@ -222,15 +237,26 @@ def initialize_product_schema(database) -> None:
             """
         )
         if is_postgres:
-            conn.execute(
-                "ALTER TABLE user_profiles ADD COLUMN IF NOT EXISTS wallet_positions_snapshot TEXT NOT NULL DEFAULT '{}'"
-            )
-            conn.execute(
-                "ALTER TABLE user_profiles ADD COLUMN IF NOT EXISTS wallet_tokens_snapshot TEXT NOT NULL DEFAULT '{}'"
-            )
-            conn.execute(
-                "ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS meta TEXT"
-            )
+            profile_cols = {
+                str(row["name"])
+                for row in conn.execute("PRAGMA table_info(user_profiles)").fetchall()
+            }
+            if "wallet_positions_snapshot" not in profile_cols:
+                conn.execute(
+                    "ALTER TABLE user_profiles ADD COLUMN IF NOT EXISTS wallet_positions_snapshot TEXT NOT NULL DEFAULT '{}'"
+                )
+            if "wallet_tokens_snapshot" not in profile_cols:
+                conn.execute(
+                    "ALTER TABLE user_profiles ADD COLUMN IF NOT EXISTS wallet_tokens_snapshot TEXT NOT NULL DEFAULT '{}'"
+                )
+            msg_cols = {
+                str(row["name"])
+                for row in conn.execute("PRAGMA table_info(chat_messages)").fetchall()
+            }
+            if "meta" not in msg_cols:
+                conn.execute(
+                    "ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS meta TEXT"
+                )
             conn.execute(
                 """
                 CREATE INDEX IF NOT EXISTS idx_user_memories_tsvector

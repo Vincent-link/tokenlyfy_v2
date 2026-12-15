@@ -348,11 +348,13 @@ export function useSwapController({
 
   useEffect(() => {
     mountedRef.current = true;
+    const autoPreviewGate = autoPreviewGateRef.current;
+    const requestLifecycle = requestLifecycleRef.current;
     return () => {
       mountedRef.current = false;
       // StrictMode cleanup must permit the replayed auto-preview effect.
-      resetAutoPreview(autoPreviewGateRef.current);
-      requestLifecycleRef.current.cancelActive('unmounted');
+      resetAutoPreview(autoPreviewGate);
+      requestLifecycle.cancelActive('unmounted');
       if (attentionTimerRef.current != null) window.clearTimeout(attentionTimerRef.current);
     };
   }, []);

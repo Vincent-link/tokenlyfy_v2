@@ -63,6 +63,7 @@ def build(services: ApplicationServices) -> ChatExecutor:
         shortcut = await handle_memory_command(
             _storage=_storage,
             analysis_steps=analysis_steps,
+            cancel_check=cancel_check,
             emit=emit,
             memory_service=memory_service,
             message=message,
@@ -263,6 +264,7 @@ def build(services: ApplicationServices) -> ChatExecutor:
         shortcut = await handle_price_alert(
             _storage=_storage,
             analysis_steps=analysis_steps,
+            cancel_check=cancel_check,
             emit=emit,
             intent=intent,
             memory_update=memory_update,
@@ -288,6 +290,7 @@ def build(services: ApplicationServices) -> ChatExecutor:
         shortcut = await handle_swap_control(
             _storage=_storage,
             analysis_steps=analysis_steps,
+            cancel_check=cancel_check,
             deterministic_swap_control=deterministic_swap_control,
             emit=emit,
             history_rows=history_rows,

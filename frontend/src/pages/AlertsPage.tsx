@@ -1,6 +1,7 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
+  ALERTS_CHANGED_EVENT,
   enablePriceAlertPush,
   type AlertNotification,
   type PriceAlert,
@@ -42,6 +43,19 @@ export function AlertsPage() {
 
   const alertsQuery = usePriceAlertsQuery(true);
   const notificationsQuery = useAlertNotificationsQuery(true);
+  const refetchAlerts = alertsQuery.refetch;
+  const refetchNotifications = notificationsQuery.refetch;
+
+  useEffect(() => {
+    const handleChanged = () => {
+      void refetchAlerts();
+      void refetchNotifications();
+    };
+    window.addEventListener(ALERTS_CHANGED_EVENT, handleChanged);
+    return () => {
+      window.removeEventListener(ALERTS_CHANGED_EVENT, handleChanged);
+    };
+  }, [refetchAlerts, refetchNotifications]);
   const updateMutation = useUpdatePriceAlertMutation();
   const cancelMutation = useCancelPriceAlertMutation();
   const markReadMutation = useMarkNotificationReadMutation();

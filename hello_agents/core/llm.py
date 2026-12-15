@@ -228,12 +228,14 @@ class NoaLLMClient:
         self.timeout = timeout or int(os.getenv("LLM_TIMEOUT", "60"))
         self.kwargs = kwargs
 
-        requested = (provider or "").lower() if provider else None
-        self.provider: str = provider or self._detect_provider(api_key, base_url)
+        requested = (provider or "").strip().lower() if provider else None
+        if not requested or requested == "auto":
+            self.provider: str = self._detect_provider(api_key, base_url)
+        else:
+            self.provider = requested
         self.api_key: Optional[str]
         self.base_url: Optional[str]
-        if requested == "custom":
-            self.provider = "custom"
+        if self.provider == "custom":
             self.api_key = api_key or os.getenv("LLM_API_KEY")
             self.base_url = base_url or os.getenv("LLM_BASE_URL")
         else:
@@ -351,16 +353,21 @@ class NoaLLMClient:
         tool_choice: Optional[str | dict[str, Any]] = None,
         **kwargs: Any,
     ) -> Dict[str, Any]:
+        base_kwargs = getattr(self, "kwargs", None)
+        merged_kwargs = {
+            **(base_kwargs if isinstance(base_kwargs, dict) else {}),
+            **kwargs,
+        }
         extra = {
             key: value
-            for key, value in kwargs.items()
+            for key, value in merged_kwargs.items()
             if key not in ("temperature", "max_tokens", "stream")
         }
         request: Dict[str, Any] = {
             "model": self.model,
             "messages": list(messages),
-            "temperature": kwargs.get("temperature", self.temperature),
-            "max_tokens": kwargs.get("max_tokens", self.max_tokens),
+            "temperature": merged_kwargs.get("temperature", self.temperature),
+            "max_tokens": merged_kwargs.get("max_tokens", self.max_tokens),
             **extra,
         }
         if stream:
@@ -646,16 +653,19 @@ class NoaLLMClient:
             **kwargs,
         )
 
-    async def aclose(self) -> None:
-        async_client = getattr(self, "_async_client", None)
-        if async_client is not None:
-            await async_client.close()
-            self._async_client = None
+    def close(self) -> None:
         sync_client = getattr(self, "_client", None)
         if sync_client is not None:
             close_fn = getattr(sync_client, "close", None)
             if callable(close_fn):
                 close_fn()
+
+    async def aclose(self) -> None:
+        async_client = getattr(self, "_async_client", None)
+        if async_client is not None:
+            await async_client.close()
+            self._async_client = None
+        self.close()
 
 
 # Compatibility alias retained for existing callers.

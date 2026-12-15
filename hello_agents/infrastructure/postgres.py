@@ -6,6 +6,7 @@ from contextlib import contextmanager
 import os
 import re
 from typing import Any, Dict, Iterator, Sequence
+import weakref
 
 
 class _HybridRow(dict[str, Any]):
@@ -134,6 +135,9 @@ class _NoOpCursor:
     def fetchall(self) -> list[Any]:
         return []
 
+    def __iter__(self) -> Iterator[Any]:
+        return iter(())
+
 
 class _PostgresCursorAdapter:
     def __init__(self, cursor: Any, *, lastrowid: int | None = None) -> None:
@@ -149,6 +153,9 @@ class _PostgresCursorAdapter:
 
     def fetchall(self) -> list[Any]:
         return list(self._cursor.fetchall())
+
+    def __iter__(self) -> Iterator[Any]:
+        return iter(self._cursor)
 
     def close(self) -> None:
         self._cursor.close()
@@ -186,11 +193,13 @@ def _split_sql_statements(script: str) -> list[str]:
 class _PostgresConnectionProxy:
     """Short-lived pooled psycopg connection proxy matching SQLiteDatabase's contract."""
 
-    __slots__ = ("_conn", "_closed")
+    dialect = "postgresql"
+    __slots__ = ("_conn", "_closed", "_owns_connection")
 
-    def __init__(self, conn: Any) -> None:
+    def __init__(self, conn: Any, *, owns_connection: bool = False) -> None:
         self._conn = conn
         self._closed = False
+        self._owns_connection = owns_connection
 
     def _require_open(self) -> Any:
         if self._closed or self._conn is None:
@@ -243,9 +252,40 @@ class _PostgresConnectionProxy:
     def rollback(self) -> None:
         self._require_open().rollback()
 
+    def close(self) -> None:
+        if self._closed:
+            return
+        conn = self._conn
+        self._mark_closed()
+        if self._owns_connection and conn is not None:
+            conn.close()
+
+    def __enter__(self) -> "_PostgresConnectionProxy":
+        self._require_open()
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        if self._closed or self._conn is None:
+            return
+        try:
+            if exc_type is not None:
+                self._conn.rollback()
+            else:
+                self._conn.commit()
+        finally:
+            if self._owns_connection:
+                self.close()
+
     def _mark_closed(self) -> None:
         self._closed = True
         self._conn = None
+
+
+def _close_pg_pool(pool: Any) -> None:
+    try:
+        pool.close()
+    except Exception:
+        pass
 
 
 class PostgresDatabase:
@@ -282,6 +322,7 @@ class PostgresDatabase:
             max_size=self._max_size,
             open=True,
         )
+        self._finalizer = weakref.finalize(self, _close_pg_pool, self._pool)
 
     @contextmanager
     def connect(self) -> Iterator[_PostgresConnectionProxy]:
@@ -299,7 +340,10 @@ class PostgresDatabase:
     def open_connection(self) -> Any:
         import psycopg
 
-        return _PostgresConnectionProxy(psycopg.connect(self.dsn))
+        return _PostgresConnectionProxy(
+            psycopg.connect(self.dsn),
+            owns_connection=True,
+        )
 
     def pool_stats(self) -> Dict[str, int]:
         stats = self._pool.get_stats()
@@ -314,4 +358,4 @@ class PostgresDatabase:
         }
 
     def close(self) -> None:
-        self._pool.close()
+        self._finalizer()

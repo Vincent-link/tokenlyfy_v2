@@ -215,8 +215,21 @@ class LedgerRepository(Repository):
                     )
                 except (TypeError, ValueError):
                     normalized_block_time = None
+                is_postgres = getattr(conn, "dialect", "sqlite") == "postgresql"
+                if is_postgres:
+                    existing_fee_ver = (
+                        "CASE WHEN (CAST(wallet_activity_ledger.activity_json AS JSONB)->>'fee_evidence_version') ~ '^[0-9]+$' "
+                        "THEN (CAST(wallet_activity_ledger.activity_json AS JSONB)->>'fee_evidence_version')::INTEGER ELSE 0 END"
+                    )
+                    incoming_fee_ver = (
+                        "CASE WHEN (CAST(excluded.activity_json AS JSONB)->>'fee_evidence_version') ~ '^[0-9]+$' "
+                        "THEN (CAST(excluded.activity_json AS JSONB)->>'fee_evidence_version')::INTEGER ELSE 0 END"
+                    )
+                else:
+                    existing_fee_ver = "COALESCE(json_extract(wallet_activity_ledger.activity_json, '$.fee_evidence_version'), 0)"
+                    incoming_fee_ver = "COALESCE(json_extract(excluded.activity_json, '$.fee_evidence_version'), 0)"
                 conn.execute(
-                    """
+                    f"""
                     INSERT INTO wallet_activity_ledger (
                         chain, signature, user_id, wallet_address, block_time,
                         activity_json, enrichment_status, created_at, updated_at
@@ -228,8 +241,7 @@ class LedgerRepository(Repository):
                             WHEN wallet_activity_ledger.enrichment_status = 'enriched'
                                  AND excluded.enrichment_status = 'signature_only'
                             THEN wallet_activity_ledger.activity_json
-                            WHEN COALESCE(json_extract(wallet_activity_ledger.activity_json, '$.fee_evidence_version'), 0)
-                                 > COALESCE(json_extract(excluded.activity_json, '$.fee_evidence_version'), 0)
+                            WHEN {existing_fee_ver} > {incoming_fee_ver}
                             THEN wallet_activity_ledger.activity_json
                             ELSE excluded.activity_json
                         END,
@@ -333,7 +345,7 @@ class LedgerRepository(Repository):
                 ON CONFLICT(chain, user_id, wallet_address) DO UPDATE SET
                     newest_signature = COALESCE(excluded.newest_signature, wallet_activity_sync.newest_signature),
                     oldest_signature = CASE
-                        WHEN ?
+                        WHEN ? = 1
                              AND excluded.oldest_signature IS NOT NULL
                         THEN excluded.oldest_signature
                         WHEN excluded.oldest_block_time IS NOT NULL
@@ -343,7 +355,7 @@ class LedgerRepository(Repository):
                         ELSE wallet_activity_sync.oldest_signature
                     END,
                     oldest_block_time = CASE
-                        WHEN ?
+                        WHEN ? = 1
                              AND excluded.oldest_block_time IS NOT NULL
                         THEN excluded.oldest_block_time
                         WHEN excluded.oldest_block_time IS NOT NULL
@@ -352,7 +364,11 @@ class LedgerRepository(Repository):
                         THEN excluded.oldest_block_time
                         ELSE wallet_activity_sync.oldest_block_time
                     END,
-                    history_complete = MAX(wallet_activity_sync.history_complete, excluded.history_complete),
+                    history_complete = CASE
+                        WHEN excluded.history_complete > wallet_activity_sync.history_complete
+                        THEN excluded.history_complete
+                        ELSE wallet_activity_sync.history_complete
+                    END,
                     synced_count = excluded.synced_count,
                     last_error = excluded.last_error,
                     updated_at = excluded.updated_at

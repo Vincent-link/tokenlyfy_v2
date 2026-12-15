@@ -19,6 +19,7 @@ from .price_alerts import (
     price_alert_monitor_enabled,
 )
 from .trading_storage import TradingStorage
+from hello_agents.infrastructure.http_client import aclose_http_clients
 from hello_agents.solana_trading import JupiterClient, SolanaTradingService, TradeIntentStore
 
 logger = logging.getLogger(__name__)
@@ -96,6 +97,7 @@ async def reconcile_pending_trades(service: SolanaTradingService, *, limit: int 
         logger.warning("trade reconciliation skipped because reconciliation is disabled")
         return 0
     reconciled = 0
+    last_heartbeat = time.monotonic()
     for intent in await asyncio.to_thread(service.intents.list_reconcilable, limit=limit):
         # Re-read the environment before every replay. Operators can close a
         # switch while a batch is running without waiting for the next tick.
@@ -116,6 +118,13 @@ async def reconcile_pending_trades(service: SolanaTradingService, *, limit: int 
                 intent.get("request_id"),
                 type(exc).__name__,
             )
+        now_monotonic = time.monotonic()
+        if now_monotonic - last_heartbeat >= 10.0:
+            try:
+                touch_worker_heartbeat()
+            except OSError:
+                pass
+            last_heartbeat = now_monotonic
     return reconciled
 
 
@@ -201,6 +210,7 @@ async def run_worker() -> None:
                 task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
         await jupiter.aclose()
+        await aclose_http_clients()
         storage.close()
 
 

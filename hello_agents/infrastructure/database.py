@@ -54,6 +54,18 @@ def db_operational_errors() -> tuple[type[BaseException], ...]:
     return tuple(errors)
 
 
+def acquire_write_lock(conn: Any, *lock_keys: str) -> None:
+    """Serialize a read-modify-write critical section across SQLite and PostgreSQL."""
+    if getattr(conn, "dialect", "sqlite") == "postgresql":
+        for key in sorted({str(item) for item in lock_keys if item}):
+            conn.execute(
+                "SELECT pg_advisory_xact_lock(hashtextextended(CAST(? AS TEXT), 0))",
+                (key,),
+            )
+        return
+    conn.execute("BEGIN IMMEDIATE")
+
+
 def create_database(
     path: str | None = None,
     *,
@@ -78,6 +90,7 @@ def create_database(
 class _PooledConnectionProxy:
     """Short-lived checkout wrapper enforcing closed-after-exit semantics."""
 
+    dialect = "sqlite"
     __slots__ = ("_conn", "_closed", "_discard")
 
     def __init__(self, conn: sqlite3.Connection) -> None:
@@ -194,9 +207,18 @@ class SQLiteDatabase:
         )
         try:
             self._configure_connection(connection)
-            if not self._artifacts_secured:
-                secure_sqlite_artifacts(self.db_path)
-                self._artifacts_secured = True
+            should_secure = False
+            with self._pool_lock:
+                if not self._artifacts_secured:
+                    self._artifacts_secured = True
+                    should_secure = True
+            if should_secure:
+                try:
+                    secure_sqlite_artifacts(self.db_path)
+                except BaseException:
+                    with self._pool_lock:
+                        self._artifacts_secured = False
+                    raise
             return connection
         except BaseException:
             connection.close()

@@ -8,6 +8,21 @@ import os
 from threading import Lock
 from time import monotonic, time_ns
 from typing import Any, Deque, Dict, Protocol
+import uuid
+
+from hello_agents.observability.metrics import METRICS
+
+
+def _rate_limit_metric_bucket(key: str) -> str:
+    raw = str(key or "").strip()
+    if not raw:
+        return "unknown"
+    parts = raw.split(":")
+    if parts[0] == "expensive" and len(parts) >= 3:
+        return f"{parts[0]}:{parts[1]}:{parts[2]}"[:64]
+    if len(parts) >= 3 and parts[1] in {"user", "ip", "wallet", "address"}:
+        return f"{parts[0]}:{parts[1]}"[:64]
+    return parts[0][:64]
 
 
 class RateLimiter(Protocol):
@@ -24,15 +39,19 @@ async def allow_rate_limit(
     """Invoke a rate limiter without blocking the asyncio event loop."""
     allow_async = getattr(limiter, "allow_async", None)
     if callable(allow_async):
-        return bool(await allow_async(key, limit=limit, window_seconds=window_seconds))
-    return bool(
-        await asyncio.to_thread(
-            limiter.allow,
-            key,
-            limit=limit,
-            window_seconds=window_seconds,
+        allowed = bool(await allow_async(key, limit=limit, window_seconds=window_seconds))
+    else:
+        allowed = bool(
+            await asyncio.to_thread(
+                limiter.allow,
+                key,
+                limit=limit,
+                window_seconds=window_seconds,
+            )
         )
-    )
+    if not allowed:
+        METRICS.inc_rate_limit_rejection(_rate_limit_metric_bucket(key))
+    return allowed
 
 
 class SlidingWindowRateLimiter:
@@ -141,7 +160,7 @@ return 1
             return False
         now_ms = time_ns() // 1_000_000
         window_ms = max(1, int(window_seconds * 1000))
-        member = f"{now_ms}:{time_ns()}"
+        member = f"{now_ms}:{time_ns()}:{uuid.uuid4().hex[:8]}"
         redis_key = f"noa:rate-limit:{key}"
         try:
             result = self._script(
@@ -166,7 +185,7 @@ return 1
             )
         now_ms = time_ns() // 1_000_000
         window_ms = max(1, int(window_seconds * 1000))
-        member = f"{now_ms}:{time_ns()}"
+        member = f"{now_ms}:{time_ns()}:{uuid.uuid4().hex[:8]}"
         redis_key = f"noa:rate-limit:{key}"
         try:
             _, script = self._get_async_clients()

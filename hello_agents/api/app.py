@@ -202,6 +202,13 @@ def create_app():
     for db_error_cls in db_operational_errors():
         app.add_exception_handler(db_error_cls, _handle_database_error)
 
+    def _metric_path(request: Request, *, fallback: str = "__unmatched__") -> str:
+        route = request.scope.get("route")
+        route_path = getattr(route, "path", None)
+        if isinstance(route_path, str) and route_path:
+            return route_path
+        return fallback
+
     @app.middleware("http")
     async def set_request_context(request: Request, call_next):
         started_at = time.monotonic()
@@ -234,7 +241,7 @@ def create_app():
                 )
                 METRICS.observe_http_request(
                     method=request.method,
-                    path=request.url.path,
+                    path=_metric_path(request, fallback="__csrf_rejected__"),
                     status_code=403,
                     duration_seconds=time.monotonic() - started_at,
                 )
@@ -263,7 +270,7 @@ def create_app():
         finally:
             METRICS.observe_http_request(
                 method=request.method,
-                path=request.url.path,
+                path=_metric_path(request),
                 status_code=status_code,
                 duration_seconds=time.monotonic() - started_at,
             )

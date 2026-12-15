@@ -175,6 +175,27 @@ def build(services: ApplicationServices):
             return error_response
 
         cancelled = threading.Event()
+
+        async def _release_turn_safe() -> None:
+            try:
+                await asyncio.to_thread(
+                    chat_turns.release, prepared.session_id, prepared.turn_token
+                )
+            except Exception as exc:
+                diagnostics_module._log_safe_failure("chat_turn_release_failed", exc)
+
+        async def _cleanup_empty_session_safe() -> None:
+            if not prepared.created_session:
+                return
+            try:
+                await asyncio.to_thread(
+                    _storage.delete_session_if_empty,
+                    prepared.session_id,
+                    prepared.user_id,
+                )
+            except Exception as exc:
+                diagnostics_module._log_safe_failure("chat_empty_session_cleanup_failed", exc)
+
         try:
             result = await asyncio.wait_for(
                 _execute_chat_turn(
@@ -192,12 +213,7 @@ def build(services: ApplicationServices):
                 "chat_turn_deadline_exceeded deadline_seconds=%s",
                 chat_runtime.deadline_seconds,
             )
-            if prepared.created_session:
-                await asyncio.to_thread(
-                    _storage.delete_session_if_empty,
-                    prepared.session_id,
-                    prepared.user_id,
-                )
+            await _cleanup_empty_session_safe()
             public_error = chat_runtime_module.public_chat_error(exc)
             return JSONResponse(
                 status_code=504,
@@ -206,15 +222,18 @@ def build(services: ApplicationServices):
                     **{k: v for k, v in public_error.items() if k != "type"},
                 },
             )
+        except asyncio.CancelledError:
+            cancelled.set()
+            cleanup_task = asyncio.create_task(_cleanup_empty_session_safe())
+            try:
+                await asyncio.shield(cleanup_task)
+            except asyncio.CancelledError:
+                pass
+            raise
         except Exception as exc:
             cancelled.set()
             diagnostics_module._log_safe_failure("chat_turn_failed", exc)
-            if prepared.created_session:
-                await asyncio.to_thread(
-                    _storage.delete_session_if_empty,
-                    prepared.session_id,
-                    prepared.user_id,
-                )
+            await _cleanup_empty_session_safe()
             public_error = chat_runtime_module.public_chat_error(exc)
             return JSONResponse(
                 status_code=500,
@@ -224,9 +243,12 @@ def build(services: ApplicationServices):
                 },
             )
         finally:
-            await asyncio.to_thread(
-                chat_turns.release, prepared.session_id, prepared.turn_token
-            )
+            cancelled.set()
+            release_task = asyncio.create_task(_release_turn_safe())
+            try:
+                await asyncio.shield(release_task)
+            except asyncio.CancelledError:
+                pass
         return JSONResponse(content=result)
 
     @app.post(
@@ -246,8 +268,31 @@ def build(services: ApplicationServices):
             if not cancelled.is_set():
                 events.offer(event)
 
+        async def _release_turn_safe() -> None:
+            try:
+                await asyncio.to_thread(
+                    chat_turns.release, prepared.session_id, prepared.turn_token
+                )
+            except Exception as exc:
+                diagnostics_module._log_safe_failure("chat_turn_release_failed", exc)
+
+        async def _cleanup_empty_session_safe() -> None:
+            if not prepared.created_session:
+                return
+            try:
+                await asyncio.to_thread(
+                    _storage.delete_session_if_empty,
+                    prepared.session_id,
+                    prepared.user_id,
+                )
+            except Exception as exc:
+                diagnostics_module._log_safe_failure("chat_empty_session_cleanup_failed", exc)
+
         async def run_turn() -> None:
             try:
+                if await request.is_disconnected():
+                    cancelled.set()
+                    return
                 result = await asyncio.wait_for(
                     _execute_chat_turn(
                         user_id=prepared.user_id,
@@ -275,18 +320,28 @@ def build(services: ApplicationServices):
                 diagnostics_module._log_safe_failure("streaming_chat_turn_failed", exc)
                 events.close_with(chat_runtime_module.public_chat_error(exc))
             finally:
-                # Release before awaiting cleanup: a client closes its stream
-                # after `done`, which can cancel the cleanup await immediately.
-                chat_turns.release(prepared.session_id, prepared.turn_token)
+                # Offload lock release (which may call Redis) off the event loop
+                # and shield it so closing the client stream right after `done`
+                # cannot cancel lock cleanup.
+                release_task = asyncio.create_task(_release_turn_safe())
+                try:
+                    await asyncio.shield(release_task)
+                except asyncio.CancelledError:
+                    pass
                 if prepared.created_session:
-                    await asyncio.to_thread(
-                        _storage.delete_session_if_empty,
-                        prepared.session_id,
-                        prepared.user_id,
-                    )
+                    cleanup_task = asyncio.create_task(_cleanup_empty_session_safe())
+                    try:
+                        await asyncio.shield(cleanup_task)
+                    except asyncio.CancelledError:
+                        pass
+
+        # Start the turn task immediately so even if the client disconnects
+        # before ASGI starts iterating `event_stream()`, `run_turn()` still
+        # executes its `finally:` block and releases `chat_turns`.
+        task = asyncio.create_task(run_turn())
 
         async def event_stream():
-            task = asyncio.create_task(run_turn())
+            completed_normally = False
             try:
                 while True:
                     try:
@@ -299,17 +354,18 @@ def build(services: ApplicationServices):
                         # by the frontend and are not persisted as analysis steps.
                         event = {
                             "type": "status",
-                            "text": "仍在查询链上数据并生成回答，请稍候",
+                            "message": "仍在查询链上数据并生成回答，请稍候",
                         }
                     yield json.dumps(event, ensure_ascii=False) + "\n"
                     if event.get("type") in {"done", "error"}:
+                        completed_normally = True
                         break
             except (asyncio.CancelledError, GeneratorExit):
                 cancelled.set()
                 task.cancel()
                 raise
             finally:
-                if not task.done():
+                if not completed_normally and not task.done():
                     cancelled.set()
                     task.cancel()
                 try:

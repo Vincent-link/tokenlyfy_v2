@@ -4,9 +4,9 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
-import sqlite3
 from fastapi import APIRouter, BackgroundTasks as FastAPIBackgroundTasks, Request
 from fastapi.responses import JSONResponse
+from hello_agents.infrastructure.database import db_operational_errors
 import hello_agents.api.chat_runtime as chat_runtime_module
 import hello_agents.api.configuration as configuration_module
 import hello_agents.api.services.wallet as wallet_service
@@ -49,6 +49,10 @@ def build(services: ApplicationServices):
             body = await req.json()
         except Exception:
             body = {}
+        if not isinstance(body, dict):
+            return JSONResponse(
+                status_code=400, content={"ok": False, "error": "请求格式无效"}
+            )
         address = str(body.get("address") or "")
         origin = str(body.get("origin") or "")
         addr = (address or "").strip()
@@ -119,7 +123,7 @@ def build(services: ApplicationServices):
                 timeout_seconds=auth_lookup_timeout_seconds,
                 touch=True,
             )
-        except (TimeoutError, sqlite3.Error, OSError) as exc:
+        except (TimeoutError, OSError, *db_operational_errors()) as exc:
             logger.warning(
                 "wallet_auth_session_unavailable exception_type=%s trace_id=%s",
                 type(exc).__name__,
@@ -185,6 +189,10 @@ def build(services: ApplicationServices):
             body = await req.json()
         except Exception:
             body = {}
+        if not isinstance(body, dict):
+            return JSONResponse(
+                status_code=400, content={"ok": False, "error": "请求格式无效"}
+            )
         connections = wallet_service._connections_from_body(body)
         if not connections:
             return JSONResponse(

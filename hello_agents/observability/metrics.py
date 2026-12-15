@@ -13,6 +13,8 @@ _UUID_SEGMENT_RE = re.compile(
 _BASE58_SEGMENT_RE = re.compile(r"/[1-9A-HJ-NP-Za-km-z]{32,64}(?=/|$)")
 _INT_SEGMENT_RE = re.compile(r"/\d+(?=/|$)")
 _DURATION_BUCKETS: Tuple[float, ...] = (0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 15.0, 60.0)
+_MAX_HTTP_PATHS = 256
+_MAX_RATE_LIMIT_BUCKETS = 128
 
 
 def normalize_metric_path(path: str) -> str:
@@ -37,6 +39,7 @@ class MetricsRegistry:
         self._http_duration_buckets: Dict[Tuple[str, str, float], int] = defaultdict(int)
         self._http_duration_sum: Dict[Tuple[str, str], float] = defaultdict(float)
         self._http_duration_count: Dict[Tuple[str, str], int] = defaultdict(int)
+        self._known_paths: set[str] = set()
         self._rate_limit_rejected: Dict[str, int] = defaultdict(int)
         self._chat_ttft_sum: Dict[str, float] = defaultdict(float)
         self._chat_ttft_count: Dict[str, int] = defaultdict(int)
@@ -54,6 +57,11 @@ class MetricsRegistry:
         status_label = str(int(status_code))
         duration = max(0.0, float(duration_seconds))
         with self._lock:
+            if norm_path not in self._known_paths:
+                if len(self._known_paths) >= _MAX_HTTP_PATHS:
+                    norm_path = "__other__"
+                else:
+                    self._known_paths.add(norm_path)
             self._http_requests[(norm_method, norm_path, status_label)] += 1
             self._http_duration_sum[(norm_method, norm_path)] += duration
             self._http_duration_count[(norm_method, norm_path)] += 1
@@ -64,6 +72,8 @@ class MetricsRegistry:
     def inc_rate_limit_rejection(self, bucket: str) -> None:
         key = str(bucket or "unknown")[:64]
         with self._lock:
+            if key not in self._rate_limit_rejected and len(self._rate_limit_rejected) >= _MAX_RATE_LIMIT_BUCKETS:
+                key = "__other__"
             self._rate_limit_rejected[key] += 1
 
     def observe_chat_ttft(self, stream_mode: str, seconds: float) -> None:
@@ -116,15 +126,18 @@ class MetricsRegistry:
                     f'noa_rate_limit_rejected_total{{bucket="{_escape_label(bucket)}"}} {count}'
                 )
 
-            lines.append("# HELP noa_chat_ttft_seconds_sum Cumulative chat time-to-first-token.")
+            lines.append("# HELP noa_chat_ttft_seconds_sum Cumulative chat time-to-first-token in seconds.")
             lines.append("# TYPE noa_chat_ttft_seconds_sum counter")
             for mode, total_sum in sorted(self._chat_ttft_sum.items()):
                 lines.append(
                     f'noa_chat_ttft_seconds_sum{{stream_mode="{_escape_label(mode)}"}} {total_sum:.6f}'
                 )
+
+            lines.append("# HELP noa_chat_ttft_seconds_count Total chat turns with recorded time-to-first-token.")
+            lines.append("# TYPE noa_chat_ttft_seconds_count counter")
+            for mode, total_count in sorted(self._chat_ttft_count.items()):
                 lines.append(
-                    f'noa_chat_ttft_seconds_count{{stream_mode="{_escape_label(mode)}"}} '
-                    f"{self._chat_ttft_count.get(mode, 0)}"
+                    f'noa_chat_ttft_seconds_count{{stream_mode="{_escape_label(mode)}"}} {total_count}'
                 )
 
         if db_pool_stats:

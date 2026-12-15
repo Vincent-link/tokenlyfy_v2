@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { useAuthContext } from '../context/TradingContext';
 import { useWeb3Login } from '../hooks/useWeb3Login';
@@ -13,9 +13,12 @@ function safeRedirectPath(raw: string | null): string {
 export function LoginPage() {
   const navigate = useNavigate();
   const location = useLocation();
-  const draft = location.state as { draftMessage?: string; selected_assets?: unknown } | null;
-  const returnState = draft && typeof draft.draftMessage === 'string'
-    ? { draftMessage: draft.draftMessage, selected_assets: normalizeChatAssets(draft.selected_assets) } : undefined;
+  const returnState = useMemo(() => {
+    const draft = location.state as { draftMessage?: string; selected_assets?: unknown } | null;
+    return draft && typeof draft.draftMessage === 'string'
+      ? { draftMessage: draft.draftMessage, selected_assets: normalizeChatAssets(draft.selected_assets) }
+      : undefined;
+  }, [location.state]);
   const [params] = useSearchParams();
   const from = safeRedirectPath(params.get('from'));
   const { isLoggedIn, authReady, authError, retryAuth, authNotice, clearAuthNotice, onWeb3Login } = useAuthContext();
@@ -40,7 +43,7 @@ export function LoginPage() {
     if (authReady && isLoggedIn) {
       navigate(from, { replace: true, state: returnState });
     }
-  }, [authReady, isLoggedIn, from, navigate, location.state]);
+  }, [authReady, isLoggedIn, from, navigate, returnState]);
 
   const handleWalletLogin = async (walletName?: string) => {
     setActiveWallet(walletName ?? null);

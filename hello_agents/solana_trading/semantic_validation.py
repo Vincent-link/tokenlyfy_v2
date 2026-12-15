@@ -62,12 +62,21 @@ DEX_VARIANTS = {
 SUPPORTED_DEX_LABELS = frozenset(row[0] for row in DEX_VARIANTS.values())
 
 
+def supported_dex_labels() -> frozenset[str]:
+    """Return active DEX labels, including opt-in extended variants when enabled."""
+    if rust_accelerator.extended_dex_variants_enabled():
+        return SUPPORTED_DEX_LABELS | frozenset(
+            row[0] for row in rust_accelerator.EXTENDED_DEX_VARIANTS.values()
+        )
+    return SUPPORTED_DEX_LABELS
+
+
 def _require_supported_variant(condition: bool, row: dict) -> None:
     if condition:
         return
     details = {"route_reason": "dex_variant"}
     label = (row.get("swapInfo") or {}).get("label")
-    if isinstance(label, str) and label in SUPPORTED_DEX_LABELS:
+    if isinstance(label, str) and label in supported_dex_labels():
         # An API label is only a hint for excluding a route on a fresh quote.
         # It never authorizes an unknown instruction. Kept out of public errors.
         details["unsupported_dex"] = label

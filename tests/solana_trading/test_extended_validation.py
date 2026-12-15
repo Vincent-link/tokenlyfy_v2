@@ -180,7 +180,8 @@ class NativeFixture:
             post[0]+=post[self.keys.index(self.native)];post[self.keys.index(self.native)]=0
         before_rows=[];after_rows=[]
         for key,(mint,owner,_,program) in self.token_specs.items():
-            def row(amount):return {'accountIndex':self.keys.index(key),'mint':mint,'owner':owner,'programId':program,'uiTokenAmount':{'amount':str(amount)}}
+            def row(amount, *, _key=key, _mint=mint, _owner=owner, _program=program):
+                return {'accountIndex':self.keys.index(_key),'mint':_mint,'owner':_owner,'programId':_program,'uiTokenAmount':{'amount':str(amount)}}
             if key not in self.created:before_rows.append(row(before[key]))
             if key!=self.native:
                 after_rows.append(row(amounts[key]));snapshots[key]=token_account(mint,owner,amounts[key],program)

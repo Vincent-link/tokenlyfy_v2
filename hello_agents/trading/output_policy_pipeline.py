@@ -107,6 +107,7 @@ class LiveLineContractFilter:
         self._allow_trade_guidance = allow_trade_guidance
         self._disabled = False
         self._has_non_empty_emitted = False
+        self._pending_cr = False
         self._buffer = ""
         self._pending_sep = ""
         self._emitted_parts: List[str] = []
@@ -130,6 +131,8 @@ class LiveLineContractFilter:
     def _is_line_safe_to_stream(self, line: str) -> bool:
         if not self._has_non_empty_emitted and line != line.lstrip():
             return False
+        if line != line.rstrip():
+            return False
         if chat_ui_patterns._INLINE_ACTION_HEADING.fullmatch(line):
             return False
         if _RENUMBERABLE_FEE_LINE.match(line):
@@ -150,6 +153,14 @@ class LiveLineContractFilter:
     def push(self, delta: str) -> str:
         if self._disabled or not delta:
             return ""
+        if self._pending_cr:
+            if delta.startswith("\n"):
+                delta = delta[1:]
+            self._buffer += "\n"
+            self._pending_cr = False
+        if delta.endswith("\r"):
+            self._pending_cr = True
+            delta = delta[:-1]
         normalized = delta.replace("\r\n", "\n").replace("\r", "\n")
         self._buffer += normalized
         ready: List[str] = []
@@ -157,7 +168,10 @@ class LiveLineContractFilter:
             line, self._buffer = self._buffer.split("\n", 1)
             if not line.strip():
                 if self._has_non_empty_emitted:
-                    self._pending_sep += line + "\n"
+                    if line != "" or len(self._pending_sep) >= 2:
+                        self._disabled = True
+                        break
+                    self._pending_sep += "\n"
                 continue
             if not self._is_line_safe_to_stream(line):
                 self._disabled = True

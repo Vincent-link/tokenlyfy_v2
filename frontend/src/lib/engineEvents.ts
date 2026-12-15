@@ -53,11 +53,12 @@ export function appendEngineEvent(previous: EngineEvent[], raw: unknown): Engine
 }
 
 export function engineProgressSteps(steps: string[], events: EngineEvent[]): string[] {
+  const safeSteps = steps.filter((step): step is string => typeof step === 'string' && step.trim().length > 0);
   const tools = new Map<string, EngineEvent>();
   for (const event of events) {
     if (event.call_id) tools.set(event.call_id, event);
   }
-  if (!tools.size) return steps;
+  if (!tools.size) return safeSteps;
   const finished = events.some((event) => terminal(event.type));
   const toolSteps = [...tools.values()].map((event) => {
     const label = TOOL_LABELS[event.tool_name ?? ''] ?? '受限工具';
@@ -68,7 +69,7 @@ export function engineProgressSteps(steps: string[], events: EngineEvent[]): str
   const prefixes = new Set(toolSteps.map((step) => step.split(' · ')[0]));
   const result: string[] = [];
   const inserted = new Set<string>();
-  for (const step of steps) {
+  for (const step of safeSteps) {
     const prefix = step.split(' · ')[0];
     if (!prefixes.has(prefix)) result.push(step);
     else if (!inserted.has(prefix)) {

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import struct
 import time
 
@@ -24,11 +25,19 @@ from hello_agents.solana_trading.semantic_validation import (
 
 
 def test_native_rust_verifier_is_loaded():
-    assert rust_accelerator.NATIVE_RUST_AVAILABLE is True
+    require_native = os.getenv("REQUIRE_NATIVE_RUST", "0").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+    }
     info = rust_accelerator.backend_info()
-    assert info["engine"] == "rust"
     assert info["baseline_dex_variants"] == 7
     assert info["extended_dex_variants"] == 6
+    if require_native or rust_accelerator.NATIVE_RUST_AVAILABLE:
+        assert rust_accelerator.NATIVE_RUST_AVAILABLE is True
+        assert info["engine"] == "rust"
+    else:
+        assert info["engine"] == "python"
 
 
 def test_token2022_tlv_rust_and_python_parity():

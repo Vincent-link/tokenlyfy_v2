@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 import base58
 from nacl.exceptions import BadSignatureError
 from nacl.signing import VerifyKey
+from hello_agents.infrastructure.database import acquire_write_lock
 
 NONCE_TTL_MINUTES = int(os.getenv("WALLET_AUTH_NONCE_TTL_MINUTES", "10"))
 SESSION_TTL_DAYS = int(os.getenv("WALLET_AUTH_SESSION_TTL_DAYS", "7"))
@@ -103,43 +104,52 @@ class WalletAuthStore:
 
     def _init_schema(self) -> None:
         with self._s.connect() as conn:
-            conn.executescript(
-                """
-                CREATE TABLE IF NOT EXISTS wallet_auth_nonces (
-                    address TEXT PRIMARY KEY,
-                    nonce TEXT NOT NULL,
-                    message TEXT NOT NULL,
-                    expires_at TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS wallet_auth_sessions (
-                    token TEXT PRIMARY KEY,
-                    user_id TEXT NOT NULL,
-                    address TEXT NOT NULL,
-                    created_at TEXT NOT NULL,
-                    last_seen_at TEXT,
-                    expires_at TEXT NOT NULL
-                );
-                CREATE INDEX IF NOT EXISTS idx_wallet_auth_sessions_user ON wallet_auth_sessions(user_id);
-                CREATE TABLE IF NOT EXISTS wallet_auth_challenges (
-                    challenge_id TEXT PRIMARY KEY,
-                    address TEXT NOT NULL,
-                    nonce TEXT NOT NULL,
-                    message TEXT NOT NULL,
-                    sign_in_input TEXT NOT NULL,
-                    origin TEXT NOT NULL,
-                    expires_at TEXT NOT NULL,
-                    created_at TEXT NOT NULL
-                );
-                CREATE INDEX IF NOT EXISTS idx_wallet_auth_challenges_address
-                    ON wallet_auth_challenges(address, created_at);
-                """
-            )
-            session_columns = {
-                str(row["name"])
-                for row in conn.execute("PRAGMA table_info(wallet_auth_sessions)").fetchall()
+            is_postgres = getattr(conn, "dialect", "sqlite") == "postgresql"
+            skip_ddl = is_postgres and os.getenv("SKIP_RUNTIME_SCHEMA_INIT", "").strip().lower() in {
+                "1",
+                "true",
+                "yes",
             }
-            if "last_seen_at" not in session_columns:
-                conn.execute("ALTER TABLE wallet_auth_sessions ADD COLUMN last_seen_at TEXT")
+            if is_postgres and not skip_ddl:
+                acquire_write_lock(conn, "schema:init")
+            if not skip_ddl:
+                conn.executescript(
+                    """
+                    CREATE TABLE IF NOT EXISTS wallet_auth_nonces (
+                        address TEXT PRIMARY KEY,
+                        nonce TEXT NOT NULL,
+                        message TEXT NOT NULL,
+                        expires_at TEXT NOT NULL
+                    );
+                    CREATE TABLE IF NOT EXISTS wallet_auth_sessions (
+                        token TEXT PRIMARY KEY,
+                        user_id TEXT NOT NULL,
+                        address TEXT NOT NULL,
+                        created_at TEXT NOT NULL,
+                        last_seen_at TEXT,
+                        expires_at TEXT NOT NULL
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_wallet_auth_sessions_user ON wallet_auth_sessions(user_id);
+                    CREATE TABLE IF NOT EXISTS wallet_auth_challenges (
+                        challenge_id TEXT PRIMARY KEY,
+                        address TEXT NOT NULL,
+                        nonce TEXT NOT NULL,
+                        message TEXT NOT NULL,
+                        sign_in_input TEXT NOT NULL,
+                        origin TEXT NOT NULL,
+                        expires_at TEXT NOT NULL,
+                        created_at TEXT NOT NULL
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_wallet_auth_challenges_address
+                        ON wallet_auth_challenges(address, created_at);
+                    """
+                )
+                session_columns = {
+                    str(row["name"])
+                    for row in conn.execute("PRAGMA table_info(wallet_auth_sessions)").fetchall()
+                }
+                if "last_seen_at" not in session_columns:
+                    conn.execute("ALTER TABLE wallet_auth_sessions ADD COLUMN last_seen_at TEXT")
             # 已存在的登录会话在升级后获得一个完整闲置周期，避免部署瞬间批量退出。
             conn.execute(
                 "UPDATE wallet_auth_sessions SET last_seen_at = ? WHERE last_seen_at IS NULL",

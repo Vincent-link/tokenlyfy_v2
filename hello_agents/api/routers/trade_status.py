@@ -45,6 +45,10 @@ def build(services: ApplicationServices):
             body = await req.json()
         except Exception:
             body = {}
+        if not isinstance(body, dict):
+            return JSONResponse(
+                status_code=400, content={"ok": False, "error": "请求格式无效"}
+            )
         auth_session, auth_error = await authenticate_request(req.headers, auth_store)
         if auth_error is not None:
             return auth_error

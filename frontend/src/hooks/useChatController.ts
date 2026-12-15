@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import {
   postSwapSuggestions,
@@ -111,11 +111,20 @@ export function useChatController() {
   const tradeViewScope = `${userId || ''}:${sessionId || ''}`;
   const tradeViewScopeRef = useRef(tradeViewScope);
   tradeViewScopeRef.current = tradeViewScope;
-  const tradeStatuses = latestTradeStatuses(messages);
-  const statusCardIndexes = tradeStatusCardIndexes(messages);
-  const effectiveTradeStatus = (message: Message) => message.trade_status?.request_id
-    ? tradeStatuses.get(message.trade_status.request_id) ?? message.trade_status : message.trade_status;
-  const unresolvedTrade = messages.map(effectiveTradeStatus).find(isUnresolvedSwapStatus);
+  const tradeStatuses = useMemo(() => latestTradeStatuses(messages), [messages]);
+  const statusCardIndexes = useMemo(() => tradeStatusCardIndexes(messages), [messages]);
+  const effectiveTradeStatus = useCallback(
+    (message: Message) => (
+      message.trade_status?.request_id
+        ? tradeStatuses.get(message.trade_status.request_id) ?? message.trade_status
+        : message.trade_status
+    ),
+    [tradeStatuses],
+  );
+  const unresolvedTrade = useMemo(
+    () => messages.map(effectiveTradeStatus).find(isUnresolvedSwapStatus),
+    [messages, effectiveTradeStatus],
+  );
   const updateTradeStatus = (sourceIndex: number, status: ChatTradeStatusPayload) => {
     if (tradeViewScopeRef.current !== tradeViewScope) return;
     const sourceKey = messages[sourceIndex] ? messageRenderKey(messages[sourceIndex], sourceIndex) : undefined;
@@ -476,10 +485,12 @@ export function useChatController() {
         || controller.signal.aborted
       ) return;
       if (event.type === 'status') {
-        if (!liveProgressStepsRef.current.includes(event.message)) {
-          liveProgressStepsRef.current = [...liveProgressStepsRef.current, event.message];
+        const message = typeof event.message === 'string' ? event.message.trim() : '';
+        if (!message) return;
+        if (!liveProgressStepsRef.current.includes(message)) {
+          liveProgressStepsRef.current = [...liveProgressStepsRef.current, message];
         }
-        setProgressSteps((previous) => previous.includes(event.message) ? previous : [...previous, event.message]);
+        setProgressSteps((previous) => previous.includes(message) ? previous : [...previous, message]);
       } else if (event.type === 'engine_event') {
         liveEngineEventsRef.current = appendEngineEvent(liveEngineEventsRef.current, event.event);
         setEngineEvents((previous) => appendEngineEvent(previous, event.event));

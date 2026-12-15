@@ -93,6 +93,7 @@ async def run_agent_chat(
             future.cancel()
 
     stream_mode = "non_stream"
+    assistant: Any = None
     try:
         assistant = trading_module.create_trading_assistant(
             use_reasoning=intent.use_reasoning,
@@ -217,6 +218,17 @@ async def run_agent_chat(
         raise RuntimeError(configuration_module._friendly_llm_error(exc)) from exc
     finally:
         engine_sink_open = False
+        llm_client = getattr(assistant, "llm", None) if assistant is not None else None
+        if llm_client is not None:
+            aclose_fn = getattr(llm_client, "aclose", None)
+            close_fn = getattr(llm_client, "close", None)
+            try:
+                if callable(aclose_fn):
+                    await aclose_fn()
+                elif callable(close_fn):
+                    close_fn()
+            except Exception:
+                pass
 
     if cancel_check and cancel_check():
         # Cancellation never proceeds to action generation or persistence.
@@ -293,19 +305,23 @@ async def run_agent_chat(
     else:
         stream_mode = "provider_native"
 
+    already_emitted = live_filter.emitted_text
     if short_circuited:
         delivery_mode = "deterministic_shortcut"
     elif on_event is None:
         delivery_mode = "non_stream"
     elif live_filter.has_emitted:
-        delivery_mode = "live_stream"
+        delivery_mode = (
+            "live_stream"
+            if reply.startswith(already_emitted)
+            else "live_stream_reconciled"
+        )
     else:
         delivery_mode = "buffered_verified"
 
     if on_event is not None and reply:
         # 已实时校验发出的前缀不再重复发送；剩余未发尾部按块补齐，确保
         # 浏览器拼接的全部 answer_delta 与 done.response.reply 严格一致。
-        already_emitted = live_filter.emitted_text
         if already_emitted and reply.startswith(already_emitted):
             remaining = reply[len(already_emitted) :]
             for start in range(0, len(remaining), 320):

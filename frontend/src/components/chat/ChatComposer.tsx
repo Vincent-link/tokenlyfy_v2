@@ -53,7 +53,11 @@ export const ChatComposer = memo(function ChatComposer({ controller }: { control
           className="chat-input-main"
           value={input}
           onChange={(e) => handleChange(e.target.value)}
-          onKeyDown={(e) => e.key === 'Enter' && handleSubmit()}
+          onKeyDown={(e) => {
+            if (e.key !== 'Enter') return;
+            if (e.nativeEvent?.isComposing || e.keyCode === 229) return;
+            handleSubmit();
+          }}
           placeholder="加密货币让你困惑？让我们聊聊！"
           disabled={!authReady || loading || historyLoading}
         />
@@ -69,4 +73,10 @@ export const ChatComposer = memo(function ChatComposer({ controller }: { control
         </button>
       </div>
     </div></>);
-});
+}, (prev, next) => (
+  prev.controller.authReady === next.controller.authReady
+  && prev.controller.loading === next.controller.loading
+  && prev.controller.historyLoading === next.controller.historyLoading
+  && prev.controller.composerDraft === next.controller.composerDraft
+  && prev.controller.draftAssets === next.controller.draftAssets
+));

@@ -94,6 +94,21 @@ test('ChatComposer isolates typing state locally without triggering parent re-re
     assert.equal(parentStateMutations, 0, 'typing must not mutate parent controller state');
     assert.equal(view.find((n) => n.type === 'input').props.value, typed);
 
+    // IME composition Enter (CJK) must NOT submit prematurely
+    await view.act(() =>
+      view.find((n) => n.type === 'input').props.onKeyDown({
+        key: 'Enter',
+        nativeEvent: { isComposing: true },
+      }),
+    );
+    await view.act(() =>
+      view.find((n) => n.type === 'input').props.onKeyDown({
+        key: 'Enter',
+        keyCode: 229,
+      }),
+    );
+    assert.deepEqual(submitted, [], 'Enter during IME composition must not submit');
+
     // Pressing Enter submits the exact local input text
     await view.act(() => view.find((n) => n.type === 'input').props.onKeyDown({ key: 'Enter' }));
     assert.deepEqual(submitted, [{ text: typed, assets: [] }]);

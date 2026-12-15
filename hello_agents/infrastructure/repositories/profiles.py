@@ -8,7 +8,7 @@ from dataclasses import asdict
 from typing import Any, Optional
 from hello_agents.models.profile import UserProfile
 from hello_agents.infrastructure.paths import profile_directory as _profile_dir
-from hello_agents.infrastructure.database import Repository
+from hello_agents.infrastructure.database import Repository, acquire_write_lock
 
 logger = logging.getLogger(__name__)
 
@@ -162,7 +162,7 @@ class ProfilesRepository(Repository):
 
     def update_profile(self, user_id: str, **kwargs: Any) -> UserProfile:
         with self.connect() as conn:
-            conn.execute("BEGIN IMMEDIATE")
+            acquire_write_lock(conn, f"profile:{user_id}")
             row = conn.execute(
                 "SELECT * FROM user_profiles WHERE user_id = ?", (user_id,)
             ).fetchone()

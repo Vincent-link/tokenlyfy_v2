@@ -21,6 +21,7 @@ def _id_pk_type(dialect_name: str) -> str:
 def upgrade() -> None:
     dialect = op.get_bind().dialect.name
     msg_id_col = _id_pk_type(dialect)
+    int64_col = "BIGINT" if dialect == "postgresql" else "INTEGER"
 
     statements = [
         """
@@ -59,19 +60,19 @@ def upgrade() -> None:
         )
         """,
         "CREATE INDEX IF NOT EXISTS idx_chat_messages_session ON chat_messages(session_id)",
-        """
+        f"""
         CREATE TABLE IF NOT EXISTS session_summaries (
             session_id TEXT PRIMARY KEY,
             summary TEXT NOT NULL,
-            state_json TEXT NOT NULL DEFAULT '{}',
-            summarized_through_message_id INTEGER NOT NULL DEFAULT 0,
+            state_json TEXT NOT NULL DEFAULT '{{}}',
+            summarized_through_message_id {int64_col} NOT NULL DEFAULT 0,
             token_count INTEGER NOT NULL DEFAULT 0,
             version INTEGER NOT NULL DEFAULT 1,
             updated_at TEXT NOT NULL,
             FOREIGN KEY(session_id) REFERENCES chat_sessions(session_id)
         )
         """,
-        """
+        f"""
         CREATE TABLE IF NOT EXISTS user_memories (
             id TEXT PRIMARY KEY,
             owner_id TEXT NOT NULL,
@@ -79,11 +80,11 @@ def upgrade() -> None:
             memory_type TEXT NOT NULL,
             memory_key TEXT,
             content TEXT NOT NULL,
-            structured_value TEXT NOT NULL DEFAULT '{}',
+            structured_value TEXT NOT NULL DEFAULT '{{}}',
             asset_symbol TEXT,
             asset_mint TEXT,
             source_session_id TEXT,
-            source_message_id INTEGER,
+            source_message_id {int64_col},
             confidence REAL NOT NULL DEFAULT 1.0,
             importance REAL NOT NULL DEFAULT 0.5,
             status TEXT NOT NULL DEFAULT 'active',
@@ -131,13 +132,13 @@ def upgrade() -> None:
         )
         """,
         "CREATE INDEX IF NOT EXISTS idx_trade_attributions_user ON trade_attributions(user_id, wallet_address, created_at)",
-        """
+        f"""
         CREATE TABLE IF NOT EXISTS wallet_activity_ledger (
             chain TEXT NOT NULL DEFAULT 'solana',
             signature TEXT NOT NULL,
             user_id TEXT NOT NULL,
             wallet_address TEXT NOT NULL,
-            block_time INTEGER,
+            block_time {int64_col},
             activity_json TEXT NOT NULL,
             enrichment_status TEXT NOT NULL DEFAULT 'signature_only',
             created_at TEXT NOT NULL,
@@ -146,14 +147,14 @@ def upgrade() -> None:
         )
         """,
         "CREATE INDEX IF NOT EXISTS idx_wallet_activity_owner_time ON wallet_activity_ledger(user_id, wallet_address, block_time DESC)",
-        """
+        f"""
         CREATE TABLE IF NOT EXISTS wallet_activity_sync (
             chain TEXT NOT NULL DEFAULT 'solana',
             user_id TEXT NOT NULL,
             wallet_address TEXT NOT NULL,
             newest_signature TEXT,
             oldest_signature TEXT,
-            oldest_block_time INTEGER,
+            oldest_block_time {int64_col},
             history_complete INTEGER NOT NULL DEFAULT 0,
             synced_count INTEGER NOT NULL DEFAULT 0,
             last_error TEXT,
@@ -161,11 +162,11 @@ def upgrade() -> None:
             PRIMARY KEY(chain, user_id, wallet_address)
         )
         """,
-        """
+        f"""
         CREATE TABLE IF NOT EXISTS historical_sol_prices (
-            requested_at INTEGER PRIMARY KEY,
+            requested_at {int64_col} PRIMARY KEY,
             evidence_json TEXT,
-            checked_at INTEGER NOT NULL
+            checked_at {int64_col} NOT NULL
         )
         """,
         """

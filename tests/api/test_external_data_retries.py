@@ -76,7 +76,7 @@ def test_jupiter_read_retries_and_keeps_provider_identity(monkeypatch):
             raise httpx.ConnectError("temporary SSL failure")
         return _JupiterResponse()
 
-    monkeypatch.setattr("hello_agents.trading.tools.solana_assets.httpx.get", flaky_get)
+    monkeypatch.setattr("hello_agents.trading.tools.solana_assets.http_get", flaky_get)
     rows = DiscoverSolanaAssetsTool()._get("toporganicscore/1h", {"limit": 2})
     assert rows[0]["id"].startswith("So111")
     assert calls == 2
