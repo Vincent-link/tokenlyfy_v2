@@ -71,7 +71,7 @@ export function LoginPage() {
       </div>
 
       <div className="login-page-right">
-        <h2 className="login-form-title">Welcome</h2>
+        <h2 className="login-form-title">欢迎登录</h2>
         <p className="login-form-sub">使用 Solana 钱包签名登录（不发交易、不消耗 Gas）</p>
 
         {!authReady && <div className="login-session-notice" role="status">
@@ -110,7 +110,7 @@ export function LoginPage() {
                   ? `等待 ${adapter.name} 签名…`
                   : connectingWalletName === adapter.name
                     ? `连接 ${adapter.name}…`
-                    : `Connect ${adapter.name}`}
+                    : `连接 ${adapter.name}`}
               </button>
             ))}
           </div>
@@ -151,7 +151,7 @@ export function LoginPage() {
           </p>
         )}
 
-        <p className="login-form-divider">OR CONTINUE WITH</p>
+        <p className="login-form-divider">使用说明</p>
         <p className="login-form-note subtle small">
           当前仅支持 Solana，兼容 Phantom、Backpack 及 Wallet Standard 钱包。登录签名不是链上交易。
         </p>

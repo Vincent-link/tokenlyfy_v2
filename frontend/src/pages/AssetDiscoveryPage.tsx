@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import type { DiscoveryCandidate } from '../api/swap';
 import {
@@ -27,6 +27,8 @@ function money(value?: number | null): string {
 export function AssetDiscoveryPage() {
   const [category, setCategory] = useState<Category>('toporganicscore');
   const [selected, setSelected] = useState<DiscoveryCandidate | null>(null);
+  const [copiedMint, setCopiedMint] = useState<string | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
   const discoveryQuery = useAssetDiscoveryQuery(category, 12);
   const items = discoveryQuery.data ?? [];
   const loading = discoveryQuery.isLoading || discoveryQuery.isFetching;
@@ -41,6 +43,7 @@ export function AssetDiscoveryPage() {
   }, [category]);
 
   useEffect(() => {
+    setCopiedMint(null);
     if (!selected) return;
     const closeOnEscape = (event: KeyboardEvent) => {
       if (event.key === 'Escape') setSelected(null);
@@ -48,6 +51,26 @@ export function AssetDiscoveryPage() {
     window.addEventListener('keydown', closeOnEscape);
     return () => window.removeEventListener('keydown', closeOnEscape);
   }, [selected]);
+
+  useEffect(() => () => {
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+    }
+  }, []);
+
+  const copyMint = async (mint: string) => {
+    try {
+      await navigator.clipboard.writeText(mint);
+      setCopiedMint(mint);
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => {
+        setCopiedMint(null);
+        copyTimerRef.current = null;
+      }, 1800);
+    } catch {
+      /* ignore */
+    }
+  };
 
   return (
     <section className="asset-discovery-page">
@@ -206,7 +229,12 @@ export function AssetDiscoveryPage() {
             <div className="asset-detail-mint">
               <span>Mint</span>
               <code>{selected.token.mint}</code>
-              <button type="button" onClick={() => void navigator.clipboard.writeText(selected.token.mint)}>复制</button>
+              <button
+                type="button"
+                onClick={() => void copyMint(selected.token.mint)}
+              >
+                {copiedMint === selected.token.mint ? '已复制' : '复制'}
+              </button>
             </div>
 
             <div className="asset-detail-actions">

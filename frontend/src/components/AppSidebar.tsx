@@ -8,6 +8,11 @@ const nav = [
   { to: '/alerts', label: '价格提醒', end: false, icon: '♢', requireLogin: true },
 ];
 
+const SOCIAL_LINKS = [
+  { href: import.meta.env.VITE_SOCIAL_X_URL?.trim(), label: 'X', icon: '𝕏' },
+  { href: import.meta.env.VITE_SOCIAL_TELEGRAM_URL?.trim(), label: 'Telegram', icon: '✈' },
+].filter((item): item is { href: string; label: string; icon: string } => Boolean(item.href));
+
 interface AppSidebarProps {
   mobileOpen?: boolean;
   onCloseMobile?: () => void;
@@ -95,20 +100,22 @@ export function AppSidebar({ mobileOpen = false, onCloseMobile }: AppSidebarProp
       {/* 固定在左侧：历史列表独立滚动 */}
       <SidebarHistory onSelectSession={onCloseMobile} />
 
-      <div className="sidebar-footer">
-        <a href="https://twitter.com" target="_blank" rel="noreferrer noopener" className="sidebar-social" aria-label="X">
-          𝕏
-        </a>
-        <a
-          href="https://telegram.org"
-          target="_blank"
-          rel="noreferrer noopener"
-          className="sidebar-social"
-          aria-label="Telegram"
-        >
-          ✈
-        </a>
-      </div>
+      {SOCIAL_LINKS.length > 0 && (
+        <div className="sidebar-footer">
+          {SOCIAL_LINKS.map((item) => (
+            <a
+              key={item.label}
+              href={item.href}
+              target="_blank"
+              rel="noreferrer noopener"
+              className="sidebar-social"
+              aria-label={item.label}
+            >
+              {item.icon}
+            </a>
+          ))}
+        </div>
+      )}
     </aside>
   );
 }

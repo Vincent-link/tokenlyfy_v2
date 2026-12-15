@@ -65,12 +65,30 @@ test('ChatComposer isolates typing state locally without triggering parent re-re
   );
 
   try {
+    assert.equal(
+      view.find((n) => n.type === 'button')?.props.disabled,
+      true,
+      'send button must be disabled when input is empty',
+    );
+    await view.act(() =>
+      view.find((n) => n.type === 'input').props.onChange({ target: { value: '   ' } }),
+    );
+    assert.equal(
+      view.find((n) => n.type === 'button')?.props.disabled,
+      true,
+      'send button must remain disabled for whitespace-only input',
+    );
     const typed = '帮我检查 SOL 和 USDC 的最新报价与滑点风险';
     for (let i = 1; i <= typed.length; i += 1) {
       const input = view.find((n) => n.type === 'input');
       assert.ok(input, 'expected composer input element');
       await view.act(() => input.props.onChange({ target: { value: typed.slice(0, i) } }));
     }
+    assert.equal(
+      view.find((n) => n.type === 'button')?.props.disabled,
+      false,
+      'send button must be enabled when non-empty text is present',
+    );
 
     assert.equal(composerInputRef.current, typed);
     assert.equal(parentStateMutations, 0, 'typing must not mutate parent controller state');

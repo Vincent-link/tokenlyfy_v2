@@ -441,7 +441,9 @@ export function useChatController() {
     if (!authReady || !text || loading || historyLoading || abortControllerRef.current !== null) return;
     const assets = normalizeChatAssets(overrideText !== undefined ? selectedAssets : draftAssets);
     if (!userId) {
-      navigate('/login?from=/chat', { state: { draftMessage: text, selected_assets: assets } });
+      navigate(`/login?from=${encodeURIComponent('/chat')}`, {
+        state: { draftMessage: text, selected_assets: assets },
+      });
       return;
     }
     setHistoryLoadError(null);
@@ -534,12 +536,12 @@ export function useChatController() {
       }
       const msg = friendlyChatError(error);
       if (error instanceof ApiError && error.status === 401) {
-        navigate('/login?from=/chat');
+        navigate(`/login?from=${encodeURIComponent('/chat')}`);
         setMessages((prev) => [
           ...prev,
           {
             role: 'assistant',
-            content: '需要 Solana 钱包签名登录后才能继续对话。请点击右上角 Login 完成登录。',
+            content: '需要 Solana 钱包签名登录后才能继续对话。请点击右上角「登录」完成签名。',
           },
         ]);
       } else {

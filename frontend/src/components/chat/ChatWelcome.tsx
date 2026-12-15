@@ -20,7 +20,7 @@ export function ChatWelcome({ controller }: { controller: ChatController }) {
         <p className="chat-home-sub">
           {userId
             ? recommendationPresentation.subtitle
-            : '用日常语言查看持仓、检查风险、获取兑换报价。连接钱包后开始探索。'}
+            : '用日常语言查看持仓、检查风险、获取兑换报价。点击示例或提问将引导先完成 Solana 钱包签名登录。'}
         </p>
       </div>
 
@@ -34,7 +34,11 @@ export function ChatWelcome({ controller }: { controller: ChatController }) {
                   type="button"
                   className="prompt-list-item"
                   disabled={loading}
-                  onClick={() => navigate('/login?from=/chat')}
+                  onClick={() =>
+                    navigate(`/login?from=${encodeURIComponent('/chat')}`, {
+                      state: { draftMessage: text },
+                    })
+                  }
                 >
                   {text}
                 </button>

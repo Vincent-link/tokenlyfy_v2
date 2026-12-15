@@ -176,7 +176,7 @@ test('E2E Flow 1: protected route redirect and SIWS wallet standard login', asyn
   await page.goto('/portfolio');
   await expect(page).toHaveURL(/\/login\?from=%2Fportfolio/);
 
-  const connectBtn = page.getByRole('button', { name: /Connect MockPhantom/i });
+  const connectBtn = page.getByRole('button', { name: /(?:连接|Connect) MockPhantom/i });
   await expect(connectBtn).toBeVisible();
   await connectBtn.click();
 
@@ -432,5 +432,5 @@ test('E2E Flow 3: React Query caching across Discover tabs, Alerts mutation sync
   // 3. Logout clears session and displays Login button
   await page.getByRole('button', { name: '退出' }).click();
   expect(logoutCalled).toBe(true);
-  await expect(page.getByRole('button', { name: 'Login' })).toBeVisible();
+  await expect(page.getByRole('button', { name: /^(?:登录|Login)$/ })).toBeVisible();
 });

@@ -147,7 +147,7 @@ export function UnifiedWalletBar() {
         className="btn-primary-sm topbar-login-btn"
         onClick={() => navigate(`/login?from=${encodeURIComponent(location.pathname + location.search)}`)}
       >
-        Login
+        登录
       </button>
     </div>
   );

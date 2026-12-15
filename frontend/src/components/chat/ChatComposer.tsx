@@ -54,13 +54,13 @@ export const ChatComposer = memo(function ChatComposer({ controller }: { control
           value={input}
           onChange={(e) => handleChange(e.target.value)}
           onKeyDown={(e) => e.key === 'Enter' && handleSubmit()}
-          placeholder="加密货币让您困惑？让我们聊聊！"
+          placeholder="加密货币让你困惑？让我们聊聊！"
           disabled={!authReady || loading || historyLoading}
         />
         <button
           type="button"
           className={`chat-send-fab${loading ? ' is-stop' : ''}`}
-          disabled={!authReady || historyLoading}
+          disabled={!authReady || historyLoading || (!loading && !input.trim())}
           onClick={() => loading
             ? abortControllerRef.current?.abort(new ApiRequestAbortedError('manual'))
             : handleSubmit()}
