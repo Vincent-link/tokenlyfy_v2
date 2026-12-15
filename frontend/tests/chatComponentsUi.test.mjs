@@ -236,3 +236,50 @@ test('AssistantMessageContent adds .has-many for >=2 actions, omits it for 1 act
     view.unmount();
   }
 });
+
+test('DepositModal exposes aria-labelledby and closes on Escape key', async () => {
+  const listeners = new Map();
+  const browser = {
+    ...createBrowser(),
+    addEventListener: (event, fn) => listeners.set(event, fn),
+    removeEventListener: (event, fn) => {
+      if (listeners.get(event) === fn) listeners.delete(event);
+    },
+  };
+  let closed = 0;
+  const view = await componentHarness(
+    new URL('../src/components/DepositModal.tsx', import.meta.url),
+    'DepositModal',
+    {
+      './DepositQrCode': {
+        DepositQrCode: ({ address }) => ({ type: 'svg', props: { 'data-address': address } }),
+      },
+    },
+    {
+      open: true,
+      address: 'BVfrinx3kgmjse2duShfVQq1nTNcyfQwTrWhAQGTAdJL',
+      chainLabel: 'Solana',
+      onClose: () => { closed += 1; },
+    },
+    browser,
+    [],
+  );
+  try {
+    const dialog = view.find((node) => node.props?.role === 'dialog');
+    const heading = view.find((node) => node.type === 'h2');
+    assert.ok(dialog, 'expected dialog node');
+    assert.ok(heading, 'expected h2 heading');
+    assert.ok(dialog.props['aria-labelledby'], 'expected aria-labelledby on dialog');
+    assert.equal(dialog.props['aria-labelledby'], heading.props.id);
+
+    const onKeyDown = listeners.get('keydown');
+    assert.equal(typeof onKeyDown, 'function');
+    let prevented = false;
+    onKeyDown({ key: 'Escape', preventDefault: () => { prevented = true; } });
+    assert.equal(prevented, true);
+    assert.equal(closed, 1);
+  } finally {
+    view.unmount();
+    assert.equal(listeners.has('keydown'), false);
+  }
+});

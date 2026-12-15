@@ -1,6 +1,6 @@
-import { Component, Suspense, lazy, useEffect, useRef } from 'react';
+import { Component, Suspense, lazy, useEffect, useRef, useState } from 'react';
 import { QueryClientProvider, useQueryClient } from '@tanstack/react-query';
-import { BrowserRouter, Navigate, Outlet, Route, Routes } from 'react-router-dom';
+import { BrowserRouter, Navigate, Outlet, Route, Routes, useLocation } from 'react-router-dom';
 import { appQueryClient } from './config/queryClient';
 import { SolanaProviders } from './config/solana';
 import { AppSidebar } from './components/AppSidebar';
@@ -75,12 +75,53 @@ class ErrorBoundary extends Component<{ children: React.ReactNode }, { hasError:
 }
 
 function MainLayout() {
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const location = useLocation();
+
+  useEffect(() => {
+    setMobileNavOpen(false);
+  }, [location.pathname, location.search]);
+
+  useEffect(() => {
+    if (!mobileNavOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setMobileNavOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [mobileNavOpen]);
+
   return (
     <div className="app-shell">
-      <AppSidebar />
+      {mobileNavOpen && (
+        <div
+          className="mobile-sidebar-backdrop"
+          aria-hidden="true"
+          onClick={() => setMobileNavOpen(false)}
+        />
+      )}
+      <AppSidebar
+        mobileOpen={mobileNavOpen}
+        onCloseMobile={() => setMobileNavOpen(false)}
+      />
       <div className="app-main-column">
         <header className="topbar">
-          <div className="topbar-left" aria-hidden />
+          <div className="topbar-left">
+            <button
+              type="button"
+              className="mobile-menu-btn"
+              aria-label={mobileNavOpen ? '关闭导航菜单' : '打开导航菜单'}
+              aria-expanded={mobileNavOpen}
+              aria-controls="app-sidebar-nav"
+              onClick={() => setMobileNavOpen((open) => !open)}
+            >
+              <span aria-hidden="true">☰</span>
+            </button>
+            <span className="topbar-mobile-brand" aria-hidden="true">
+              <span className="topbar-mobile-logo">◉</span>
+              <span>Noa</span>
+            </span>
+          </div>
           <div className="topbar-right">
             <AlertNotificationCenter />
             <UnifiedWalletBar />

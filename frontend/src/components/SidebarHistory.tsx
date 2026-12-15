@@ -10,9 +10,10 @@ import { useSessionListQuery } from '../hooks/queries/useSessionListQuery';
 interface SidebarHistoryProps {
   /** 侧栏内嵌（默认）或整页模式 */
   variant?: 'sidebar' | 'page';
+  onSelectSession?: () => void;
 }
 
-export function SidebarHistory({ variant = 'sidebar' }: SidebarHistoryProps) {
+export function SidebarHistory({ variant = 'sidebar', onSelectSession }: SidebarHistoryProps) {
   const navigate = useNavigate();
   const location = useLocation();
   const { isLoggedIn, userId } = useAuthContext();
@@ -28,6 +29,7 @@ export function SidebarHistory({ variant = 'sidebar' }: SidebarHistoryProps) {
   const isPage = variant === 'page';
 
   const openSession = (sessionId: string) => {
+    onSelectSession?.();
     continueChatSession(sessionId);
     if (location.pathname !== '/chat') navigate('/chat');
   };

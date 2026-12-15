@@ -8,7 +8,12 @@ const nav = [
   { to: '/alerts', label: '价格提醒', end: false, icon: '♢', requireLogin: true },
 ];
 
-export function AppSidebar() {
+interface AppSidebarProps {
+  mobileOpen?: boolean;
+  onCloseMobile?: () => void;
+}
+
+export function AppSidebar({ mobileOpen = false, onCloseMobile }: AppSidebarProps = {}) {
   const { isLoggedIn } = useAuthContext();
   const { startNewChat, activeSessionId } = useSessionNav();
   const navigate = useNavigate();
@@ -16,23 +21,41 @@ export function AppSidebar() {
   const onChat = pathname === '/chat' || pathname === '/';
 
   const goLogin = (from: string) => {
+    onCloseMobile?.();
     navigate(`/login?from=${encodeURIComponent(from)}`);
   };
 
   return (
-    <aside className="app-sidebar" aria-label="主导航与历史对话">
+    <aside
+      id="app-sidebar-nav"
+      className={`app-sidebar${mobileOpen ? ' is-mobile-open' : ''}`}
+      aria-label="主导航与历史对话"
+    >
       <div className="sidebar-brand">
         <span className="sidebar-logo" aria-hidden>
           ◉
         </span>
         <span className="sidebar-title">Noa</span>
+        {onCloseMobile && (
+          <button
+            type="button"
+            className="sidebar-mobile-close"
+            aria-label="关闭导航菜单"
+            onClick={onCloseMobile}
+          >
+            ×
+          </button>
+        )}
       </div>
 
       <nav className="sidebar-nav" aria-label="主导航">
         <button
           type="button"
           className={`sidebar-link sidebar-new-chat-link${!activeSessionId && onChat ? ' active' : ''}`}
-          onClick={() => startNewChat()}
+          onClick={() => {
+            onCloseMobile?.();
+            startNewChat();
+          }}
         >
           <span className="sidebar-icon" aria-hidden>
             ✎
@@ -59,6 +82,7 @@ export function AppSidebar() {
               key={item.to}
               to={item.to}
               end={item.end}
+              onClick={() => onCloseMobile?.()}
               className={({ isActive }) => `sidebar-link ${isActive ? 'active' : ''}`}
             >
               <span className="sidebar-icon">{item.icon}</span>
@@ -69,7 +93,7 @@ export function AppSidebar() {
       </nav>
 
       {/* 固定在左侧：历史列表独立滚动 */}
-      <SidebarHistory />
+      <SidebarHistory onSelectSession={onCloseMobile} />
 
       <div className="sidebar-footer">
         <a href="https://twitter.com" target="_blank" rel="noreferrer noopener" className="sidebar-social" aria-label="X">

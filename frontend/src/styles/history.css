@@ -90,35 +90,114 @@
   .app-shell {
     flex-direction: row;
     height: 100vh;
+    height: 100dvh;
+    max-height: 100vh;
+    max-height: 100dvh;
+  }
+
+  .mobile-sidebar-backdrop {
+    display: block;
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.56);
+    backdrop-filter: blur(2px);
+    z-index: 50;
   }
 
   .app-sidebar {
     position: fixed;
     left: 0;
     top: 0;
-    width: min(280px, 82vw);
+    bottom: 0;
+    width: min(280px, 84vw);
     height: 100vh;
+    height: 100dvh;
+    max-height: none;
     flex-direction: column;
     flex-wrap: nowrap;
     border-right: 1px solid var(--border-subtle);
     border-bottom: none;
+    transform: translateX(-105%);
+    transition: transform 0.2s ease;
+    box-shadow: 12px 0 36px rgba(0, 0, 0, 0.45);
+    z-index: 60;
+    pointer-events: none;
+    visibility: hidden;
+  }
+
+  .app-sidebar.is-mobile-open {
     transform: translateX(0);
-    z-index: 40;
+    pointer-events: auto;
+    visibility: visible;
+  }
+
+  .sidebar-mobile-close {
+    display: inline-flex;
   }
 
   .app-main-column {
     margin-left: 0;
     width: 100%;
+    height: 100vh;
+    height: 100dvh;
+    flex: 1;
+    min-height: 0;
   }
 
-  /* 小屏仍保留左侧历史栏（窄一点），主区自适应 */
-  .app-sidebar {
-    width: 220px;
+  .topbar {
+    padding: 0.55rem 0.75rem;
+    gap: 0.5rem;
+    flex-wrap: nowrap;
   }
 
-  .app-main-column {
-    margin-left: 220px;
-    width: calc(100% - 220px);
+  .app-main-column:has(.chat-dark) .topbar {
+    padding: 0.55rem 0.75rem 0.4rem;
+  }
+
+  .mobile-menu-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 34px;
+    height: 34px;
+    flex-shrink: 0;
+    border-radius: 9px;
+    border: 1px solid var(--border-subtle);
+    background: rgba(255, 255, 255, 0.04);
+    color: var(--text);
+    font-size: 1.05rem;
+    line-height: 1;
+    cursor: pointer;
+  }
+
+  .mobile-menu-btn:hover {
+    background: rgba(255, 255, 255, 0.09);
+  }
+
+  .topbar-mobile-brand {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.32rem;
+    font-weight: 700;
+    font-size: 0.96rem;
+    letter-spacing: 0.02em;
+    color: var(--text);
+    white-space: nowrap;
+  }
+
+  .topbar-mobile-logo {
+    font-size: 1rem;
+    opacity: 0.9;
+  }
+
+  .topbar-right {
+    flex-wrap: nowrap;
+    gap: 0.4rem;
+    flex-shrink: 1;
+  }
+
+  .main {
+    padding: 0 0.9rem 1rem;
   }
 
   .sidebar-nav {
@@ -138,29 +217,8 @@
 }
 
 @media (max-width: 560px) {
-  .app-sidebar {
-    width: 100%;
-    height: auto;
-    max-height: 42vh;
-    position: sticky;
-    border-right: none;
-    border-bottom: 1px solid var(--border-subtle);
-  }
-
-  .app-shell {
-    flex-direction: column;
-    height: 100vh;
-  }
-
-  .app-main-column {
-    margin-left: 0;
-    width: 100%;
-    flex: 1;
-    min-height: 0;
-  }
-
-  .app-main-column:has(.chat-dark) .topbar {
-    padding: 0.65rem 0.85rem 0.45rem;
+  .main {
+    padding: 0 0.75rem 1rem;
   }
 
   .main:has(.chat-dark) {

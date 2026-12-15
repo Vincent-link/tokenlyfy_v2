@@ -112,3 +112,34 @@
 .copyToast span {
   color: #6ee7a8;
 }
+
+@media (max-width: 640px) {
+  .pill {
+    flex-wrap: nowrap;
+    min-height: 34px;
+    gap: 0.28rem;
+    padding: 0.22rem 0.42rem 0.22rem 0.28rem;
+    font-size: 0.78rem;
+  }
+
+  .chainBadge {
+    padding: 0.16rem 0.24rem;
+    gap: 0.22rem;
+  }
+
+  .chainLabel {
+    display: none;
+  }
+
+  .addr {
+    max-width: 92px;
+  }
+
+  .iconBtn,
+  .disconnectBtn,
+  .connectBtn {
+    padding: 0.16rem 0.28rem;
+    font-size: 0.75rem;
+    white-space: nowrap;
+  }
+}

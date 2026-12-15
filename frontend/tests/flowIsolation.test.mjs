@@ -246,3 +246,24 @@ test('TradingProvider does not re-verify auth session when route navigation chan
     view.unmount();
   }
 });
+
+test('history load 500 error displays friendly Chinese copy without leaking ApiError class name', async () => {
+  const s = setup();
+  s.imports['../api/sessions'] = {
+    getChatSessionDetail: async () => {
+      const error = new ApiError(500);
+      error.message = 'Internal Server Error';
+      throw error;
+    },
+  };
+  const view = await componentHarness(new URL('hooks/useChatController.ts', src), 'useChatController', s.imports, {}, s.browser, localModules);
+  try {
+    await view.read().loadSessionHistory('sess-500');
+    await view.flush();
+    const message = view.read().historyLoadError || '';
+    assert.match(message, /历史会话加载失败：服务暂时不可用/);
+    assert.doesNotMatch(message, /ApiError|Internal Server Error/);
+  } finally {
+    view.unmount();
+  }
+});

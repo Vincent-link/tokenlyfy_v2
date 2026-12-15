@@ -137,3 +137,11 @@
   font: inherit;
   cursor: pointer;
 }
+
+@media (max-width: 640px) {
+  .trigger {
+    width: 34px;
+    height: 34px;
+    font-size: 1.05rem;
+  }
+}

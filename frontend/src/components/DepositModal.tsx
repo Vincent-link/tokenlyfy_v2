@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { DepositQrCode } from './DepositQrCode';
 
 interface DepositModalProps {
@@ -11,13 +11,39 @@ interface DepositModalProps {
 /** 本地 SVG 渲染收款地址二维码，避免将钱包地址发送到第三方图床 */
 export function DepositModal({ open, address, chainLabel, onClose }: DepositModalProps) {
   const [copied, setCopied] = useState(false);
-  if (!open || !address) return null;
+  const titleId = 'deposit-modal-title';
+  const copyTimerRef = useRef<number | null>(null);
+  const active = Boolean(open && address);
+
+  useEffect(() => {
+    if (!active) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [active, onClose]);
+
+  useEffect(() => () => {
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+    }
+  }, []);
+
+  if (!active) return null;
 
   const copy = async () => {
     try {
       await navigator.clipboard.writeText(address);
       setCopied(true);
-      window.setTimeout(() => setCopied(false), 1800);
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => {
+        setCopied(false);
+        copyTimerRef.current = null;
+      }, 1800);
     } catch {
       /* ignore */
     }
@@ -29,9 +55,10 @@ export function DepositModal({ open, address, chainLabel, onClose }: DepositModa
         className="modal-card dark"
         role="dialog"
         aria-modal="true"
+        aria-labelledby={titleId}
         onClick={(e) => e.stopPropagation()}
       >
-        <h2 className="modal-title">充值 / 收款地址</h2>
+        <h2 id={titleId} className="modal-title">充值 / 收款地址</h2>
         <p className="modal-body subtle">
           请仅通过<strong> {chainLabel} </strong>网络向此地址充值；错链资产可能永久丢失。
         </p>

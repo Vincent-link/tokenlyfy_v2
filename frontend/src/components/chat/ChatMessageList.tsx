@@ -68,7 +68,13 @@ export const ChatMessageList = memo(function ChatMessageList({ controller }: { c
             {m.role === 'assistant' ? (
               m.trade_status && !m.swap_intent && !m.portfolio_card ? null : <AssistantMessageContent
                 content={m.content}
-                fallbackActions={m.quick_actions}
+                fallbackActions={
+                  !m.isHistory && isSupportedSwapIntent(m.swap_intent) && m.swap_intent.auto_preview
+                    ? m.quick_actions?.filter(
+                        (action) => !(action.kind === 'trade_control' && action.control === 'quote'),
+                      )
+                    : m.quick_actions
+                }
                 disabled={loading || historyLoading}
                 onAction={(action) => handleInlineAction(action, i)}
               >
