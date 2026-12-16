@@ -9,6 +9,7 @@ an invented cost.
 from __future__ import annotations
 
 import math
+import re
 from decimal import Decimal, InvalidOperation
 from typing import Any, Dict, Iterable, List
 
@@ -20,6 +21,7 @@ STABLE_MINTS = {
 }
 EPSILON = Decimal("0.000000001")
 LAMPORTS_PER_SOL = Decimal(1_000_000_000)
+_THOUSANDS_GROUPED_RE = re.compile(r"^[+-]?\d{1,3}(?:,\d{3})+(?:\.\d+)?$")
 
 
 def _d(value: Any) -> Decimal:
@@ -31,7 +33,10 @@ def _finite_decimal(value: Any) -> Decimal | None:
     if value is None or isinstance(value, bool):
         return None
     try:
-        number = Decimal(str(value))
+        raw = str(value).strip()
+        if "," in raw and _THOUSANDS_GROUPED_RE.match(raw):
+            raw = raw.replace(",", "")
+        number = Decimal(raw)
         return number if number.is_finite() and math.isfinite(float(number)) else None
     except (InvalidOperation, TypeError, ValueError, OverflowError):
         return None
