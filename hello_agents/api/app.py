@@ -37,6 +37,7 @@ from .routers.recommendations import build as build_recommendations_router
 from .routers.memory import build as build_memory_router
 from .routers.sessions import build as build_sessions_router
 from .routers.context import build as build_context_router
+from .routers.execution_audit import build as build_execution_audit_router
 from .routers.health import build as build_health_router
 
 logger = logging.getLogger(__name__)
@@ -99,7 +100,10 @@ def create_app():
         _storage,
         ttl_seconds=int(os.getenv("SOLANA_ORDER_TTL_SECONDS", "120")),
     )
+    from hello_agents.coingecko import CoinGeckoOnchainClient
+
     jupiter_client = JupiterClient()
+    coingecko_client = CoinGeckoOnchainClient()
     solana_trading = SolanaTradingService(jupiter_client, trade_intents)
     rate_limiter = create_rate_limiter()
     chat_runtime = chat_runtime_module.load_chat_runtime_config()
@@ -149,6 +153,7 @@ def create_app():
                 except (asyncio.TimeoutError, asyncio.CancelledError):
                     task.cancel()
             await jupiter_client.aclose()
+            await coingecko_client.aclose()
             aclose_limiter = getattr(rate_limiter, "aclose", None)
             if callable(aclose_limiter):
                 await aclose_limiter()
@@ -323,6 +328,7 @@ def create_app():
         auth_lookup_timeout_seconds=auth_lookup_timeout_seconds,
         production=production,
         llm_probe_error=_llm_probe_error,
+        coingecko_client=coingecko_client,
     )
     (
         services.chat_rate_limit_response,
@@ -341,5 +347,58 @@ def create_app():
     app.include_router(build_memory_router(services))
     app.include_router(build_sessions_router(services))
     app.include_router(build_context_router(services))
+    app.include_router(build_execution_audit_router(services))
     app.include_router(build_health_router(services))
+    _mount_optional_static_frontend(app)
     return app
+
+
+def _mount_optional_static_frontend(app: Any) -> None:
+    """Optionally serve a prebuilt Vite SPA from the same FastAPI process.
+
+    Enabled only when `SERVE_STATIC_FRONTEND_DIR` points to a built `dist/`
+    directory containing `index.html` (used by single-container cloud demos
+    such as Render / Railway). API routes registered above always take priority.
+    """
+    from pathlib import Path
+
+    raw_dir = (os.getenv("SERVE_STATIC_FRONTEND_DIR") or "").strip()
+    if not raw_dir:
+        return
+    static_root = Path(raw_dir).resolve()
+    index_file = static_root / "index.html"
+    if not index_file.is_file():
+        return
+
+    from fastapi.responses import FileResponse
+    from fastapi.staticfiles import StaticFiles
+
+    assets_dir = static_root / "assets"
+    if assets_dir.is_dir():
+        app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="frontend-assets")
+
+    spa_paths = {
+        "",
+        "chat",
+        "discover",
+        "execution-guard",
+        "portfolio",
+        "history",
+        "alerts",
+        "login",
+        "register",
+    }
+
+    @app.get("/", include_in_schema=False)
+    async def serve_spa_root():
+        return FileResponse(index_file)
+
+    @app.get("/{full_path:path}", include_in_schema=False)
+    async def serve_spa_fallback(full_path: str):
+        clean = full_path.strip("/")
+        if clean in spa_paths:
+            return FileResponse(index_file)
+        candidate = (static_root / clean).resolve()
+        if candidate.is_file() and candidate.is_relative_to(static_root):
+            return FileResponse(candidate)
+        return JSONResponse(status_code=404, content={"detail": "Not Found"})

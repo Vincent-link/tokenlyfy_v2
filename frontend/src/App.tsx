@@ -28,6 +28,9 @@ const AssetDiscoveryPage = lazy(() =>
 const AlertsPage = lazy(() =>
   import('./pages/AlertsPage').then((module) => ({ default: module.AlertsPage })),
 );
+const ExecutionGuardPage = lazy(() =>
+  import('./pages/ExecutionGuardPage').then((module) => ({ default: module.ExecutionGuardPage })),
+);
 
 class ErrorBoundary extends Component<{ children: React.ReactNode }, { hasError: boolean; error?: Error }> {
   state = { hasError: false, error: undefined as Error | undefined };
@@ -136,13 +139,14 @@ function MainLayout() {
 }
 
 function AppRoutes() {
+  const defaultRoute = (import.meta.env.VITE_DEFAULT_ROUTE || 'chat').replace(/^\/+/, '');
   return (
     <Suspense fallback={<div className="route-loading">正在加载…</div>}>
       <Routes>
         <Route path="/login" element={<LoginPage />} />
         <Route path="/register" element={<Navigate to="/login" replace />} />
         <Route path="/" element={<MainLayout />}>
-          <Route index element={<Navigate to="chat" replace />} />
+          <Route index element={<Navigate to={defaultRoute} replace />} />
           <Route path="chat" element={<Chat />} />
           <Route
             path="portfolio"
@@ -170,6 +174,7 @@ function AppRoutes() {
           />
           <Route path="arena" element={<Navigate to="/chat" replace />} />
           <Route path="discover" element={<AssetDiscoveryPage />} />
+          <Route path="execution-guard" element={<ExecutionGuardPage />} />
           <Route path="points" element={<Navigate to="/chat" replace />} />
           <Route path="referral" element={<Navigate to="/chat" replace />} />
           <Route path="settings" element={<Navigate to="/chat" replace />} />

@@ -19,6 +19,7 @@ from hello_agents.wallet import create_default_registry
 from .config import get_max_turns, get_qwen_thinking_budget, get_tool_timeout_seconds
 from .prompts import TRADING_SYSTEM_PROMPT
 from .tools import (
+    AuditSolanaExecutionQualityTool,
     ChainBalanceTool,
     CompareSolanaTokensTool,
     DiscoverSolanaAssetsTool,
@@ -88,6 +89,8 @@ def _build_trading_registry(
     for name, factory in factories:
         if allowed is None or name in allowed:
             tool_registry.register_tool(factory(), auto_expand=False)
+    if allowed is not None and "audit_solana_execution_quality" in allowed:
+        tool_registry.register_tool(AuditSolanaExecutionQualityTool(), auto_expand=False)
     return _BoundWalletRegistry(tool_registry, bound_connections) if bound_connections is not None else tool_registry
 
 

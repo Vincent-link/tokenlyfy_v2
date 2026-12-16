@@ -34,6 +34,7 @@ class ApplicationServices:
     auth_lookup_timeout_seconds: float
     production: bool
     llm_probe_error: str | None
+    coingecko_client: Any = None
     execute_chat_turn: ChatExecutor = field(init=False)
     chat_rate_limit_response: Callable[..., Any] = field(init=False)
     expensive_endpoint_rate_limit_response: Callable[..., Any] = field(init=False)

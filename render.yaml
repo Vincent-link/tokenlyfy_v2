@@ -1,0 +1,23 @@
+# Render Blueprint — 1-click live demo for Superteam x CoinGecko Long Tail Hackathon
+# Connect this GitHub repo in Render -> Blueprints -> New Blueprint Instance.
+services:
+  - type: web
+    name: noa-solana-execution-guard
+    runtime: docker
+    dockerfilePath: ./deploy/hackathon.Dockerfile
+    plan: free
+    healthCheckPath: /health/live
+    envVars:
+      - key: APP_ENV
+        value: demo
+      - key: SOLANA_TRADING_ENABLED
+        value: "0"
+      - key: SOLANA_SUBMIT_ENABLED
+        value: "0"
+      - key: COINGECKO_CACHE_TTL_SECONDS
+        value: "90"
+      # Optional: add your free CoinGecko Demo or Pro/Analyst API key in Render Dashboard
+      - key: COINGECKO_API_KEY
+        sync: false
+      - key: COINGECKO_API_TIER
+        value: demo
