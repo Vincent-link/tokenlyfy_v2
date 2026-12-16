@@ -162,6 +162,8 @@ export type ApiPath =
   | "/memory/proposal-dismiss"
   | "/memory/{memory_id}"
   | "/prompts/recommended"
+  | "/solana/execution-audit"
+  | "/solana/execution-audit/presets"
   | "/trading/chat"
   | "/trading/chat/post-swap-suggestions"
   | "/trading/chat/stream"
