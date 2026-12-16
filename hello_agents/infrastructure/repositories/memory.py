@@ -3,6 +3,7 @@
 from __future__ import annotations
 import json
 import logging
+import re
 import sqlite3
 from typing import Any, Dict, List, Optional
 from hello_agents.infrastructure.database import Repository
@@ -220,22 +221,69 @@ class MemoryRepository(Repository):
             clauses.append("m.namespace = ?")
             params.append(namespace)
         params.append(max(1, min(int(limit), 200)))
-        rows: List[sqlite3.Row] = []
-        try:
-            with self.connect() as conn:
-                rows = conn.execute(
-                    """
-                    SELECT m.*, bm25(user_memories_fts) AS rank
-                    FROM user_memories_fts
-                    JOIN user_memories m ON m.id = user_memories_fts.id
-                    WHERE user_memories_fts MATCH ? AND """
-                    + " AND ".join(clauses)
-                    + " ORDER BY rank ASC, m.importance DESC LIMIT ?",
-                    params,
-                ).fetchall()
-        except sqlite3.OperationalError:
-            # FTS is an optimization; correctness is preserved by the bounded scan below.
-            rows = []
+        rows: List[Any] = []
+        is_postgres = getattr(self.database, "dialect", "sqlite") == "postgresql"
+        if is_postgres:
+            pg_tokens: List[str] = []
+            seen_tokens: set[str] = set()
+            for term in terms[:20]:
+                for token in re.findall(r"[^\W_]+", term):
+                    lowered_tok = token.lower()
+                    if lowered_tok and lowered_tok not in seen_tokens:
+                        seen_tokens.add(lowered_tok)
+                        pg_tokens.append(lowered_tok)
+                        if len(pg_tokens) >= 20:
+                            break
+                if len(pg_tokens) >= 20:
+                    break
+            if pg_tokens:
+                pg_clauses = [
+                    "m.owner_id = ?",
+                    "m.status = 'active'",
+                    "(m.expires_at IS NULL OR m.expires_at > ?)",
+                ]
+                pg_query = " | ".join(pg_tokens)
+                pg_params: List[Any] = [pg_query, pg_query, owner_id, _utc_now_iso()]
+                if namespace:
+                    pg_clauses.append("m.namespace = ?")
+                    pg_params.append(namespace)
+                pg_params.append(max(1, min(int(limit), 200)))
+                ts_expr = (
+                    "to_tsvector('simple', coalesce(m.content, '') || ' ' || "
+                    "coalesce(m.memory_key, '') || ' ' || "
+                    "coalesce(m.asset_symbol, '') || ' ' || "
+                    "coalesce(m.asset_mint, ''))"
+                )
+                try:
+                    with self.connect() as conn:
+                        rows = conn.execute(
+                            f"""
+                            SELECT m.*, ts_rank({ts_expr}, to_tsquery('simple', CAST(? AS TEXT))) AS rank
+                            FROM user_memories m
+                            WHERE {ts_expr} @@ to_tsquery('simple', CAST(? AS TEXT))
+                              AND """
+                            + " AND ".join(pg_clauses)
+                            + " ORDER BY rank DESC, m.importance DESC LIMIT ?",
+                            pg_params,
+                        ).fetchall()
+                except Exception:
+                    rows = []
+        else:
+            try:
+                with self.connect() as conn:
+                    rows = conn.execute(
+                        """
+                        SELECT m.*, bm25(user_memories_fts) AS rank
+                        FROM user_memories_fts
+                        JOIN user_memories m ON m.rowid = user_memories_fts.rowid
+                        WHERE user_memories_fts MATCH ? AND """
+                        + " AND ".join(clauses)
+                        + " ORDER BY rank ASC, m.importance DESC LIMIT ?",
+                        params,
+                    ).fetchall()
+            except sqlite3.OperationalError:
+                # FTS is an optimization; correctness is preserved by the bounded scan below.
+                rows = []
 
         results = [self._decode_memory_row(row) for row in rows]
         # unicode61 does not segment every CJK phrase usefully. Merge a bounded substring
@@ -318,10 +366,18 @@ class MemoryRepository(Repository):
             clauses.append("namespace = ?")
             params.append(namespace)
         if query:
-            clauses.append(
-                "(content LIKE ? OR memory_key LIKE ? OR asset_symbol LIKE ?)"
+            escaped = (
+                str(query)
+                .replace("\\", "\\\\")
+                .replace("%", "\\%")
+                .replace("_", "\\_")
             )
-            pattern = f"%{query}%"
+            is_postgres = getattr(self.database, "dialect", "sqlite") == "postgresql"
+            like_op = "ILIKE" if is_postgres else "LIKE"
+            clauses.append(
+                f"(content {like_op} ? ESCAPE '\\' OR memory_key {like_op} ? ESCAPE '\\' OR asset_symbol {like_op} ? ESCAPE '\\')"
+            )
+            pattern = f"%{escaped}%"
             params.extend([pattern, pattern, pattern])
         params.insert(0, _utc_now_iso())
         with self.connect() as conn:

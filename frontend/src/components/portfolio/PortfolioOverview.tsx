@@ -12,7 +12,15 @@ export function PortfolioOverview({ controller }: { controller: PortfolioControl
     </div>
     <div className="portfolio-pnl-card">
       <span>未实现盈亏（已知成本持仓）</span>
-      <strong className={(analytics?.summary.unrealized_pnl_usd || 0) >= 0 ? 'pnl-positive' : 'pnl-negative'}>
+      <strong
+        className={
+          analytics
+            ? analytics.summary.unrealized_pnl_usd >= 0
+              ? 'pnl-positive'
+              : 'pnl-negative'
+            : undefined
+        }
+      >
         {analytics ? formatSignedUsd(analytics.summary.unrealized_pnl_usd) : '同步中…'}
       </strong>
       <small>仅计算仍持有且成本可识别的部分</small>

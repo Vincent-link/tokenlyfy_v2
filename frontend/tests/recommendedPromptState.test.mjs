@@ -79,7 +79,7 @@ assert.deepEqual(
   const api = await readFile(new URL('../src/api/prompts.ts', import.meta.url), 'utf8');
   assert.match(component, /if \(!authReady\) return;/);
   assert.match(component, /createTimedAbortController\(RECOMMENDED_PROMPTS_TIMEOUT_MS\)/);
-  assert.match(component, /recommendationAbortRef\.current\?\.abort\(\)/);
+  assert.match(component, /recommendationAbortRef\.current\?\.abort\(/);
   assert.match(component, /recommendationPresentation\.prompts\.map/);
   assert.match(component, /重新加载/);
   assert.match(api, /options\?: \{ signal\?: AbortSignal \}/);

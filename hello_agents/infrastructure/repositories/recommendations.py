@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import logging
 from typing import Any, Dict, List, Optional, Sequence
-from hello_agents.infrastructure.database import Repository
+from hello_agents.infrastructure.database import Repository, acquire_write_lock
 from .common import _utc_now_iso
 
 logger = logging.getLogger(__name__)
@@ -130,10 +130,10 @@ class RecommendationsRepository(Repository):
         """Select and record each exposure atomically, including cache hits."""
 
         with self.connect() as conn:
-            conn.execute("BEGIN IMMEDIATE")
+            acquire_write_lock(conn, f"recommendations:{user_id}")
             recent = conn.execute(
                 "SELECT prompt_id FROM prompt_impressions "
-                "WHERE user_id = ? AND shown_at >= ? ORDER BY shown_at DESC, rowid DESC",
+                "WHERE user_id = ? AND shown_at >= ? ORDER BY shown_at DESC, prompt_id DESC",
                 (user_id, since),
             ).fetchall()
             prompts = self.select_batch(

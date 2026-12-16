@@ -1,17 +1,14 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
+import type { DiscoveryCandidate } from '../api/swap';
 import {
-  discoverTokens,
-  type DiscoveryCandidate,
-} from '../api/swap';
+  useAssetDiscoveryQuery,
+  type DiscoveryCategory,
+} from '../hooks/queries/useAssetDiscoveryQuery';
 import { getDiscoveryQuoteAction } from '../lib/discoveryQuote';
-import {
-  DISCOVERY_BROWSER_TIMEOUT_MS,
-  friendlyDiscoveryError,
-} from '../lib/discoveryRequestPolicy';
-import { createTimedAbortController } from '../lib/timedAbortController';
+import { DISCOVERY_BROWSER_TIMEOUT_MS } from '../lib/discoveryRequestPolicy';
 
-type Category = 'toporganicscore' | 'toptraded' | 'toptrending';
+type Category = DiscoveryCategory;
 
 const CATEGORIES: { id: Category; label: string }[] = [
   { id: 'toporganicscore', label: '自然活跃' },
@@ -29,52 +26,24 @@ function money(value?: number | null): string {
 
 export function AssetDiscoveryPage() {
   const [category, setCategory] = useState<Category>('toporganicscore');
-  const [items, setItems] = useState<DiscoveryCandidate[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<DiscoveryCandidate | null>(null);
-  const [loadedAt, setLoadedAt] = useState<Date | null>(null);
-  const [reloadRevision, setReloadRevision] = useState(0);
+  const [copiedMint, setCopiedMint] = useState<string | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
+  const discoveryQuery = useAssetDiscoveryQuery(category, 12);
+  const items = discoveryQuery.data ?? [];
+  const loading = discoveryQuery.isLoading || discoveryQuery.isFetching;
+  const error = discoveryQuery.error instanceof Error ? discoveryQuery.error.message : null;
+  const loadedAt = discoveryQuery.dataUpdatedAt > 0 ? new Date(discoveryQuery.dataUpdatedAt) : null;
   const selectedQuote = selected
     ? getDiscoveryQuoteAction(selected.token.symbol, selected.token.mint)
     : null;
 
   useEffect(() => {
-    let cancelled = false;
-    const request = createTimedAbortController(DISCOVERY_BROWSER_TIMEOUT_MS);
-    setLoading(true);
-    setError(null);
-    setItems([]);
     setSelected(null);
-    discoverTokens(category, '1h', 12, { signal: request.controller.signal })
-      .then((result) => {
-        if (cancelled) return;
-        if (!result.ok) throw new Error(result.error || '候选资产加载失败');
-        setItems(result.candidates || []);
-        setLoadedAt(new Date());
-      })
-      .catch((reason) => {
-        if (cancelled) return;
-        const manuallyAborted =
-          reason instanceof DOMException
-          && reason.name === 'AbortError'
-          && !request.didTimeout();
-        if (!manuallyAborted) {
-          setError(friendlyDiscoveryError(reason, request.didTimeout()));
-        }
-      })
-      .finally(() => {
-        request.clear();
-        if (!cancelled) setLoading(false);
-      });
-    return () => {
-      cancelled = true;
-      request.clear();
-      request.controller.abort();
-    };
-  }, [category, reloadRevision]);
+  }, [category]);
 
   useEffect(() => {
+    setCopiedMint(null);
     if (!selected) return;
     const closeOnEscape = (event: KeyboardEvent) => {
       if (event.key === 'Escape') setSelected(null);
@@ -82,6 +51,26 @@ export function AssetDiscoveryPage() {
     window.addEventListener('keydown', closeOnEscape);
     return () => window.removeEventListener('keydown', closeOnEscape);
   }, [selected]);
+
+  useEffect(() => () => {
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+    }
+  }, []);
+
+  const copyMint = async (mint: string) => {
+    try {
+      await navigator.clipboard.writeText(mint);
+      setCopiedMint(mint);
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => {
+        setCopiedMint(null);
+        copyTimerRef.current = null;
+      }, 1800);
+    } catch {
+      /* ignore */
+    }
+  };
 
   return (
     <section className="asset-discovery-page">
@@ -125,7 +114,7 @@ export function AssetDiscoveryPage() {
         <div className="asset-discovery-status is-error" role="alert">
           <strong>暂时无法加载候选资产</strong>
           <p>{error}</p>
-          <button type="button" onClick={() => setReloadRevision((value) => value + 1)}>
+          <button type="button" onClick={() => void discoveryQuery.refetch()}>
             重新加载
           </button>
         </div>
@@ -240,7 +229,12 @@ export function AssetDiscoveryPage() {
             <div className="asset-detail-mint">
               <span>Mint</span>
               <code>{selected.token.mint}</code>
-              <button type="button" onClick={() => void navigator.clipboard.writeText(selected.token.mint)}>复制</button>
+              <button
+                type="button"
+                onClick={() => void copyMint(selected.token.mint)}
+              >
+                {copiedMint === selected.token.mint ? '已复制' : '复制'}
+              </button>
             </div>
 
             <div className="asset-detail-actions">

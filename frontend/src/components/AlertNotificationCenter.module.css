@@ -1,0 +1,147 @@
+.root {
+  position: relative;
+}
+
+.trigger {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 38px;
+  height: 38px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: rgba(255, 255, 255, 0.035);
+  color: var(--text);
+  cursor: pointer;
+  font-size: 1.2rem;
+  transition: background 0.15s, border-color 0.15s;
+}
+
+.trigger:hover {
+  background: rgba(255, 255, 255, 0.07);
+  border-color: var(--border-strong);
+}
+
+.badge {
+  position: absolute;
+  top: -4px;
+  right: -3px;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: #ef4444;
+  color: white;
+  font-size: 0.68rem;
+  line-height: 18px;
+}
+
+.panel {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 0.6rem);
+  width: min(380px, calc(100vw - 2rem));
+  max-height: 520px;
+  overflow: auto;
+  padding: 0.85rem;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--bg-card);
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.45);
+  z-index: 80;
+}
+
+.panel header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  margin-bottom: 0.7rem;
+}
+
+.panel header div {
+  display: grid;
+  gap: 0.15rem;
+}
+
+.panel header button {
+  border: none;
+  background: transparent;
+  color: #93c5fd;
+  font: inherit;
+  font-size: 0.76rem;
+  cursor: pointer;
+}
+
+.panel header span,
+.feedback {
+  color: var(--text-muted);
+}
+
+.pushBtn {
+  width: 100%;
+  padding: 0.55rem 0.7rem;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--text);
+  cursor: pointer;
+}
+
+.list {
+  display: grid;
+  gap: 0.5rem;
+  margin-top: 0.7rem;
+}
+
+.list > p {
+  color: var(--text-muted);
+  text-align: center;
+}
+
+.item {
+  display: grid;
+  gap: 0.25rem;
+  text-align: left;
+  padding: 0.7rem;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.unread {
+  border-color: rgba(59, 130, 246, 0.7);
+  background: rgba(59, 130, 246, 0.08);
+}
+
+.item span {
+  color: var(--text-muted);
+  font-size: 0.82rem;
+}
+
+.item time {
+  color: var(--text-muted);
+  font-size: 0.72rem;
+}
+
+.viewAllBtn {
+  width: 100%;
+  margin-top: 0.75rem;
+  padding: 0.6rem;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: transparent;
+  color: #bfdbfe;
+  font: inherit;
+  cursor: pointer;
+}
+
+@media (max-width: 640px) {
+  .trigger {
+    width: 34px;
+    height: 34px;
+    font-size: 1.05rem;
+  }
+}

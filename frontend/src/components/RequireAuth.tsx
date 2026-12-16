@@ -1,10 +1,10 @@
 import type { ReactNode } from 'react';
 import { Navigate, useLocation } from 'react-router-dom';
-import { useTradingContext } from '../context/TradingContext';
+import { useAuthContext } from '../context/TradingContext';
 
 /** 需 Web3 签名登录；未登录跳转 /login（仿 heyelsa Portfolio 行为） */
 export function RequireAuth({ children }: { children: ReactNode }) {
-  const { isLoggedIn, authReady, authError, retryAuth } = useTradingContext();
+  const { isLoggedIn, authReady, authError, retryAuth } = useAuthContext();
   const location = useLocation();
 
   if (!authReady) {

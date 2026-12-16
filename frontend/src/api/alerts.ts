@@ -49,8 +49,8 @@ export function createPriceAlert(draft: PriceAlertDraft) {
   );
 }
 
-export function listPriceAlerts() {
-  return apiGet<{ ok: boolean; alerts: PriceAlert[] }>('/alerts');
+export function listPriceAlerts(signal?: AbortSignal) {
+  return apiGet<{ ok: boolean; alerts: PriceAlert[] }>('/alerts', undefined, undefined, { signal });
 }
 
 export function updatePriceAlert(id: string, status: 'active' | 'paused') {
@@ -61,10 +61,13 @@ export function deletePriceAlert(id: string) {
   return apiDelete<{ ok: boolean; alert: PriceAlert }>(`/alerts/${encodeURIComponent(id)}`);
 }
 
-export function listAlertNotifications(unreadOnly = false) {
-  return apiGet<{ ok: boolean; notifications: AlertNotification[] }>('/alerts/notifications', {
-    unread_only: unreadOnly ? 1 : 0,
-  });
+export function listAlertNotifications(unreadOnly = false, signal?: AbortSignal) {
+  return apiGet<{ ok: boolean; notifications: AlertNotification[] }>(
+    '/alerts/notifications',
+    { unread_only: unreadOnly ? 1 : 0 },
+    undefined,
+    { signal },
+  );
 }
 
 export function markAlertNotificationRead(id: string) {

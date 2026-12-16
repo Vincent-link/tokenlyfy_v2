@@ -9,7 +9,7 @@ import uuid
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from typing import Any, Dict, List, Optional
-import requests
+from hello_agents.infrastructure.http_client import http_post
 import hello_agents.api.diagnostics as diagnostics_module
 import hello_agents.api.trading_chat_ui as trading_chat_ui_module
 import hello_agents.wallet as wallet_module
@@ -30,20 +30,16 @@ def _atomic_amount_text(raw: Any, decimals: Any) -> str:
 def _derive_user_id_from_connections(
     connections: List[wallet_module.Connection],
 ) -> str:
-    """
-    按产品规格从主连接（connections[0]）推导稳定 user_id：
-    - Solana：addr_sol_ + base58 公钥（保持原样，勿小写）
-    - EVM（eip155 等）：addr_evm_ + 十六进制地址小写
-    """
+    """按产品规格从主连接（connections[0]）推导稳定 Solana user_id：addr_sol_ + base58 公钥。"""
     if not connections:
         raise ValueError("connections must not be empty")
     c = connections[0]
     addr = c.address.strip()
     if not addr:
         raise ValueError("empty address")
-    if c.chain_id == wallet_module.ChainId.SOLANA:
-        return f"addr_sol_{addr}"
-    return f"addr_evm_{addr.lower()}"
+    if c.chain_id != wallet_module.ChainId.SOLANA:
+        raise ValueError("当前仅支持 Solana 钱包连接")
+    return f"addr_sol_{addr}"
 
 
 def _resolve_user_id(body: Dict[str, Any], headers: Any) -> str:
@@ -110,7 +106,7 @@ def _tokens_snapshot_from_agg(agg: Any) -> Dict[str, List[Dict[str, Any]]]:
 def _solana_rpc(method: str, params: List[Any]) -> Any:
     """Read Solana RPC data used by wallet activity enrichment."""
     rpc_url = os.getenv("SOLANA_RPC_URL") or "https://api.mainnet-beta.solana.com"
-    resp = requests.post(
+    resp = http_post(
         rpc_url,
         json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params},
         timeout=20,
@@ -258,10 +254,7 @@ def _sync_wallet_profile(
         diagnostics_module._log_safe_failure("wallet_background_sync_failed", exc)
         return
     if not agg.by_chain and agg.errors:
-        print(
-            "[trading-api] wallet background sync kept last successful snapshot",
-            flush=True,
-        )
+        logger.info("wallet_background_sync_kept_last_snapshot")
         return
     snapshot = {key: balance.to_summary() for key, balance in agg.by_chain.items()}
     profile_store.update(

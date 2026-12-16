@@ -20,7 +20,7 @@ export function ChatTradeStatusCard({ status, sessionId, autoRecover = false, on
   const [recoveryError, setRecoveryError] = useState<string | null>(null);
   const [currentStatus, setCurrentStatus] = useState(status);
   const [lastChecked, setLastChecked] = useState<number | null>(null);
-  const waitingSince = useRef(Date.now());
+  const [waitingSince] = useState(() => Date.now());
   const activeRef = useRef<AbortController | null>(null);
   const callbacksRef = useRef({ onStatusChange, onRecoveredSuccess });
   callbacksRef.current = { onStatusChange, onRecoveredSuccess };
@@ -97,7 +97,8 @@ export function ChatTradeStatusCard({ status, sessionId, autoRecover = false, on
 
   const reconciling = unresolved && (currentStatus.stage === 'reconcile' || currentStatus.error_code === 'EXECUTION_STATUS_UNKNOWN');
   const startedAt = Date.parse(currentStatus.started_at || '');
-  const delayed = Date.now() - (Number.isFinite(startedAt) ? startedAt : waitingSince.current) >= 90_000;
+  const nowRef = lastChecked ?? waitingSince;
+  const delayed = nowRef - (Number.isFinite(startedAt) ? startedAt : waitingSince) >= 90_000;
   const pair = currentStatus.amount && currentStatus.input_symbol && currentStatus.output_symbol
     ? `${currentStatus.amount} ${currentStatus.input_symbol} → ${currentStatus.output_symbol}`
     : currentStatus.input_symbol && currentStatus.output_symbol

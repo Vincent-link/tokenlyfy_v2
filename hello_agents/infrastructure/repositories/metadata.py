@@ -19,7 +19,8 @@ class MetadataRepository(Repository):
     def set_app_meta(self, key: str, value: str) -> None:
         with self.connect() as conn:
             conn.execute(
-                "INSERT OR REPLACE INTO app_meta (key, value) VALUES (?, ?)",
+                "INSERT INTO app_meta (key, value) VALUES (?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                 (key, value),
             )
             conn.commit()

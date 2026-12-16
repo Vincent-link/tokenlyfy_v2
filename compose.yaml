@@ -4,8 +4,9 @@ services:
   redis:
     image: ${REDIS_IMAGE:-redis:7.4-alpine}
     restart: unless-stopped
-    # Redis only stores short-lived rate-limit windows. It is deliberately
-    # non-persistent and must never be treated as application source-of-truth.
+    # Redis only stores short-lived rate-limit windows (every key sets PEXPIRE)
+    # and distributed turn locks with TTL. Use volatile-lru so IP-flood memory
+    # pressure evicts oldest expiring keys instead of OOM-failing closed globally.
     command:
       - redis-server
       - --save
@@ -15,7 +16,7 @@ services:
       - --maxmemory
       - ${REDIS_MAXMEMORY:-128mb}
       - --maxmemory-policy
-      - noeviction
+      - volatile-lru
     user: redis
     init: true
     read_only: true
@@ -73,6 +74,7 @@ services:
       LLM_BASE_URL: ${LLM_BASE_URL:-https://api.deepseek.com}
       LLM_MODEL_ID: ${LLM_MODEL_ID:-deepseek-v4-flash}
       LLM_REASONING_MODEL_ID: ${LLM_REASONING_MODEL_ID:-deepseek-v4-pro}
+      LLM_QWEN_THINKING_BUDGET: ${LLM_QWEN_THINKING_BUDGET:-4096}
       LLM_TIMEOUT: ${LLM_TIMEOUT:-60}
       TRADING_INTENT_LLM: ${TRADING_INTENT_LLM:-1}
       INTENT_LLM_MODEL_ID: ${INTENT_LLM_MODEL_ID:-qwen3.8-flash}
@@ -141,6 +143,15 @@ services:
       TOKENLYFY_REFERRAL_ACCOUNT: ${TOKENLYFY_REFERRAL_ACCOUNT:-}
       TOKENLYFY_REFERRAL_FEE_BPS: ${TOKENLYFY_REFERRAL_FEE_BPS:-0}
       USER_PROFILE_DB_PATH: /app/memory_data/user_profiles.db
+      DATABASE_URL: ${DATABASE_URL:-}
+      PG_POOL_MIN_SIZE: ${PG_POOL_MIN_SIZE:-2}
+      PG_POOL_MAX_SIZE: ${PG_POOL_MAX_SIZE:-16}
+      UVICORN_WORKERS: ${UVICORN_WORKERS:-1}
+      API_THREADPOOL_WORKERS: ${API_THREADPOOL_WORKERS:-32}
+      TRADING_TOOL_MAX_CONCURRENCY: ${TRADING_TOOL_MAX_CONCURRENCY:-32}
+      HTTP_MAX_CONNECTIONS: ${HTTP_MAX_CONNECTIONS:-100}
+      HTTP_MAX_KEEPALIVE_CONNECTIONS: ${HTTP_MAX_KEEPALIVE_CONNECTIONS:-40}
+      METRICS_AUTH_TOKEN: ${METRICS_AUTH_TOKEN:-}
     volumes:
       - tokenlyfy_data:/app/memory_data
     expose:
@@ -205,8 +216,19 @@ services:
       WEB_PUSH_MAX_SUBSCRIPTIONS_PER_USER: ${WEB_PUSH_MAX_SUBSCRIPTIONS_PER_USER:-10}
       WEB_PUSH_TIMEOUT_SECONDS: ${WEB_PUSH_TIMEOUT_SECONDS:-10}
       USER_PROFILE_DB_PATH: /app/memory_data/user_profiles.db
+      DATABASE_URL: ${DATABASE_URL:-}
+      PG_POOL_MIN_SIZE: ${PG_POOL_MIN_SIZE:-2}
+      PG_POOL_MAX_SIZE: ${PG_POOL_MAX_SIZE:-8}
+      HTTP_MAX_CONNECTIONS: ${HTTP_MAX_CONNECTIONS:-100}
+      HTTP_MAX_KEEPALIVE_CONNECTIONS: ${HTTP_MAX_KEEPALIVE_CONNECTIONS:-40}
     volumes:
       - tokenlyfy_data:/app/memory_data
+    healthcheck:
+      test: ["CMD", "python", "-m", "hello_agents.api.worker", "--healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 25s
 
   frontend:
     build:

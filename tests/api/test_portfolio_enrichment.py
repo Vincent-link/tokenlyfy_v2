@@ -1,7 +1,7 @@
 import json
 
+import httpx
 import pytest
-import requests
 
 from hello_agents.api.portfolio_enrichment import (
     attach_portfolio_evidence, cost_basis_candidates, sync_historical_sol_prices,
@@ -29,7 +29,7 @@ def mock_prices(monkeypatch, points):
         calls.append((url, kwargs))
         return Response()
     monkeypatch.setenv('PORTFOLIO_HISTORICAL_PRICES_ENABLED', '1')
-    monkeypatch.setattr('hello_agents.api.portfolio_enrichment.requests.get', get)
+    monkeypatch.setattr('hello_agents.api.portfolio_enrichment.http_get', get)
     return calls
 
 
@@ -72,8 +72,8 @@ def test_unreliable_quotes_stay_unknown_without_repeated_requests(storage, monke
 
 def test_network_failure_preserves_other_analytics(storage, monkeypatch):
     monkeypatch.setenv('PORTFOLIO_HISTORICAL_PRICES_ENABLED', '1')
-    def fail(*a, **kw): raise requests.Timeout()
-    monkeypatch.setattr('hello_agents.api.portfolio_enrichment.requests.get', fail)
+    def fail(*a, **kw): raise httpx.ReadTimeout("timeout")
+    monkeypatch.setattr('hello_agents.api.portfolio_enrichment.http_get', fail)
     sync_historical_sol_prices(storage, [fee_row()])
     assert storage.get_historical_sol_prices([1700000000])[1700000000]['evidence'] is None
 

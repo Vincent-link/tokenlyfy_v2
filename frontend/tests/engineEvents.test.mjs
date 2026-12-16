@@ -44,4 +44,9 @@ const secondQuery = appendEngineEvent(secondStarted, {
 });
 assert.deepEqual(engineProgressSteps([], secondQuery), ['钱包余额工具 · 正在查询']);
 assert.equal(appendEngineEvent(secondQuery, saved[2]), secondQuery, 'late first-run events remain rejected');
+// Malformed non-string or blank status steps must never throw during split(' · ')
+assert.deepEqual(
+  engineProgressSteps([undefined, null, '', '   ', '钱包余额工具 · 读取余额'], secondQuery),
+  ['钱包余额工具 · 正在查询'],
+);
 console.log('engineEvents tests passed');

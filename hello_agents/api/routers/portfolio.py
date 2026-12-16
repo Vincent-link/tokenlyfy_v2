@@ -6,16 +6,20 @@ import logging
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from typing import Dict
-from fastapi import APIRouter, Header, Query
+from fastapi import APIRouter, Header, Query, Request
 from fastapi.responses import JSONResponse
 import hello_agents.api.chat_runtime as chat_runtime_module
 import hello_agents.api.portfolio_enrichment as portfolio_enrichment_module
-import hello_agents.api.request_context as request_context_module
 import hello_agents.api.services.wallet as wallet_service
 import hello_agents.api.solana_activities as solana_activities_module
 import hello_agents.api.wallet_auth as wallet_auth_module
 import hello_agents.wallet as wallet_module
 from hello_agents.api.dependencies import ApplicationServices
+from hello_agents.api.schemas import (
+    CostBasisSaveRequest,
+    PortfolioResponse,
+    json_body_openapi,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -32,8 +36,12 @@ def build(services: ApplicationServices):
     expensive_rate_limits = services.expensive_rate_limits
     profile_store = services.profile_store
 
-    @app.get("/wallet/portfolio")
+    @app.get(
+        "/wallet/portfolio",
+        responses={200: {"model": PortfolioResponse}},
+    )
     async def wallet_portfolio(
+        req: Request,
         user_id: str | None = Query(None, description="用户 ID"),
         refresh: bool = Query(
             True, description="为 true 时实时 RPC 拉取并回写画像快照"
@@ -41,8 +49,7 @@ def build(services: ApplicationServices):
         x_user_id: str | None = Header(None, alias="x-user-id"),
     ):
         """按 user_id 返回资产组合；refresh=true 时与 link 类似拉链上并更新快照。"""
-        req = request_context_module._current_request.get()
-        auth_uid, err = wallet_auth_module.require_auth_user(
+        auth_uid, err = await wallet_auth_module.require_auth_user_async(
             req.headers if req else None, auth_store
         )
         if err:
@@ -62,7 +69,7 @@ def build(services: ApplicationServices):
             return JSONResponse(
                 status_code=400, content={"ok": False, "error": "缺少 user_id"}
             )
-        p = profile_store.get(uid)
+        p = await asyncio.to_thread(profile_store.get, uid)
         if not p or not (p.wallet_connections or []):
             return JSONResponse(
                 content={
@@ -186,7 +193,8 @@ def build(services: ApplicationServices):
         pos_snap = wallet_service._positions_snapshot_from_agg(agg)
         tok_snap = wallet_service._tokens_snapshot_from_agg(agg)
         now = datetime.now(timezone.utc).isoformat()
-        profile_store.update(
+        await asyncio.to_thread(
+            profile_store.update,
             uid,
             wallet_balance_snapshot=snapshot,
             wallet_positions_snapshot=pos_snap,
@@ -216,30 +224,34 @@ def build(services: ApplicationServices):
         )
 
     @app.get("/wallet/cost-basis")
-    async def wallet_cost_basis_list():
-        req = request_context_module._current_request.get()
-        uid, err = wallet_auth_module.require_auth_user(
+    async def wallet_cost_basis_list(req: Request):
+        uid, err = await wallet_auth_module.require_auth_user_async(
             req.headers if req else None, auth_store
         )
         if err:
             return JSONResponse(status_code=401, content={"ok": False, "error": err})
-        p = profile_store.get(uid)
+        p = await asyncio.to_thread(profile_store.get, uid)
         address = solana_activities_module.pick_solana_address(
             list(getattr(p, "wallet_connections", None) or []), uid
         )
-        rows = _storage.list_wallet_activities(
-            user_id=uid, wallet_address=address, limit=None
+        rows = await asyncio.to_thread(
+            _storage.list_wallet_activities,
+            user_id=uid,
+            wallet_address=address,
+            limit=None,
         )
-        records = _storage.list_wallet_cost_basis(uid, address)
+        records = await asyncio.to_thread(_storage.list_wallet_cost_basis, uid, address)
         return {
             "ok": True,
             "items": portfolio_enrichment_module.cost_basis_candidates(rows, records),
         }
 
-    @app.post("/wallet/cost-basis")
-    async def wallet_cost_basis_save():
-        req = request_context_module._current_request.get()
-        uid, err = wallet_auth_module.require_auth_user(
+    @app.post(
+        "/wallet/cost-basis",
+        openapi_extra=json_body_openapi(CostBasisSaveRequest),
+    )
+    async def wallet_cost_basis_save(req: Request):
+        uid, err = await wallet_auth_module.require_auth_user_async(
             req.headers if req else None, auth_store
         )
         if err:
@@ -282,12 +294,15 @@ def build(services: ApplicationServices):
                 status_code=400,
                 content={"ok": False, "error": "请填写有效的原始总成本（美元）"},
             )
-        p = profile_store.get(uid)
+        p = await asyncio.to_thread(profile_store.get, uid)
         address = solana_activities_module.pick_solana_address(
             list(getattr(p, "wallet_connections", None) or []), uid
         )
-        rows = _storage.list_wallet_activities(
-            user_id=uid, wallet_address=address, limit=None
+        rows = await asyncio.to_thread(
+            _storage.list_wallet_activities,
+            user_id=uid,
+            wallet_address=address,
+            limit=None,
         )
         candidates = portfolio_enrichment_module.cost_basis_candidates(rows, [])
         if not any(
@@ -297,7 +312,8 @@ def build(services: ApplicationServices):
                 status_code=404,
                 content={"ok": False, "error": "没有找到属于当前钱包的这笔转入记录"},
             )
-        _storage.save_wallet_cost_basis(
+        await asyncio.to_thread(
+            _storage.save_wallet_cost_basis,
             uid,
             address,
             signature,

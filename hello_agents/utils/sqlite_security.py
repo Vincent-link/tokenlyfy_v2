@@ -21,16 +21,32 @@ def _require_regular_file(path: str) -> None:
 def _chmod_no_follow(path: str, mode: int, *, expect_dir: bool) -> None:
     """Apply mode without following symlinks on both macOS and Linux.
 
-    Linux raises ``NotImplementedError`` for ``os.chmod(..., follow_symlinks=False)``,
-    so we open the target with ``O_NOFOLLOW`` and apply ``os.fchmod`` on the
-    verified descriptor.
+    Avoids opening and closing SQLite artifacts whenever possible: on POSIX,
+    calling ``close()`` on any descriptor to an inode releases all ``fcntl``
+    advisory locks held by the process on that inode, which can invalidate
+    active SQLite WAL ``-shm`` locks held by other connections in the same
+    process.
     """
+
+    kind_label = "real directory" if expect_dir else "regular file"
+    st = os.lstat(path)
+    is_expected = stat.S_ISDIR(st.st_mode) if expect_dir else stat.S_ISREG(st.st_mode)
+    if stat.S_ISLNK(st.st_mode) or not is_expected:
+        raise OSError(f"SQLite path must be a {kind_label}: {path}")
+    if stat.S_IMODE(st.st_mode) == mode:
+        return
+
+    if os.chmod in os.supports_follow_symlinks:
+        try:
+            os.chmod(path, mode, follow_symlinks=False)
+            return
+        except NotImplementedError:
+            pass
 
     flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
     if expect_dir:
         flags |= getattr(os, "O_DIRECTORY", 0)
 
-    kind_label = "real directory" if expect_dir else "regular file"
     try:
         descriptor = os.open(path, flags)
     except OSError as exc:
@@ -44,9 +60,12 @@ def _chmod_no_follow(path: str, mode: int, *, expect_dir: bool) -> None:
             if stat.S_ISLNK(st_mode) or not is_expected:
                 raise OSError(f"SQLite path must be a {kind_label}: {path}") from exc
             if os.chmod in os.supports_follow_symlinks:
-                os.chmod(path, mode, follow_symlinks=False)
-            else:
-                os.chmod(path, mode)
+                try:
+                    os.chmod(path, mode, follow_symlinks=False)
+                    return
+                except NotImplementedError:
+                    pass
+            os.chmod(path, mode)
             return
         raise
 
@@ -104,14 +123,25 @@ def prepare_sqlite_storage(db_path: str) -> str:
         raise OSError(f"SQLite data directory must be a real directory: {data_directory}")
     _chmod_no_follow(data_directory, SQLITE_DIRECTORY_MODE, expect_dir=True)
 
-    flags = os.O_RDWR | os.O_CREAT
-    flags |= getattr(os, "O_CLOEXEC", 0)
-    flags |= getattr(os, "O_NOFOLLOW", 0)
-    descriptor = os.open(absolute_path, flags, SQLITE_FILE_MODE)
     try:
-        os.fchmod(descriptor, SQLITE_FILE_MODE)
-    finally:
-        os.close(descriptor)
+        os.lstat(absolute_path)
+    except FileNotFoundError:
+        flags = os.O_RDWR | os.O_CREAT | os.O_EXCL
+        flags |= getattr(os, "O_CLOEXEC", 0)
+        flags |= getattr(os, "O_NOFOLLOW", 0)
+        try:
+            descriptor = os.open(absolute_path, flags, SQLITE_FILE_MODE)
+        except FileExistsError:
+            _require_regular_file(absolute_path)
+            _chmod_no_follow(absolute_path, SQLITE_FILE_MODE, expect_dir=False)
+        else:
+            try:
+                os.fchmod(descriptor, SQLITE_FILE_MODE)
+            finally:
+                os.close(descriptor)
+    else:
+        _require_regular_file(absolute_path)
+        _chmod_no_follow(absolute_path, SQLITE_FILE_MODE, expect_dir=False)
 
     secure_sqlite_artifacts(absolute_path)
     return absolute_path

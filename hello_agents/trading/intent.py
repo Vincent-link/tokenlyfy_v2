@@ -455,7 +455,7 @@ intent: greeting|balance_query|deposit|swap|quote|asset_discovery|token_detail|t
 complexity: simple|complex；use_reasoning: boolean；confidence: 0~1；reason: 简短中文理由。
 semantics 必须包含以下字段：
 - request_mode: action|consultation。action 仅用于用户本轮明确请求具体操作；咨询、假设、否定、未决定、能力边界讨论属于 consultation。
-- swap_control: none|clarify|modify|quote|confirm|cancel|repeat。clarify 表示用户本轮正在补充上一轮未填完的兑换参数；modify 表示用户明确修改紧邻的未提交交易草稿（如卡片后说“改成5个”“换成USDT”），只提取本轮修改字段，由服务端合并；新交易不能标成 modify。quote 可表示新报价请求或刷新旧报价；新报价必须同时提取本轮 swap 参数。confirm 仅用于已有完整交易卡的确认，swap=null。confirm 仅恢复确认卡，不表示签名或执行交易。
+- swap_control: none|clarify|modify|quote|confirm|cancel|repeat。clarify 仅用于 history 紧邻上一轮存在待补充的 swap_clarification、且用户本轮正在补充未填完参数时；若没有待补充草稿，新的买卖请求（即使缺少支付资产或数量）绝不能标成 clarify，应标成 none 或 quote。modify 表示用户明确修改紧邻的未提交交易草稿（如卡片后说“改成5个”“换成USDT”），只提取本轮修改字段，由服务端合并；新交易不能标成 modify。quote 可表示新报价请求或刷新旧报价；新报价必须同时提取本轮 swap 参数。confirm 仅用于已有完整交易卡的确认，swap=null。confirm 仅恢复确认卡，不表示签名或执行交易。
 - swap: null 或 {amount:字符串或null,amount_percent:字符串或null,input_symbol:字符串或null,input_mint:字符串或null,output_symbol:字符串或null,output_mint:字符串或null}。
   amount 是用户明确给出的十进制输入数量；仅明确要求全部时使用 "__ALL__"。不可推算用户没有授权的数量，不可把预计输出数量当成输入数量。
   amount_percent 是用户明确选择的支付资产余额比例，使用 0 到 100 之间的十进制字符串（不含百分号），例如“卖出25%”为 "25"，“卖出一半”为 "50"。此时 amount=null，由服务端查询最新余额并按代币精度计算，禁止自行根据快照推算数量。amount 与 amount_percent 互斥；本轮只补充目标币种时不要重新填入历史数量。
@@ -476,9 +476,10 @@ semantics 必须包含以下字段：
 4. Mint 只可取自本轮用户原文或可信 asset_refs / history 的结构化资产引用，不能从 assistant 正文猜测；本轮 asset_refs 中 source=user_selection 表示用户在界面选定的币种，可用它补齐 mint，但不能据此推定数量或买卖授权。同名多个 mint 且用户未选定时不能自行选择，保留 mint=null 让用户选币。不能伪造地址。symbol 可取本轮用户原文，明确核心资产可写 SOL/USDC/USDT/JUP。仅给 mint 时保留对应 input_mint/output_mint，未知 symbol=null，服务端按精确地址查询元数据；不能丢弃地址或猜币名。
 5. history 中的 swap_intent 仅供本轮明确 modify/quote/confirm/repeat 控制引用；没有本轮命令不能延续旧交易。余额查询不能被历史换币命令变成新交易。modify 不得越过取消、trade_status（已提交/待确认/已成交）或其他话题恢复旧交易。
 6. 查余额、明确兑换/报价/充值、交易状态用 simple；持仓诊断、配置、风险权衡、规划用 complex 和 use_reasoning=true。
-7. 协议概念（delegate、确认级别、手续费机制、Jupiter 报价语义）没有当前钱包/订单问题时用 concept_explanation；价格提醒的创建可用 general_qa + action + price_alert。
+7. 协议概念（delegate、确认级别、手续费机制、Jupiter 报价语义）没有当前钱包/订单问题时用 concept_explanation；询问 Noa 自身功能、能帮用户做什么、使用方式或产品交易安全边界时用 general_qa + consultation（不要归为 concept_explanation）；价格提醒的创建可用 general_qa + action + price_alert。
 8. 用户在回答紧邻的交易参数追问时，如“全部”“卖出25%”“卖出一半”“10个”“换成USDC”，属于 action + clarify，不是 quote/confirm；保留缺失参数，不能把问题当成交易完成。取消、已提交、已成交或转到其他话题后，不可用零散回复复活旧请求。
 例：“卖出 JUP” -> swap_control=none，swap={input_symbol:"JUP",amount:null,output_symbol:null}。
+例：“我想买入 FRONTIER，请先让我选择付款资产和数量，再获取报价”（没有上一轮 swap_clarification 时是新买入请求，禁止标 clarify） -> swap_control=none，swap={output_symbol:"FRONTIER",output_mint:"对应asset_refs中的mint或null",input_symbol:null,amount:null}；随后“用 SOL 支付” -> swap_control=clarify，swap={input_symbol:"SOL"}。
 随后“全部” -> swap_control=clarify，swap={amount:"__ALL__"}；仍需询问目标资产。
 也可先选“卖出25%” -> swap_control=clarify，swap={amount:null,amount_percent:"25"}；随后“换成USDC” -> swap_control=clarify，swap={output_symbol:"USDC"}，服务端保留此前选择的比例。
 随后“USDC” -> swap_control=clarify，swap={output_symbol:"USDC"}。

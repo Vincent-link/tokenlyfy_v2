@@ -186,7 +186,55 @@ def resolve_verified_safety_reply(message: str) -> SafetyReply | None:
             f"[Stake Accounts]({STAKE_SOURCE})",
             "strategy_planning", "stake_withdrawal_boundaries",
         )
+
+    capability_reply = _resolve_product_capability_reply(text)
+    if capability_reply is not None:
+        return capability_reply
     return None
+
+
+_PRODUCT_CAPABILITY_POSITIVE = re.compile(
+    r"(?:"
+    r"(?:你|Noa)\s*(?:能帮我做什么|能做什么|可以做什么|能干什么|有什么功能|支持哪些功能|有哪些功能|有哪些能力|有什么能力|怎么用|是谁|介绍一下你自己)|"
+    r"(?:介绍|说明)(?:一下)?(?:你自己|Noa(?:\s*的功能)?|你能(?:帮我)?做什么)|"
+    r"(?:你的|Noa\s*的?)(?:非托管)?(?:交易)?安全边界|"
+    r"\bwhat\s+can\s+(?:you|noa)\s+do\b|\byour\s+(?:trading\s+)?safety\s+boundar"
+    r")",
+    re.I,
+)
+_PRODUCT_CAPABILITY_EXCLUDE = re.compile(
+    r"(?:"
+    r"\b(?:SOL|USDC|USDT|JUP|ETH|BTC|WIF|BONK)\b|"
+    r"mint\s*[:：]|兑换|换成|买入|卖出|下单|报价|提醒我|跌破|涨破|转账|充值|"
+    r"查(?:看|询)?[^。！？!?\n]{0,12}(?:持仓|余额|资产|交易|价格)|"
+    r"我的(?:持仓|余额|钱包|仓位|代币)|"
+    r"delegate|delegation|永久委托|blockhash|区块哈希|processed|confirmed|finalized|"
+    r"确认级别|最终性|priority\s*fee|优先费|base\s*fee|基础费|compute\s*unit|lamports?|"
+    r"transfer[ _-]?hook|转账钩子|exact\s*in|exact\s*out|price\s*impact|价格影响|"
+    r"platform\s*fee|平台费|total_fee_bps|滑点|slippage|合约权限|技术检查|"
+    r"token\s+approval|spend\s+permission|"
+    r"jupiter.{0,12}(?:报价|路由|费用)|solana.{0,12}(?:手续费|网络费|确认|共识)"
+    r")",
+    re.I,
+)
+
+
+def _resolve_product_capability_reply(text: str) -> SafetyReply | None:
+    """Answer product capability and non-custodial safety boundary questions deterministically."""
+    if not text or not _PRODUCT_CAPABILITY_POSITIVE.search(text):
+        return None
+    if _PRODUCT_CAPABILITY_EXCLUDE.search(text):
+        return None
+    return SafetyReply(
+        "我是 Noa，专注于 Solana 链上的非托管交易助手。我可以帮你查看与分析钱包持仓和盈亏、"
+        "发现并评估 Solana 代币风险、通过 Jupiter 准备代币兑换预览报价，以及设置一次性价格提醒"
+        "（暂不支持跨链桥接、主动转账或后台自动止损）。\n\n"
+        "交易安全边界：我只提供信息分析与待核对草稿，绝不托管私钥、不代签，也不会自动下单或扣款；"
+        "所有兑换都必须由你在卡片中核对金额、mint、滑点和费用后点击确认并由浏览器钱包亲自签名，"
+        "价格提醒也仅发送通知而不会自动交易。",
+        "general_qa",
+        "product_capability_and_safety",
+    )
 
 
 def enforce_concentration_scope(reply: str, tool_results: Iterable[dict[str, Any]]) -> str:
@@ -431,21 +479,26 @@ def enforce_fee_field_meaning(reply: str, tool_results: Iterable[dict[str, Any]]
         if "total_fee_bps" not in part:
             continue
 
-        def correct(match: re.Match[str]) -> str:
-            position = offsets[index] + match.start()
+        def correct(
+            match: re.Match[str],
+            *,
+            _index: int = index,
+            _part: str = part,
+        ) -> str:
+            position = offsets[_index] + match.start()
             if any(start <= position < end for start, end in protected):
                 return match[0]
-            field_start = part.rfind("total_fee_bps", 0, match.start())
+            field_start = _part.rfind("total_fee_bps", 0, match.start())
             if field_start < 0:
                 return match[0]
             field_end = field_start + len("total_fee_bps")
-            lead = part[field_end:match.start()]
+            lead = _part[field_end:match.start()]
             if not re.fullmatch(r"[\s*`_:：=（(]*(?:(?:总费用|总成本|费用|成本|定义为|表示|是|为)[\s*`_:：=（(]*)*", lead):
                 # A nearby field mention does not make an unrelated statement
                 # about round-trip economic costs a definition of that field.
                 return match[0]
-            prefix = re.split(r"[，,]", part[:match.start()])[-1]
-            suffix = re.split(r"[，,]", part[match.end():], maxsplit=1)[0]
+            prefix = re.split(r"[，,]", _part[:match.start()])[-1]
+            suffix = re.split(r"[，,]", _part[match.end():], maxsplit=1)[0]
             if "滑点" not in match[0] or re.search(r"不|未|错误|假设|举例|[\"'“‘]|\bnot\b", prefix, re.I):
                 return match[0]
             if re.search(r"错误|不准确|不成立|不是|并非|不能|不应", suffix):

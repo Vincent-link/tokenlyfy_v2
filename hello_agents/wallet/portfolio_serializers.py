@@ -11,9 +11,6 @@ def serialize_portfolio_token_rows(bal: ChainBalance) -> List[Dict[str, Any]]:
     """原生 + SPL/ERC20 一行一个 dict，供 by_chain_tokens 使用。"""
     nat_name = {
         ChainId.SOLANA: "Solana",
-        ChainId.ETHEREUM: "Ethereum",
-        ChainId.BSC: "BNB Chain",
-        ChainId.POLYGON: "Polygon",
     }.get(bal.chain_id, bal.native.symbol)
 
     rows: List[Dict[str, Any]] = [

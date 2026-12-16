@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import {
   postSwapSuggestions,
@@ -19,7 +19,11 @@ import { HISTORY_LOAD_TIMEOUT_ERROR, HISTORY_LOAD_TIMEOUT_MS, Message, RECOMMEND
 import {
   type ChatSwapReviewCardHandle
 } from '../components/ChatSwapReviewCard';
-import { useTradingContext } from '../context/TradingContext';
+import {
+  useAuthContext,
+  useRefreshSignals,
+  useSessionNav,
+} from '../context/TradingContext';
 import { normalizeChatAssets, type ChatSelectedAsset } from '../lib/chatAssets';
 import {
   getHistorySwapQuoteRequest,
@@ -29,7 +33,7 @@ import {
 } from '../lib/chatHistoryPolicy';
 import { resolveChatSessionAfterAuth } from '../lib/chatSessionState';
 import { latestTradeStatuses, mergeTradeStatus, tradeCardInvalidationReason, tradeStatusCardIndexes, withContinuedSwapDraft, type ContinuedSwapDraft } from '../lib/chatTradeLifecycle';
-import { appendEngineEvent, type EngineEvent } from '../lib/engineEvents';
+import { appendEngineEvent, engineProgressSteps, type EngineEvent } from '../lib/engineEvents';
 import {
   dispatchInlineNextStep,
   type InlineNextStepAction
@@ -51,18 +55,19 @@ import {
 export function useChatController() {
   const navigate = useNavigate();
   const location = useLocation();
-  const {
-    userId,
-    authReady,
-    resumeSessionId,
-    onResumeConsumed,
-    setActiveSessionId,
-    bumpHistoryRefresh,
-    newChatTick,
-    bumpPortfolioRefresh,
-  } = useTradingContext();
+  const { userId, authReady } = useAuthContext();
+  const { bumpHistoryRefresh, newChatTick, bumpPortfolioRefresh } = useRefreshSignals();
+  const { resumeSessionId, onResumeConsumed, setActiveSessionId } = useSessionNav();
   const [messages, setMessages] = useState<Message[]>([]);
-  const [input, setInput] = useState('');
+  const [composerDraft, setComposerDraft] = useState<{ text: string; version: number }>({
+    text: '',
+    version: 0,
+  });
+  const composerInputRef = useRef('');
+  const setComposerText = useCallback((text: string) => {
+    composerInputRef.current = text;
+    setComposerDraft((prev) => ({ text, version: prev.version + 1 }));
+  }, []);
   const [draftAssets, setDraftAssets] = useState<ChatSelectedAsset[]>([]);
   const [loading, setLoading] = useState(false);
   const [sessionId, setSessionId] = useState<string | undefined>(() => getStoredTradingSessionId());
@@ -77,10 +82,16 @@ export function useChatController() {
   const [progressSteps, setProgressSteps] = useState<string[]>([]);
   const [engineEvents, setEngineEvents] = useState<EngineEvent[]>([]);
   const [streamingReply, setStreamingReply] = useState('');
+  const [thinkingStartedAt, setThinkingStartedAt] = useState<number | null>(null);
+  const [thinkingDurationMs, setThinkingDurationMs] = useState<number | undefined>(undefined);
   const [followLatest, setFollowLatest] = useState(true);
   const messagesRef = useRef<HTMLDivElement>(null);
   const streamDeltaBufferRef = useRef('');
   const streamFlushTimerRef = useRef<number | null>(null);
+  const thinkingStartedAtRef = useRef<number | null>(null);
+  const thinkingDurationMsRef = useRef<number | undefined>(undefined);
+  const liveProgressStepsRef = useRef<string[]>([]);
+  const liveEngineEventsRef = useRef<EngineEvent[]>([]);
   const abortControllerRef = useRef<AbortController | null>(null);
   const chatRequestGenerationRef = useRef(0);
   const recommendationAbortRef = useRef<AbortController | null>(null);
@@ -100,11 +111,20 @@ export function useChatController() {
   const tradeViewScope = `${userId || ''}:${sessionId || ''}`;
   const tradeViewScopeRef = useRef(tradeViewScope);
   tradeViewScopeRef.current = tradeViewScope;
-  const tradeStatuses = latestTradeStatuses(messages);
-  const statusCardIndexes = tradeStatusCardIndexes(messages);
-  const effectiveTradeStatus = (message: Message) => message.trade_status?.request_id
-    ? tradeStatuses.get(message.trade_status.request_id) ?? message.trade_status : message.trade_status;
-  const unresolvedTrade = messages.map(effectiveTradeStatus).find(isUnresolvedSwapStatus);
+  const tradeStatuses = useMemo(() => latestTradeStatuses(messages), [messages]);
+  const statusCardIndexes = useMemo(() => tradeStatusCardIndexes(messages), [messages]);
+  const effectiveTradeStatus = useCallback(
+    (message: Message) => (
+      message.trade_status?.request_id
+        ? tradeStatuses.get(message.trade_status.request_id) ?? message.trade_status
+        : message.trade_status
+    ),
+    [tradeStatuses],
+  );
+  const unresolvedTrade = useMemo(
+    () => messages.map(effectiveTradeStatus).find(isUnresolvedSwapStatus),
+    [messages, effectiveTradeStatus],
+  );
   const updateTradeStatus = (sourceIndex: number, status: ChatTradeStatusPayload) => {
     if (tradeViewScopeRef.current !== tradeViewScope) return;
     const sourceKey = messages[sourceIndex] ? messageRenderKey(messages[sourceIndex], sourceIndex) : undefined;
@@ -136,10 +156,16 @@ export function useChatController() {
     abortControllerRef.current?.abort(new ApiRequestAbortedError('manual'));
     abortControllerRef.current = null;
     discardBufferedStream();
+    thinkingStartedAtRef.current = null;
+    thinkingDurationMsRef.current = undefined;
+    liveProgressStepsRef.current = [];
+    liveEngineEventsRef.current = [];
     setLoading(false);
     setProgressSteps([]);
     setEngineEvents([]);
     setStreamingReply('');
+    setThinkingStartedAt(null);
+    setThinkingDurationMs(undefined);
   }, [discardBufferedStream]);
 
   const flushBufferedStream = useCallback(() => {
@@ -159,7 +185,7 @@ export function useChatController() {
     if (!authReady) return;
     const requestId = recommendationRequestRef.current + 1;
     recommendationRequestRef.current = requestId;
-    recommendationAbortRef.current?.abort();
+    recommendationAbortRef.current?.abort(new ApiRequestAbortedError('manual'));
     recommendationAbortRef.current = null;
     if (!userId) {
       setRecommendationState({ status: 'idle', prompts: [] });
@@ -222,14 +248,14 @@ export function useChatController() {
     const state = location.state as { draftMessage?: string; selected_assets?: unknown } | null;
     const draft = state?.draftMessage?.trim();
     if (!draft) return;
-    setInput(draft);
+    setComposerText(draft);
     setDraftAssets(normalizeChatAssets(state?.selected_assets));
     navigate(location.pathname, { replace: true, state: {} });
-  }, [location.state, location.pathname, navigate]);
+  }, [location.state, location.pathname, navigate, setComposerText]);
 
   const resetHistoryLoad = useCallback(() => {
     historyRequestRef.current += 1;
-    historyAbortRef.current?.abort();
+    historyAbortRef.current?.abort(new ApiRequestAbortedError('manual'));
     historyAbortRef.current = null;
     historyTargetRef.current = undefined;
     setHistoryLoading(false);
@@ -240,7 +266,7 @@ export function useChatController() {
   const loadSessionHistory = useCallback(async (targetSessionId: string) => {
     if (!authReady || !userId) return;
     cancelChatRequest();
-    historyAbortRef.current?.abort();
+    historyAbortRef.current?.abort(new ApiRequestAbortedError('manual'));
     const controller = new AbortController();
     historyAbortRef.current = controller;
     const requestId = historyRequestRef.current + 1;
@@ -262,11 +288,16 @@ export function useChatController() {
     discardBufferedStream();
     let timeoutId: number | undefined;
     try {
+      const detailPromise = getChatSessionDetail(userId, targetSessionId, controller.signal);
+      void detailPromise.catch(() => undefined);
       const response = await Promise.race([
-        getChatSessionDetail(userId, targetSessionId, controller.signal),
+        detailPromise,
         new Promise<never>((_resolve, reject) => {
           timeoutId = window.setTimeout(
-            () => { reject(new Error(HISTORY_LOAD_TIMEOUT_ERROR)); controller.abort(); },
+            () => {
+              reject(new Error(HISTORY_LOAD_TIMEOUT_ERROR));
+              controller.abort(new ApiRequestAbortedError('request_timeout'));
+            },
             HISTORY_LOAD_TIMEOUT_MS,
           );
         }),
@@ -311,7 +342,7 @@ export function useChatController() {
     clearStoredTradingSessionId();
     setSessionId(undefined);
     setMessages([]);
-    setInput('');
+    setComposerText('');
     setDraftAssets([]);
     setProgressSteps([]);
     setEngineEvents([]);
@@ -322,7 +353,7 @@ export function useChatController() {
     setActiveSessionId(undefined);
     swapCardRefs.current.clear();
     editedSwapDrafts.current.clear();
-  }, [cancelChatRequest, discardBufferedStream, newChatTick, resetHistoryLoad, setActiveSessionId]);
+  }, [cancelChatRequest, discardBufferedStream, newChatTick, resetHistoryLoad, setActiveSessionId, setComposerText]);
 
   useEffect(() => {
     const resolution = resolveChatSessionAfterAuth({
@@ -366,20 +397,30 @@ export function useChatController() {
     // 清除目标锁，确保第二次运行能重新发起历史请求，而不是永久 loading。
     historyTargetRef.current = undefined;
     historyRequestRef.current += 1;
-    historyAbortRef.current?.abort();
+    historyAbortRef.current?.abort(new ApiRequestAbortedError('manual'));
   }, []);
 
   useEffect(() => {
     void refreshRecommendedPrompts();
     return () => {
       recommendationRequestRef.current += 1;
-      recommendationAbortRef.current?.abort();
+      recommendationAbortRef.current?.abort(new ApiRequestAbortedError('manual'));
       recommendationAbortRef.current = null;
     };
   }, [newChatTick, refreshRecommendedPrompts]);
 
   const applyAssistantPayload = (res: TradingChatResponse) => {
     if (res.reply === undefined) return;
+    const fallbackSteps = engineProgressSteps(
+      liveProgressStepsRef.current,
+      liveEngineEventsRef.current,
+    );
+    const executionSteps = res.analysis_steps?.join('\n')
+      || (fallbackSteps.length > 0 ? fallbackSteps.join('\n') : undefined);
+    const measuredDurationMs = thinkingDurationMsRef.current
+      ?? (thinkingStartedAtRef.current !== null
+        ? Math.max(100, Date.now() - thinkingStartedAtRef.current)
+        : undefined);
     setMessages((prev) => [
       ...prev,
       {
@@ -390,7 +431,8 @@ export function useChatController() {
         error_code: res.error_code,
         retryable: res.retryable,
         quick_actions: res.quick_actions ?? undefined,
-        executionSteps: res.analysis_steps?.join('\n') || undefined,
+        executionSteps,
+        thinkingDurationMs: executionSteps ? measuredDurationMs : undefined,
         deposit_card: res.deposit_card ?? undefined,
         portfolio_card: res.portfolio_card ?? undefined,
         swap_intent: res.swap_intent ?? undefined,
@@ -404,22 +446,31 @@ export function useChatController() {
 
   /** overrideText：来自推荐问题时直接发送该文案，不经过输入框 */
   const submitMessage = async (overrideText?: string, selectedAssets?: ChatSelectedAsset[], continued?: { intent: ChatSwapIntentPayload; draft: ContinuedSwapDraft }) => {
-    const text = (overrideText !== undefined ? overrideText : input).trim();
+    const text = (overrideText !== undefined ? overrideText : composerInputRef.current).trim();
     if (!authReady || !text || loading || historyLoading || abortControllerRef.current !== null) return;
     const assets = normalizeChatAssets(overrideText !== undefined ? selectedAssets : draftAssets);
     if (!userId) {
-      navigate('/login?from=/chat', { state: { draftMessage: text, selected_assets: assets } });
+      navigate(`/login?from=${encodeURIComponent('/chat')}`, {
+        state: { draftMessage: text, selected_assets: assets },
+      });
       return;
     }
     setHistoryLoadError(null);
     setHistoryLoadTarget(undefined);
-    setInput('');
+    setComposerText('');
     setDraftAssets([]);
     setFollowLatest(true);
     setMessages((prev) => [...prev, { role: 'user', content: text, selected_assets: assets }]);
+    const startedAt = Date.now();
+    thinkingStartedAtRef.current = startedAt;
+    thinkingDurationMsRef.current = undefined;
+    liveProgressStepsRef.current = [];
+    liveEngineEventsRef.current = [];
     setProgressSteps([]);
     setEngineEvents([]);
     setStreamingReply('');
+    setThinkingStartedAt(startedAt);
+    setThinkingDurationMs(undefined);
     discardBufferedStream();
     setLoading(true);
     const requestGeneration = chatRequestGenerationRef.current + 1;
@@ -434,16 +485,30 @@ export function useChatController() {
         || controller.signal.aborted
       ) return;
       if (event.type === 'status') {
-        setProgressSteps((previous) => previous.includes(event.message) ? previous : [...previous, event.message]);
+        const message = typeof event.message === 'string' ? event.message.trim() : '';
+        if (!message) return;
+        if (!liveProgressStepsRef.current.includes(message)) {
+          liveProgressStepsRef.current = [...liveProgressStepsRef.current, message];
+        }
+        setProgressSteps((previous) => previous.includes(message) ? previous : [...previous, message]);
       } else if (event.type === 'engine_event') {
+        liveEngineEventsRef.current = appendEngineEvent(liveEngineEventsRef.current, event.event);
         setEngineEvents((previous) => appendEngineEvent(previous, event.event));
       } else if (event.type === 'intent') {
         const name = String(event.intent.intent || '').trim();
         if (name) {
-          const label = `已识别意图：${name}`;
+          const label = `已识别意图 · ${name}`;
+          if (!liveProgressStepsRef.current.includes(label)) {
+            liveProgressStepsRef.current = [...liveProgressStepsRef.current, label];
+          }
           setProgressSteps((previous) => previous.includes(label) ? previous : [...previous, label]);
         }
       } else if (event.type === 'answer_delta') {
+        if (thinkingDurationMsRef.current === undefined && thinkingStartedAtRef.current !== null) {
+          const elapsed = Math.max(100, Date.now() - thinkingStartedAtRef.current);
+          thinkingDurationMsRef.current = elapsed;
+          setThinkingDurationMs(elapsed);
+        }
         queueStreamingDelta(event.delta);
       }
     };
@@ -482,12 +547,12 @@ export function useChatController() {
       }
       const msg = friendlyChatError(error);
       if (error instanceof ApiError && error.status === 401) {
-        navigate('/login?from=/chat');
+        navigate(`/login?from=${encodeURIComponent('/chat')}`);
         setMessages((prev) => [
           ...prev,
           {
             role: 'assistant',
-            content: '需要 Solana 钱包签名登录后才能继续对话。请点击右上角 Login 完成登录。',
+            content: '需要 Solana 钱包签名登录后才能继续对话。请点击右上角「登录」完成签名。',
           },
         ]);
       } else {
@@ -495,7 +560,7 @@ export function useChatController() {
       }
     };
     try {
-      let res = await runChat(sessionId);
+      const res = await runChat(sessionId);
       if (!isCurrentRequest() || controller.signal.aborted) return;
       if (res.ok && res.session_id) {
         setSessionId(res.session_id);
@@ -513,9 +578,16 @@ export function useChatController() {
         clearStoredTradingSessionId();
         setSessionId(undefined);
         discardBufferedStream();
+        const retryStartedAt = Date.now();
+        thinkingStartedAtRef.current = retryStartedAt;
+        thinkingDurationMsRef.current = undefined;
+        liveProgressStepsRef.current = [];
+        liveEngineEventsRef.current = [];
         setStreamingReply('');
         setProgressSteps([]);
         setEngineEvents([]);
+        setThinkingStartedAt(retryStartedAt);
+        setThinkingDurationMs(undefined);
         try {
           const res = await runChat(undefined);
           if (!isCurrentRequest() || controller.signal.aborted) return;
@@ -539,10 +611,16 @@ export function useChatController() {
       if (isCurrentRequest()) {
         abortControllerRef.current = null;
         discardBufferedStream();
+        thinkingStartedAtRef.current = null;
+        thinkingDurationMsRef.current = undefined;
+        liveProgressStepsRef.current = [];
+        liveEngineEventsRef.current = [];
         setLoading(false);
         setProgressSteps([]);
         setEngineEvents([]);
         setStreamingReply('');
+        setThinkingStartedAt(null);
+        setThinkingDurationMs(undefined);
       }
     }
   };
@@ -633,6 +711,8 @@ export function useChatController() {
     authReady,
     bumpHistoryRefresh,
     bumpPortfolioRefresh,
+    composerDraft,
+    composerInputRef,
     depositAddress,
     depositOpen,
     draftAssets,
@@ -645,7 +725,6 @@ export function useChatController() {
     historyLoadError,
     historyLoadTarget,
     historyLoading,
-    input,
     loadPostSwapFollowUp,
     loadSessionHistory,
     loading,
@@ -663,12 +742,14 @@ export function useChatController() {
     setDepositOpen,
     setDraftAssets,
     setFollowLatest,
-    setInput,
+    setComposerText,
     setMessages,
     statusCardIndexes,
     streamingReply,
     submitMessage,
     swapCardRefs,
+    thinkingDurationMs,
+    thinkingStartedAt,
     unresolvedTrade,
     updateTradeStatus,
     userId

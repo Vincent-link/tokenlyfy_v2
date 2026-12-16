@@ -17,19 +17,13 @@ def mask_wallet_address(address: str) -> str:
 
 
 class ChainId(str, Enum):
-    """链标识：CAIP-2 风格（eip155:chain_id）或 solana"""
+    """链标识（当前产品仅支持 Solana）。"""
     SOLANA = "solana"
-    ETHEREUM = "eip155:1"
-    BSC = "eip155:56"
-    POLYGON = "eip155:137"
 
 
 # 兼容前端/API 的字符串形式
 CHAIN_ID_TO_STR: Dict[ChainId, str] = {
     ChainId.SOLANA: "solana",
-    ChainId.ETHEREUM: "eip155:1",
-    ChainId.BSC: "eip155:56",
-    ChainId.POLYGON: "eip155:137",
 }
 
 

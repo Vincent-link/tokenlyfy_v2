@@ -52,11 +52,16 @@ export interface ChatSessionDetailResponse {
   messages: ChatMessageRow[];
 }
 
-export function getChatSessions(userId: string, limit = 50): Promise<ChatSessionsResponse> {
+export function getChatSessions(
+  userId: string,
+  limit = 50,
+  signal?: AbortSignal,
+): Promise<ChatSessionsResponse> {
   return apiGet<ChatSessionsResponse>(
     '/chat/sessions',
     { user_id: userId, limit },
     { 'x-user-id': userId },
+    { signal },
   );
 }
 

@@ -2,18 +2,19 @@ import { useEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useWallet } from '@solana/wallet-adapter-react';
 import { SOLANA_CHAIN_VISUAL } from '../lib/chainVisual';
-import { useTradingContext } from '../context/TradingContext';
+import { useAuthContext } from '../context/TradingContext';
 import { clusterLabel, isDevnet } from '../lib/solanaCluster';
 import { useSolanaWalletConnect } from '../hooks/useSolanaWalletConnect';
 import {
   addressFromTradingUserId,
   getWalletSessionConnectionState,
 } from '../lib/walletAuthStorage';
+import styles from './UnifiedWalletBar.module.css';
 
 /** heyelsa 风格顶栏：未登录显示 Login；已登录显示缩写地址 */
 export function UnifiedWalletBar() {
   const { publicKey, connected, disconnect, wallet } = useWallet();
-  const { isLoggedIn, userId, logout, authReady, authError, retryAuth } = useTradingContext();
+  const { isLoggedIn, userId, logout, authReady, authError, retryAuth } = useAuthContext();
   const { connectWallet, connecting, connectError } = useSolanaWalletConnect();
   const navigate = useNavigate();
   const location = useLocation();
@@ -64,9 +65,9 @@ export function UnifiedWalletBar() {
   };
 
   if (!authReady) {
-    return <div className="wallet-pill wallet-pill-actions" role="status">
+    return <div className={`${styles.pill} ${styles.actions}`} role="status">
       <span title={authError}>{authError ? '登录服务暂不可用' : '正在验证登录…'}</span>
-      {authError && <button type="button" className="wallet-pill-connect"
+      {authError && <button type="button" className={styles.connectBtn}
         onClick={() => void retryAuth()}>重试验证</button>}
     </div>;
   }
@@ -82,16 +83,22 @@ export function UnifiedWalletBar() {
           ? '账户不一致'
           : '待连接';
     const connectedLabel = `Solana · ${walletLabel}`;
+    const stateClass =
+      connectionState === 'disconnected'
+        ? styles.disconnected
+        : connectionState === 'mismatch'
+          ? styles.mismatch
+          : '';
     return (
       <>
         {copyFeedback && (
-          <div className="app-copy-toast" role="status" aria-live="polite">
+          <div className={styles.copyToast} role="status" aria-live="polite">
             <span aria-hidden>✓</span> {copyFeedback}
           </div>
         )}
-        <div className="wallet-pill">
+        <div className={styles.pill} data-testid="wallet-pill">
         <span
-          className={`wallet-pill-chain-badge wallet-${connectionState}`}
+          className={`${styles.chainBadge} ${stateClass}`.trim()}
           title={
             connectionState === 'connected'
               ? `${connectedLabel} · 已连接`
@@ -100,24 +107,24 @@ export function UnifiedWalletBar() {
                 : '登录会话有效，但浏览器钱包尚未连接'
           }
         >
-          <img className="wallet-pill-chain-icon" src={SOLANA_CHAIN_VISUAL.logoUrl} alt="" width={18} height={18} />
-          <span className="wallet-pill-chain-label">{connectedLabel}</span>
+          <img className={styles.chainIcon} src={SOLANA_CHAIN_VISUAL.logoUrl} alt="" width={18} height={18} />
+          <span className={styles.chainLabel}>{connectedLabel}</span>
         </span>
         {isDevnet() && (
-          <span className="wallet-pill-devnet subtle small" title="Solana Devnet">
+          <span className="subtle small" title="Solana Devnet">
             {clusterLabel()}
           </span>
         )}
-        <span className="wallet-pill-addr" title={sessionAddress}>
+        <span className={styles.addr} title={sessionAddress}>
           {sessionAddress.slice(0, 4)}…{sessionAddress.slice(-4)}
         </span>
-        <button type="button" className="wallet-pill-icon" onClick={() => copy(sessionAddress)} aria-label="复制地址">
+        <button type="button" className={styles.iconBtn} onClick={() => copy(sessionAddress)} aria-label="复制地址">
           ⧉
         </button>
         {connectionState === 'disconnected' && (
           <button
             type="button"
-            className="wallet-pill-connect"
+            className={styles.connectBtn}
             disabled={connecting}
             onClick={() => void reconnectWallet()}
             title={connectError || '连接已登录的 Solana 钱包'}
@@ -125,7 +132,7 @@ export function UnifiedWalletBar() {
             {connecting ? '连接中…' : '连接钱包'}
           </button>
         )}
-        <button type="button" className="wallet-pill-disconnect" onClick={() => void logoutAndDisconnect()}>
+        <button type="button" className={styles.disconnectBtn} onClick={() => void logoutAndDisconnect()}>
           退出
         </button>
         </div>
@@ -134,13 +141,13 @@ export function UnifiedWalletBar() {
   }
 
   return (
-    <div className="wallet-pill wallet-pill-actions">
+    <div className={`${styles.pill} ${styles.actions}`}>
       <button
         type="button"
         className="btn-primary-sm topbar-login-btn"
         onClick={() => navigate(`/login?from=${encodeURIComponent(location.pathname + location.search)}`)}
       >
-        Login
+        登录
       </button>
     </div>
   );

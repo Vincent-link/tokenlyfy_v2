@@ -59,9 +59,7 @@ class UserProfile:
         if not self.wallet_balance_snapshot:
             return ""
         lines = ["用户已连接钱包余额（最近同步）："]
-        for i, (key, summary) in enumerate(
-            list(self.wallet_balance_snapshot.items())[:max_entries]
-        ):
+        for key, summary in list(self.wallet_balance_snapshot.items())[:max_entries]:
             lines.append(f"  {key}: {summary}")
         if self.wallet_synced_at:
             lines.append(f"  同步时间：{self.wallet_synced_at}")

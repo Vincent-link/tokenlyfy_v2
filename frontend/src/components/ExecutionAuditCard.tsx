@@ -220,8 +220,8 @@ export function ExecutionAuditCard({ audit }: Props) {
                     <td>{formatUsdCompact(p.reserve_usd)}</td>
                     <td>{formatUsdCompact(p.volume_24h_usd)}</td>
                     <td>
-                      {p.pool_created_at
-                        ? formatPoolAge((Date.now() - Date.parse(p.pool_created_at)) / 3_600_000)
+                      {p.pool_created_at && Number.isFinite(Date.parse(audit.audited_at)) && Number.isFinite(Date.parse(p.pool_created_at))
+                        ? formatPoolAge((Date.parse(audit.audited_at) - Date.parse(p.pool_created_at)) / 3_600_000)
                         : '—'}
                     </td>
                     <td>

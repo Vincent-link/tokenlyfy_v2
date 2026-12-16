@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import logging
 from typing import Any, Dict, List, Optional, Tuple
-from hello_agents.infrastructure.database import Repository
+from hello_agents.infrastructure.database import Repository, acquire_write_lock
 from .common import _utc_now_iso
 
 logger = logging.getLogger(__name__)
@@ -95,7 +95,7 @@ class SessionsRepository(Repository):
         """A confirmed intent has one follow-up per conversation, including retries."""
         now = _utc_now_iso()
         with self.connect() as conn:
-            conn.execute("BEGIN IMMEDIATE")
+            acquire_write_lock(conn, f"session:{session_id}")
             rows = conn.execute(
                 "SELECT id, content, meta FROM chat_messages WHERE session_id = ? AND role = 'assistant'",
                 (session_id,),
@@ -113,6 +113,7 @@ class SessionsRepository(Repository):
                 (session_id, content, json.dumps(meta, ensure_ascii=False), now),
             )
             conn.execute("UPDATE chat_sessions SET updated_at = ? WHERE session_id = ?", (now, session_id))
+            conn.commit()
             return {"id": int(cursor.lastrowid), "reply": content, "suggestions": suggestions}
 
     def append_trade_status_once(
@@ -121,7 +122,7 @@ class SessionsRepository(Repository):
         """Polling the same intent must not append duplicate messages or memories."""
         now = _utc_now_iso()
         with self.connect() as conn:
-            conn.execute("BEGIN IMMEDIATE")
+            acquire_write_lock(conn, f"session:{session_id}")
             if status.get("request_id"):
                 rows = conn.execute(
                     "SELECT meta FROM chat_messages WHERE session_id = ? AND role = 'assistant' ORDER BY id DESC",
@@ -179,7 +180,7 @@ class SessionsRepository(Repository):
         patch: Dict[str, Any],
     ) -> bool:
         with self.connect() as conn:
-            conn.execute("BEGIN IMMEDIATE")
+            acquire_write_lock(conn, f"session:{session_id}")
             row = conn.execute(
                 """
                 SELECT role, meta
@@ -205,6 +206,7 @@ class SessionsRepository(Repository):
         return cursor.rowcount > 0
 
     def list_sessions(self, user_id: str, limit: int = 50) -> List[Dict[str, Any]]:
+        bounded_limit = max(1, min(int(limit), 200))
         with self.connect() as conn:
             rows = conn.execute(
                 """
@@ -217,7 +219,7 @@ class SessionsRepository(Repository):
                 ORDER BY s.updated_at DESC
                 LIMIT ?
                 """,
-                (user_id, limit),
+                (user_id, bounded_limit),
             ).fetchall()
         return [dict(r) for r in rows]
 

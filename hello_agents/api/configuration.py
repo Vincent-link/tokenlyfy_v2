@@ -7,7 +7,7 @@ import os
 import re
 from typing import Any, Dict, List, Optional
 from urllib.parse import urlparse
-import requests
+from hello_agents.infrastructure.http_client import http_get
 import hello_agents.solana_trading.capabilities as solana_trading_capabilities_module
 
 logger = logging.getLogger(__name__)
@@ -268,18 +268,22 @@ def _friendly_llm_error(exc: BaseException) -> str:
     provider, preferred_key, _ = _configured_llm_provider()
     if (
         "authentication fails" in low
+        or "authentication failed" in low
         or "invalid api key" in low
         or "incorrect api key" in low
         or ("api key" in low and "invalid" in low)
-        or "401" in low
-        and "auth" in low
+        or ("401" in low and "auth" in low)
     ):
         return (
             f"{provider} API Key 无效或已过期。请在项目根目录 .env 更新 "
             f"{preferred_key} 后重启后端，再重试对话。"
         )
-    if "insufficient" in low and ("quota" in low or "balance" in low):
+    if "quota or rate limit" in low or (
+        "insufficient" in low and ("quota" in low or "balance" in low)
+    ):
         return f"{provider}账户余额或配额不足，请检查额度后再试。"
+    if provider.endswith("服务"):
+        return f"{provider}暂时不可用，请稍后重试。"
     return f"{provider}服务暂时不可用，请稍后重试。"
 
 
@@ -306,7 +310,7 @@ def _probe_llm_api_key() -> Optional[str]:
         return f"{preferred_key} 未配置或仍为占位符（{provider}）"
     base = (os.getenv("LLM_BASE_URL") or "https://api.deepseek.com").rstrip("/")
     try:
-        resp = requests.get(
+        resp = http_get(
             f"{base}/models",
             headers={"Authorization": f"Bearer {key}"},
             timeout=8,

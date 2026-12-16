@@ -3,13 +3,17 @@
 from __future__ import annotations
 import asyncio
 import logging
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 import hello_agents.api.memory_service as memory_service_module
 import hello_agents.api.post_swap_suggestions as post_swap_suggestions_module
-import hello_agents.api.request_context as request_context_module
 import hello_agents.api.services.wallet as wallet_service
 from hello_agents.api.dependencies import ApplicationServices
+from hello_agents.api.schemas import (
+    PostSwapSuggestionsRequest,
+    TradeStatusRequest,
+    json_body_openapi,
+)
 from hello_agents.api.services.auth import authenticate_request
 
 logger = logging.getLogger(__name__)
@@ -22,14 +26,16 @@ def build(services: ApplicationServices):
     memory_service = services.memory_service
     trade_intents = services.trade_intents
 
-    @app.post("/trading/chat/trade-status")
-    async def trading_chat_trade_status():
+    @app.post(
+        "/trading/chat/trade-status",
+        openapi_extra=json_body_openapi(TradeStatusRequest),
+    )
+    async def trading_chat_trade_status(req: Request):
         """
         Phase 1.5：将会话内兑换状态（pending/success/failed）写入当前 chat session。
         客户端自由文本 error 不属于可信状态，服务端只接受枚举 error_code + stage，
         并优先使用当前登录钱包名下的交易意图状态。
         """
-        req = request_context_module._current_request.get()
         if req is None:
             return JSONResponse(
                 status_code=500,
@@ -39,6 +45,10 @@ def build(services: ApplicationServices):
             body = await req.json()
         except Exception:
             body = {}
+        if not isinstance(body, dict):
+            return JSONResponse(
+                status_code=400, content={"ok": False, "error": "请求格式无效"}
+            )
         auth_session, auth_error = await authenticate_request(req.headers, auth_store)
         if auth_error is not None:
             return auth_error
@@ -282,10 +292,12 @@ def build(services: ApplicationServices):
             }
         )
 
-    @app.post("/trading/chat/post-swap-suggestions")
-    async def trading_chat_post_swap_suggestions():
+    @app.post(
+        "/trading/chat/post-swap-suggestions",
+        openapi_extra=json_body_openapi(PostSwapSuggestionsRequest),
+    )
+    async def trading_chat_post_swap_suggestions(req: Request):
         """Generate a receipt follow-up only from a confirmed, wallet-owned intent."""
-        req = request_context_module._current_request.get()
         if req is None:
             return JSONResponse(status_code=500, content={"ok": False, "error": "missing request context"})
         try:

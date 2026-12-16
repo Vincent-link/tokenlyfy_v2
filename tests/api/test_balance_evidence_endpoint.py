@@ -83,7 +83,10 @@ def test_real_agent_frozen_balance_reaches_endpoint_fee_policy(
             assert "缺口：0.001902 SOL" in answer["reply"]
             assert "还需补充 0.001902 SOL" in answer["reply"]
             assert "故意错误" not in answer["reply"]
-            assert len(observed["llm"].calls) == 2
+            # Deterministic post-tool short-circuit answers directly from verified
+            # balance evidence without burning a redundant synthesis LLM call.
+            assert len(observed["llm"].calls) == 1
+            assert answer["stream_mode"] == "deterministic_shortcut"
         else:
             assert answer["reply"] == TOOL_PROTOCOL_RECOVERY_REPLY
             assert "0.002112" not in answer["reply"]

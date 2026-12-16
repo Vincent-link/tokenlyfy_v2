@@ -6,7 +6,6 @@ import asyncio
 import logging
 import math
 import os
-import sqlite3
 from dataclasses import dataclass
 from functools import partial
 from typing import Any, Awaitable, Callable, Dict
@@ -16,7 +15,12 @@ from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 
 from hello_agents.api.wallet_auth import extract_bearer_token
-from hello_agents.api.rate_limit import RateLimiter, SlidingWindowRateLimiter
+from hello_agents.infrastructure.database import db_operational_errors
+from hello_agents.api.rate_limit import (
+    RateLimiter,
+    SlidingWindowRateLimiter,
+    allow_rate_limit,
+)
 
 from .jupiter import JupiterError
 from .models import SwapExecutionRequest, SwapOrderRequest
@@ -200,7 +204,12 @@ def build_solana_trading_router(
                 token,
                 timeout_seconds=min(request_budget.auth_seconds, remaining),
             )
-        except (TimeoutError, sqlite3.Error, OSError):
+        except (TimeoutError, OSError, *db_operational_errors()) as exc:
+            _logger.warning(
+                "solana_trading_auth_unavailable exception_type=%s trace_id=%s",
+                type(exc).__name__,
+                getattr(request.state, "trace_id", ""),
+            )
             return JSONResponse(status_code=503, content={
                 "ok": False,
                 "code": "AUTH_UNAVAILABLE",
@@ -235,13 +244,15 @@ def build_solana_trading_router(
             return JSONResponse(status_code=401, content={"ok": False, "error": "登录会话缺少钱包地址"})
         return user_id, str(session["address"])
 
-    def public_limit(request: Request, action: str, *, limit: int) -> JSONResponse | None:
+    async def public_limit(request: Request, action: str, *, limit: int) -> JSONResponse | None:
         client_host = (
             client_ip_resolver(request)
             if client_ip_resolver is not None
             else (getattr(request.client, "host", None) or "unknown")
         )
-        if limiter.allow(f"solana-public:{action}:{client_host}", limit=limit, window_seconds=60):
+        if await allow_rate_limit(
+            limiter, f"solana-public:{action}:{client_host}", limit=limit, window_seconds=60
+        ):
             return None
         return JSONResponse(status_code=429, content={
             "ok": False,
@@ -256,7 +267,7 @@ def build_solana_trading_router(
         q: str = Query(""),
         limit: int = Query(20, ge=1, le=50),
     ):
-        limited = public_limit(request, "search", limit=60)
+        limited = await public_limit(request, "search", limit=60)
         if limited:
             return limited
         query = q.strip() or "SOL,USDC,USDT,JUP"
@@ -269,7 +280,7 @@ def build_solana_trading_router(
 
     @router.get("/tokens/{mint}/risk")
     async def token_risk(mint: str, request: Request):
-        limited = public_limit(request, "risk", limit=60)
+        limited = await public_limit(request, "risk", limit=60)
         if limited:
             return limited
         try:
@@ -294,7 +305,7 @@ def build_solana_trading_router(
         interval: str = Query("1h"),
         limit: int = Query(10, ge=1, le=25),
     ):
-        limited = public_limit(request, "discover", limit=30)
+        limited = await public_limit(request, "discover", limit=30)
         if limited:
             return limited
         try:
@@ -322,7 +333,9 @@ def build_solana_trading_router(
         if isinstance(identity, JSONResponse):
             return identity
         user_id, wallet_address = identity
-        if not limiter.allow(f"swap-preview:{user_id}", limit=30, window_seconds=60):
+        if not await allow_rate_limit(
+            limiter, f"swap-preview:{user_id}", limit=30, window_seconds=60
+        ):
             return JSONResponse(status_code=429, content={
                 "ok": False, "code": "RATE_LIMITED",
                 "error": "获取报价过于频繁，请稍后重试", "retryable": True,
@@ -351,7 +364,9 @@ def build_solana_trading_router(
         if isinstance(identity, JSONResponse):
             return identity
         user_id, wallet_address = identity
-        if not limiter.allow(f"swap-order:{user_id}", limit=10, window_seconds=60):
+        if not await allow_rate_limit(
+            limiter, f"swap-order:{user_id}", limit=10, window_seconds=60
+        ):
             return JSONResponse(status_code=429, content={
                 "ok": False, "code": "RATE_LIMITED",
                 "error": "创建交易过于频繁，请稍后重试", "retryable": True,
@@ -386,7 +401,9 @@ def build_solana_trading_router(
         if isinstance(identity, JSONResponse):
             return identity
         user_id, wallet_address = identity
-        if not limiter.allow(f"swap-prepare:{user_id}", limit=10, window_seconds=60):
+        if not await allow_rate_limit(
+            limiter, f"swap-prepare:{user_id}", limit=10, window_seconds=60
+        ):
             return JSONResponse(status_code=429, content={
                 "ok": False, "code": "RATE_LIMITED",
                 "error": "准备交易过于频繁，请稍后重试", "retryable": True,
@@ -418,13 +435,17 @@ def build_solana_trading_router(
         if isinstance(identity, JSONResponse):
             return identity
         user_id, wallet_address = identity
-        if not limiter.allow(f"swap-execute:{user_id}", limit=10, window_seconds=60):
+        if not await allow_rate_limit(
+            limiter, f"swap-execute:{user_id}", limit=10, window_seconds=60
+        ):
             return JSONResponse(status_code=429, content={
                 "ok": False, "code": "RATE_LIMITED",
                 "error": "执行交易过于频繁，请稍后重试", "retryable": True,
             })
         try:
             body = await request.json()
+            if not isinstance(body, dict):
+                raise ValueError("请求体必须是 JSON 对象")
             payload = SwapExecutionRequest.model_validate(
                 {
                     "request_id": body.get("requestId") or body.get("request_id"),
@@ -437,7 +458,8 @@ def build_solana_trading_router(
                 request_id=payload.request_id,
                 signed_transaction=payload.signed_transaction,
             )
-            intent = service.intent_status(
+            intent = await asyncio.to_thread(
+                service.intent_status,
                 user_id=user_id,
                 wallet_address=wallet_address,
                 request_id=payload.request_id,
@@ -473,7 +495,8 @@ def build_solana_trading_router(
         try:
             return {
                 "ok": True,
-                "intents": service.list_intents(
+                "intents": await asyncio.to_thread(
+                    service.list_intents,
                     user_id=user_id,
                     wallet_address=wallet_address,
                     limit=limit,
@@ -496,7 +519,8 @@ def build_solana_trading_router(
         try:
             return {
                 "ok": True,
-                "intent": service.intent_status(
+                "intent": await asyncio.to_thread(
+                    service.intent_status,
                     user_id=user_id,
                     wallet_address=wallet_address,
                     request_id=request_id,
@@ -516,7 +540,9 @@ def build_solana_trading_router(
         if isinstance(identity, JSONResponse):
             return identity
         user_id, wallet_address = identity
-        if not limiter.allow(f"swap-reconcile:{user_id}", limit=30, window_seconds=60):
+        if not await allow_rate_limit(
+            limiter, f"swap-reconcile:{user_id}", limit=30, window_seconds=60
+        ):
             return JSONResponse(status_code=429, content={
                 "ok": False, "code": "RATE_LIMITED",
                 "error": "状态核对过于频繁，请稍后重试", "retryable": True,
@@ -538,12 +564,19 @@ def build_solana_trading_router(
     return router
 
 
-def _snake_swap_body(body: Dict[str, Any]) -> Dict[str, Any]:
+def _snake_swap_body(body: Any) -> Dict[str, Any]:
+    if not isinstance(body, dict):
+        raise ValueError("请求体必须是 JSON 对象")
+    slippage = (
+        body["slippageBps"]
+        if body.get("slippageBps") is not None
+        else body.get("slippage_bps")
+    )
     return {
         "input_mint": body.get("inputMint") or body.get("input_mint"),
         "output_mint": body.get("outputMint") or body.get("output_mint"),
         "amount": body.get("amount"),
-        "slippage_bps": body.get("slippageBps") or body.get("slippage_bps"),
+        "slippage_bps": slippage,
     }
 
 

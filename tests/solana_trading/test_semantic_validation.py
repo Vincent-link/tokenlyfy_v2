@@ -1013,3 +1013,78 @@ def test_binary_network_fee_cap_includes_signature_even_if_provider_claims_less(
         with pytest.raises(TradingPolicyError) as error: f.verify()
         assert error.value.code == 'NETWORK_FEE_LIMIT_EXCEEDED'
         assert not any(method == 'simulateTransaction' for method, _ in f.calls)
+
+
+def _set_shared_authority(f: Fixture, authority_id: int, *, event_account: str | None = None) -> str:
+    authority = str(Pubkey.find_program_address([b"authority", bytes([authority_id])], pk(JUPITER))[0])
+    f.authority = authority
+    f.accounts[authority] = account(SYSTEM)
+    f.accounts[f.shared_source] = token(f.input, authority, 0)
+    f.accounts[f.shared_destination] = token(f.output, authority, 0)
+    raw = bytearray(f.route_data)
+    raw[8] = authority_id
+    f.route_data = bytes(raw)
+    f.metas[0] = AccountMeta(pk(authority), False, False)
+    f.metas[10] = AccountMeta(pk(event_account or authority), False, False)
+    f.compile()
+    return authority
+
+
+@pytest.mark.parametrize('alt', [False, True])
+@pytest.mark.parametrize('authority_id', [0, 9, 15])
+def test_shared_route_accepts_program_authority_as_event_authority_below_16(alt, authority_id):
+    f = Fixture(alt=alt)
+    _set_shared_authority(f, authority_id)
+    proof = f.verify()
+    assert proof['version'] == 'metis-spl-v1'
+    assert f.validator.check_record(f.intent(proof)) == proof
+    assert asyncio.run(f.validator.verify_confirmed(f.intent(proof))) is True
+
+
+def test_shared_route_with_id_16_still_accepts_standard_event_authority():
+    f = Fixture(alt=True)
+    _set_shared_authority(f, 16, event_account=f.event)
+    proof = f.verify()
+    assert proof['version'] == 'metis-spl-v1'
+    assert asyncio.run(f.validator.verify_confirmed(f.intent(proof))) is True
+
+
+@pytest.mark.parametrize('case', ['id_16_as_event', 'id_255_as_event', 'wrong_authority_pda', 'arbitrary_event', 'direct_non_event'])
+def test_event_authority_boundaries_fail_closed(case):
+    if case == 'direct_non_event':
+        f = DirectFixture()
+        other = str(Pubkey.new_unique())
+        f.accounts[other] = account(SYSTEM)
+        f.metas[8] = AccountMeta(pk(other), False, False)
+        f.compile()
+    else:
+        f = Fixture()
+        if case == 'id_16_as_event':
+            _set_shared_authority(f, 16)
+        elif case == 'id_255_as_event':
+            _set_shared_authority(f, 255)
+        elif case == 'wrong_authority_pda':
+            wrong_pda = str(Pubkey.find_program_address([b"authority", bytes([1])], pk(JUPITER))[0])
+            f.accounts[wrong_pda] = account(SYSTEM)
+            _set_shared_authority(f, 9, event_account=wrong_pda)
+        else:
+            other = str(Pubkey.new_unique())
+            f.accounts[other] = account(SYSTEM)
+            _set_shared_authority(f, 9, event_account=other)
+    with pytest.raises(TradingPolicyError) as error:
+        f.verify()
+    assert error.value.code == 'TRANSACTION_POLICY_REJECTED'
+    assert not any(method == 'simulateTransaction' for method, _ in f.calls)
+
+
+def test_classic_spl_shared_route_uninitialized_on_curve_account_is_rejected():
+    f = Fixture()
+    on_curve = str(Keypair.from_seed(bytes([99]) * 32).pubkey())
+    assert pk(on_curve).is_on_curve()
+    f.accounts[on_curve] = None
+    f.metas.append(AccountMeta(pk(on_curve), False, True))
+    f.compile()
+    with pytest.raises(TradingPolicyError) as error:
+        f.verify()
+    assert error.value.code == 'TRANSACTION_POLICY_REJECTED'
+    assert not any(method == 'simulateTransaction' for method, _ in f.calls)

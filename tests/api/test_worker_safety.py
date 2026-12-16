@@ -137,3 +137,18 @@ def test_worker_respects_explicit_pipeline_v2_disable_and_store_supports_unhalt(
     assert store.unhalt_wallet("wallet-1") is True
     assert store.wallet_halted("wallet-1") is False
     assert store.unhalt_wallet("wallet-1") is False
+
+
+def test_worker_heartbeat_healthcheck(tmp_path, monkeypatch):
+    import time
+    from hello_agents.api import worker as worker_module
+
+    heartbeat = tmp_path / "worker-heartbeat"
+    monkeypatch.setenv("WORKER_HEARTBEAT_PATH", str(heartbeat))
+    assert worker_module.check_worker_heartbeat(max_age_seconds=30) is False
+
+    worker_module.touch_worker_heartbeat()
+    assert worker_module.check_worker_heartbeat(max_age_seconds=30) is True
+
+    heartbeat.write_text(f"{time.time() - 120:.3f}\n", encoding="utf-8")
+    assert worker_module.check_worker_heartbeat(max_age_seconds=30) is False

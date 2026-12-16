@@ -1,0 +1,15 @@
+:root {
+  --bg: #0a0a0b;
+  --bg-elevated: #111215;
+  --bg-card: #17181d;
+  --border: rgba(255, 255, 255, 0.08);
+  --border-subtle: rgba(255, 255, 255, 0.055);
+  --border-strong: rgba(255, 255, 255, 0.13);
+  --text: #ececf1;
+  --chat-text-body: rgba(240, 240, 244, 0.92);
+  --text-muted: #9898a3;
+  --accent: #3b82f6;
+  --accent-soft: rgba(59, 130, 246, 0.15);
+  --warn: #f59e0b;
+  --radius: 12px;
+}

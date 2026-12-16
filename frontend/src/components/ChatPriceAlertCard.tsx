@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import {
   announceAlertsChanged,
   createPriceAlert,
@@ -7,8 +8,10 @@ import {
   type PriceAlert,
   type PriceAlertDraft,
 } from '../api/alerts';
+import { ALERTS_QUERY_KEY } from '../hooks/queries/usePriceAlertsQuery';
 
 export function ChatPriceAlertCard({ draft }: { draft: PriceAlertDraft }) {
+  const queryClient = useQueryClient();
   const [alert, setAlert] = useState<PriceAlert | null>(null);
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState('');
@@ -23,6 +26,7 @@ export function ChatPriceAlertCard({ draft }: { draft: PriceAlertDraft }) {
       setMessage(result.existing
         ? '相同提醒已经在监控中。'
         : '提醒已启用；连续两次命中后，会出现在右上角通知中心。');
+      void queryClient.invalidateQueries({ queryKey: ALERTS_QUERY_KEY });
       announceAlertsChanged();
     } catch (error) {
       setMessage(String(error));
@@ -38,6 +42,7 @@ export function ChatPriceAlertCard({ draft }: { draft: PriceAlertDraft }) {
       const result = await deletePriceAlert(alert.id);
       setAlert(result.alert);
       setMessage('提醒已取消。');
+      void queryClient.invalidateQueries({ queryKey: ALERTS_QUERY_KEY });
       announceAlertsChanged();
     } catch (error) {
       setMessage(String(error));

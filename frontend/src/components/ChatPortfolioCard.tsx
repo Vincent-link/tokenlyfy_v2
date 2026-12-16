@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { ApiRequestAbortedError } from '../api/client';
 import { getWalletPortfolio, type WalletPortfolioResponse } from '../api/portfolio';
 import type { ChatPortfolioCardPayload } from '../api/chat';
 import { chatPortfolioSummary, portfolioUsd } from '../lib/chatPortfolio';
 import type { ChatSelectedAsset } from '../lib/chatAssets';
-import { useTradingContext } from '../context/TradingContext';
+import { useAuthContext, useRefreshSignals } from '../context/TradingContext';
 import { TokenAvatar } from './TokenAvatar';
-import './ChatPortfolioCard.css';
+import styles from './ChatPortfolioCard.module.css';
 
 export function ChatPortfolioCard({ value, isHistory, onDetails, onSell, disabled = false }: {
   value: ChatPortfolioCardPayload;
@@ -14,7 +15,8 @@ export function ChatPortfolioCard({ value, isHistory, onDetails, onSell, disable
   onSell?: (asset: ChatSelectedAsset) => void;
   disabled?: boolean;
 }) {
-  const { userId, authReady, portfolioRefreshTick } = useTradingContext();
+  const { userId, authReady } = useAuthContext();
+  const { portfolioRefreshTick } = useRefreshSignals();
   const [data, setData] = useState<WalletPortfolioResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -25,7 +27,7 @@ export function ChatPortfolioCard({ value, isHistory, onDetails, onSell, disable
 
   const load = useCallback(async (refresh: boolean) => {
     if (!allowed || !userId) return;
-    request.current?.abort();
+    request.current?.abort(new ApiRequestAbortedError('manual'));
     const controller = new AbortController();
     request.current = controller;
     setLoading(true);
@@ -47,7 +49,7 @@ export function ChatPortfolioCard({ value, isHistory, onDetails, onSell, disable
     setData(null);
     setExpanded(false);
     void load(!isHistory);
-    return () => { request.current?.abort(); };
+    return () => { request.current?.abort(new ApiRequestAbortedError('manual')); };
   }, [load, isHistory]);
 
   useEffect(() => {
@@ -90,7 +92,7 @@ export function ChatPortfolioCard({ value, isHistory, onDetails, onSell, disable
               <div className="chat-portfolio-token-name">
                 <strong title={token.name}>{token.symbol}</strong>
                 <span>Solana</span>
-                {onSell && token.sellAsset && <button type="button" className="chat-portfolio-sell"
+                {onSell && token.sellAsset && <button type="button" className={styles.sellButton}
                   disabled={disabled || loading}
                   aria-label={`卖出 ${token.sellAsset.symbol}，地址 ${token.sellAsset.mint}`}
                   title={`选择 ${token.sellAsset.symbol}，下一步确认数量和接收资产`}

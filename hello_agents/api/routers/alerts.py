@@ -7,14 +7,21 @@ import logging
 import math
 import uuid
 from typing import Any
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Query, Request
 from fastapi.responses import JSONResponse
 import hello_agents.api.diagnostics as diagnostics_module
 import hello_agents.api.price_alerts as price_alerts_module
-import hello_agents.api.request_context as request_context_module
 import hello_agents.api.trading_storage as trading_storage_module
 import hello_agents.api.wallet_auth as wallet_auth_module
 from hello_agents.api.dependencies import ApplicationServices
+from hello_agents.api.rate_limit import allow_rate_limit
+from hello_agents.api.schemas import (
+    PriceAlertCreateRequest,
+    PriceAlertListResponse,
+    PriceAlertUpdateRequest,
+    PushSubscriptionRequest,
+    json_body_openapi,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -26,27 +33,32 @@ def build(services: ApplicationServices):
     push_service = services.push_service
     rate_limiter = services.rate_limiter
 
-    @app.get("/alerts")
-    async def list_price_alerts():
-        req = request_context_module._current_request.get()
-        user_id, err = wallet_auth_module.require_auth_user(
+    @app.get(
+        "/alerts",
+        responses={200: {"model": PriceAlertListResponse}},
+    )
+    async def list_price_alerts(req: Request):
+        user_id, err = await wallet_auth_module.require_auth_user_async(
             req.headers if req else None, auth_store
         )
         if err:
             return JSONResponse(status_code=401, content={"ok": False, "error": err})
-        return JSONResponse(
-            content={"ok": True, "alerts": _storage.list_price_alerts(user_id)}
-        )
+        alerts = await asyncio.to_thread(_storage.list_price_alerts, user_id)
+        return JSONResponse(content={"ok": True, "alerts": alerts})
 
-    @app.post("/alerts")
-    async def create_price_alert():
-        req = request_context_module._current_request.get()
-        user_id, err = wallet_auth_module.require_auth_user(
+    @app.post(
+        "/alerts",
+        openapi_extra=json_body_openapi(PriceAlertCreateRequest),
+    )
+    async def create_price_alert(req: Request):
+        user_id, err = await wallet_auth_module.require_auth_user_async(
             req.headers if req else None, auth_store
         )
         if err:
             return JSONResponse(status_code=401, content={"ok": False, "error": err})
-        if not rate_limiter.allow(f"price-alert-create:{user_id}", limit=20, window_seconds=60):
+        if not await allow_rate_limit(
+            rate_limiter, f"price-alert-create:{user_id}", limit=20, window_seconds=60
+        ):
             return JSONResponse(
                 status_code=429,
                 content={
@@ -89,7 +101,7 @@ def build(services: ApplicationServices):
             return JSONResponse(
                 status_code=400, content={"ok": False, "error": "提醒条件不完整"}
             )
-        open_alerts = _storage.list_open_price_alerts(user_id)
+        open_alerts = await asyncio.to_thread(_storage.list_open_price_alerts, user_id)
         duplicates = [
             row
             for row in open_alerts
@@ -101,7 +113,9 @@ def build(services: ApplicationServices):
             alert = duplicates[0]
             if alert.get("status") == "paused":
                 alert = (
-                    _storage.set_price_alert_status(user_id, str(alert["id"]), "active")
+                    await asyncio.to_thread(
+                        _storage.set_price_alert_status, user_id, str(alert["id"]), "active"
+                    )
                     or alert
                 )
             return JSONResponse(content={"ok": True, "alert": alert, "existing": True})
@@ -133,7 +147,8 @@ def build(services: ApplicationServices):
                 status_code=400,
                 content={"ok": False, "error": "Jupiter 暂无该 mint 的价格"},
             )
-        alert = _storage.create_price_alert(
+        alert = await asyncio.to_thread(
+            _storage.create_price_alert,
             alert_id=str(uuid.uuid4()),
             user_id=user_id,
             mint=mint,
@@ -147,21 +162,25 @@ def build(services: ApplicationServices):
             content={"ok": True, "alert": alert, "current_price_usd": price}
         )
 
-    @app.patch("/alerts/{alert_id}")
-    async def update_price_alert(alert_id: str):
-        req = request_context_module._current_request.get()
-        user_id, err = wallet_auth_module.require_auth_user(
+    @app.patch(
+        "/alerts/{alert_id}",
+        openapi_extra=json_body_openapi(PriceAlertUpdateRequest),
+    )
+    async def update_price_alert(req: Request, alert_id: str):
+        user_id, err = await wallet_auth_module.require_auth_user_async(
             req.headers if req else None, auth_store
         )
         if err:
             return JSONResponse(status_code=401, content={"ok": False, "error": err})
-        if not rate_limiter.allow(f"price-alert-create:{user_id}", limit=20, window_seconds=60):
+        if not await allow_rate_limit(
+            rate_limiter, f"price-alert-update:{user_id}", limit=20, window_seconds=60
+        ):
             return JSONResponse(
                 status_code=429,
                 content={
                     "ok": False,
                     "code": "RATE_LIMITED",
-                    "error": "创建价格提醒过于频繁，请稍后重试",
+                    "error": "更新价格提醒过于频繁，请稍后重试",
                     "retryable": True,
                 },
             )
@@ -172,7 +191,9 @@ def build(services: ApplicationServices):
         if not isinstance(body, dict):
             body = {}
         status_value = str(body.get("status") or "").strip().lower()
-        alert = _storage.set_price_alert_status(user_id, alert_id, status_value)
+        alert = await asyncio.to_thread(
+            _storage.set_price_alert_status, user_id, alert_id, status_value
+        )
         if not alert:
             return JSONResponse(
                 status_code=404, content={"ok": False, "error": "提醒不存在或已触发"}
@@ -180,14 +201,15 @@ def build(services: ApplicationServices):
         return JSONResponse(content={"ok": True, "alert": alert})
 
     @app.delete("/alerts/{alert_id}")
-    async def delete_price_alert(alert_id: str):
-        req = request_context_module._current_request.get()
-        user_id, err = wallet_auth_module.require_auth_user(
+    async def delete_price_alert(req: Request, alert_id: str):
+        user_id, err = await wallet_auth_module.require_auth_user_async(
             req.headers if req else None, auth_store
         )
         if err:
             return JSONResponse(status_code=401, content={"ok": False, "error": err})
-        alert = _storage.set_price_alert_status(user_id, alert_id, "cancelled")
+        alert = await asyncio.to_thread(
+            _storage.set_price_alert_status, user_id, alert_id, "cancelled"
+        )
         if not alert:
             return JSONResponse(
                 status_code=404, content={"ok": False, "error": "提醒不存在或已结束"}
@@ -196,28 +218,33 @@ def build(services: ApplicationServices):
 
     @app.get("/alerts/notifications")
     async def list_price_alert_notifications(
-        unread_only: bool = Query(False), limit: int = Query(50, ge=1, le=100)
+        req: Request,
+        unread_only: bool = Query(False),
+        limit: int = Query(50, ge=1, le=100),
     ):
-        req = request_context_module._current_request.get()
-        user_id, err = wallet_auth_module.require_auth_user(
+        user_id, err = await wallet_auth_module.require_auth_user_async(
             req.headers if req else None, auth_store
         )
         if err:
             return JSONResponse(status_code=401, content={"ok": False, "error": err})
-        notifications = _storage.list_alert_notifications(
-            user_id, unread_only=unread_only, limit=limit
+        notifications = await asyncio.to_thread(
+            _storage.list_alert_notifications,
+            user_id,
+            unread_only=unread_only,
+            limit=limit,
         )
         return JSONResponse(content={"ok": True, "notifications": notifications})
 
     @app.post("/alerts/notifications/{notification_id}/read")
-    async def read_price_alert_notification(notification_id: str):
-        req = request_context_module._current_request.get()
-        user_id, err = wallet_auth_module.require_auth_user(
+    async def read_price_alert_notification(req: Request, notification_id: str):
+        user_id, err = await wallet_auth_module.require_auth_user_async(
             req.headers if req else None, auth_store
         )
         if err:
             return JSONResponse(status_code=401, content={"ok": False, "error": err})
-        ok = _storage.mark_alert_notification_read(user_id, notification_id)
+        ok = await asyncio.to_thread(
+            _storage.mark_alert_notification_read, user_id, notification_id
+        )
         if not ok:
             return JSONResponse(
                 status_code=404, content={"ok": False, "error": "通知不存在"}
@@ -225,20 +252,20 @@ def build(services: ApplicationServices):
         return JSONResponse(content={"ok": True})
 
     @app.post("/alerts/notifications/read-all")
-    async def read_all_price_alert_notifications():
-        req = request_context_module._current_request.get()
-        user_id, err = wallet_auth_module.require_auth_user(
+    async def read_all_price_alert_notifications(req: Request):
+        user_id, err = await wallet_auth_module.require_auth_user_async(
             req.headers if req else None, auth_store
         )
         if err:
             return JSONResponse(status_code=401, content={"ok": False, "error": err})
-        updated = _storage.mark_all_alert_notifications_read(user_id)
+        updated = await asyncio.to_thread(
+            _storage.mark_all_alert_notifications_read, user_id
+        )
         return JSONResponse(content={"ok": True, "updated": updated})
 
     @app.get("/alerts/push/config")
-    async def price_alert_push_config():
-        req = request_context_module._current_request.get()
-        user_id, err = wallet_auth_module.require_auth_user(
+    async def price_alert_push_config(req: Request):
+        user_id, err = await wallet_auth_module.require_auth_user_async(
             req.headers if req else None, auth_store
         )
         if err:
@@ -290,10 +317,12 @@ def build(services: ApplicationServices):
             )
         return body, None
 
-    @app.post("/alerts/push/subscriptions")
-    async def add_price_alert_push_subscription():
-        req = request_context_module._current_request.get()
-        user_id, err = wallet_auth_module.require_auth_user(
+    @app.post(
+        "/alerts/push/subscriptions",
+        openapi_extra=json_body_openapi(PushSubscriptionRequest),
+    )
+    async def add_price_alert_push_subscription(req: Request):
+        user_id, err = await wallet_auth_module.require_auth_user_async(
             req.headers if req else None, auth_store
         )
         if err:
@@ -309,7 +338,8 @@ def build(services: ApplicationServices):
         auth = str(keys.get("auth") or "")
         try:
             price_alerts_module.validate_push_subscription(endpoint, p256dh, auth)
-            created = _storage.upsert_push_subscription(
+            created = await asyncio.to_thread(
+                _storage.upsert_push_subscription,
                 user_id=user_id,
                 endpoint=endpoint,
                 p256dh=p256dh,
@@ -333,10 +363,12 @@ def build(services: ApplicationServices):
             )
         return JSONResponse(content={"ok": True, "created": created})
 
-    @app.delete("/alerts/push/subscriptions")
-    async def remove_price_alert_push_subscription():
-        req = request_context_module._current_request.get()
-        user_id, err = wallet_auth_module.require_auth_user(
+    @app.delete(
+        "/alerts/push/subscriptions",
+        openapi_extra=json_body_openapi(PushSubscriptionRequest),
+    )
+    async def remove_price_alert_push_subscription(req: Request):
+        user_id, err = await wallet_auth_module.require_auth_user_async(
             req.headers if req else None, auth_store
         )
         if err:
@@ -347,7 +379,9 @@ def build(services: ApplicationServices):
         endpoint = str(body.get("endpoint") or "")
         try:
             price_alerts_module.validate_push_endpoint(endpoint)
-            deleted = _storage.delete_push_subscription(user_id, endpoint)
+            deleted = await asyncio.to_thread(
+                _storage.delete_push_subscription, user_id, endpoint
+            )
         except price_alerts_module.PushSubscriptionProblem as exc:
             return push_error(400, exc.code, exc.message)
         except Exception as exc:

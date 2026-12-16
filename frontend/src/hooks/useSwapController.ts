@@ -20,7 +20,7 @@ import {
   type SwapPreviewResponse,
   type TokenInfo,
 } from '../api/swap';
-import { useTradingContext } from '../context/TradingContext';
+import { useAuthContext } from '../context/TradingContext';
 import { useSolanaWalletConnect } from '../hooks/useSolanaWalletConnect';
 import {
   createAsyncRequestLifecycle,
@@ -89,7 +89,7 @@ export function useSwapController({
   onSwapSuccess,
 }: SwapReviewProps) {
   const wallet = useWallet();
-  const { userId } = useTradingContext();
+  const { userId } = useAuthContext();
   const walletConnect = useSolanaWalletConnect();
   const draftStorageKey = swapDraftStorageKey({
     sessionId,
@@ -348,11 +348,13 @@ export function useSwapController({
 
   useEffect(() => {
     mountedRef.current = true;
+    const autoPreviewGate = autoPreviewGateRef.current;
+    const requestLifecycle = requestLifecycleRef.current;
     return () => {
       mountedRef.current = false;
       // StrictMode cleanup must permit the replayed auto-preview effect.
-      resetAutoPreview(autoPreviewGateRef.current);
-      requestLifecycleRef.current.cancelActive('unmounted');
+      resetAutoPreview(autoPreviewGate);
+      requestLifecycle.cancelActive('unmounted');
       if (attentionTimerRef.current != null) window.clearTimeout(attentionTimerRef.current);
     };
   }, []);

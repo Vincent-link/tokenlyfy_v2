@@ -1,0 +1,145 @@
+.pill {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  max-width: 100%;
+  min-height: 38px;
+  gap: 0.45rem;
+  padding: 0.32rem 0.55rem 0.32rem 0.4rem;
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  font-size: 0.85rem;
+}
+
+.actions {
+  gap: 0.35rem;
+}
+
+.addr {
+  font-family: ui-monospace, monospace;
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chainBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.2rem 0.5rem 0.2rem 0.35rem;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid transparent;
+  flex-shrink: 0;
+  max-width: 100%;
+}
+
+.disconnected {
+  border-color: color-mix(in srgb, #fbbf24 45%, var(--border));
+}
+
+.mismatch {
+  border-color: color-mix(in srgb, #f87171 55%, var(--border));
+}
+
+.chainIcon {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  object-fit: cover;
+  flex-shrink: 0;
+}
+
+.chainLabel {
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--text);
+  letter-spacing: 0.02em;
+  max-width: min(140px, 32vw);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.iconBtn,
+.disconnectBtn,
+.connectBtn {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  padding: 0.2rem 0.35rem;
+  border-radius: 6px;
+  font-size: 0.8rem;
+}
+
+.iconBtn:hover,
+.disconnectBtn:hover,
+.connectBtn:hover:not(:disabled) {
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.connectBtn {
+  color: var(--text);
+  border: 1px solid var(--border);
+  padding-inline: 0.55rem;
+}
+
+.connectBtn:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+
+.copyToast {
+  position: fixed;
+  top: 1rem;
+  left: 50%;
+  z-index: 10001;
+  transform: translateX(-50%);
+  padding: 0.52rem 0.78rem;
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  border-radius: 999px;
+  background: rgba(26, 26, 30, 0.96);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+  color: var(--text);
+  font-size: 0.78rem;
+  pointer-events: none;
+}
+
+.copyToast span {
+  color: #6ee7a8;
+}
+
+@media (max-width: 640px) {
+  .pill {
+    flex-wrap: nowrap;
+    min-height: 34px;
+    gap: 0.28rem;
+    padding: 0.22rem 0.42rem 0.22rem 0.28rem;
+    font-size: 0.78rem;
+  }
+
+  .chainBadge {
+    padding: 0.16rem 0.24rem;
+    gap: 0.22rem;
+  }
+
+  .chainLabel {
+    display: none;
+  }
+
+  .addr {
+    max-width: 92px;
+  }
+
+  .iconBtn,
+  .disconnectBtn,
+  .connectBtn {
+    padding: 0.16rem 0.28rem;
+    font-size: 0.75rem;
+    white-space: nowrap;
+  }
+}

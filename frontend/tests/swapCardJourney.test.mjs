@@ -44,7 +44,10 @@ async function card(overrides = {}, props = {}, sessionStorage = storage()) {
     '../api/client': { ApiError },
     '../lib/walletAuthStorage': { addressFromTradingUserId: () => 'wallet-A', getStoredTradingUserId: () => 'addr_sol_wallet-A', getWalletSessionConnectionState: () => 'connected' },
     '../hooks/useSolanaWalletConnect': { useSolanaWalletConnect: () => ({ connecting: false }) },
-    '../context/TradingContext': { useTradingContext: () => ({ userId: 'addr_sol_wallet-A' }) },
+    '../context/TradingContext': {
+      useTradingContext: () => ({ userId: 'addr_sol_wallet-A' }),
+      useAuthContext: () => ({ userId: 'addr_sol_wallet-A' }),
+    },
     '../lib/swapDraftState': draftState,
     '../lib/swapDraftPersistence': persistence,
     '../lib/swapRecovery': recovery,

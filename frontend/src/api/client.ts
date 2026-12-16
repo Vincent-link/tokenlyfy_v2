@@ -92,11 +92,18 @@ async function withRequestTimeout<T>(
 ): Promise<T> {
   const timeoutMs = options?.timeoutMs ?? defaultRequestTimeout(path);
   if (timeoutMs === undefined && !options?.signal) return operation(undefined);
+  if (options?.signal?.aborted) {
+    const reason = options.signal.reason;
+    throw reason instanceof Error ? reason : new ApiRequestAbortedError('manual');
+  }
 
   const controller = new AbortController();
   const handleExternalAbort = () => {
     if (!controller.signal.aborted) {
-      controller.abort(options?.signal?.reason ?? new ApiRequestAbortedError('manual'));
+      const reason = options?.signal?.reason;
+      controller.abort(
+        reason instanceof Error ? reason : new ApiRequestAbortedError('manual'),
+      );
     }
   };
   options?.signal?.addEventListener('abort', handleExternalAbort, { once: true });
@@ -110,19 +117,20 @@ async function withRequestTimeout<T>(
       }
     }, Math.max(1, timeoutMs));
   }
+  let handleLocalAbort: (() => void) | undefined;
   const aborted = new Promise<never>((_resolve, reject) => {
     if (controller.signal.aborted) {
       reject(controller.signal.reason);
       return;
     }
-    controller.signal.addEventListener(
-      'abort',
-      () => reject(controller.signal.reason),
-      { once: true },
-    );
+    handleLocalAbort = () => reject(controller.signal.reason);
+    controller.signal.addEventListener('abort', handleLocalAbort, { once: true });
   });
+  void aborted.catch(() => undefined);
+  const opPromise = operation(controller.signal);
+  void opPromise.catch(() => undefined);
   try {
-    return await Promise.race([operation(controller.signal), aborted]);
+    return await Promise.race([opPromise, aborted]);
   } catch (error) {
     if (controller.signal.aborted) {
       const reason = controller.signal.reason;
@@ -131,6 +139,9 @@ async function withRequestTimeout<T>(
     throw error;
   } finally {
     if (timeoutId !== undefined) globalThis.clearTimeout(timeoutId);
+    if (handleLocalAbort) {
+      controller.signal.removeEventListener('abort', handleLocalAbort);
+    }
     options?.signal?.removeEventListener('abort', handleExternalAbort);
   }
 }
@@ -153,7 +164,6 @@ export async function apiPostNdjson<TEvent = unknown>(
   const requestController = new AbortController();
   let firstEventTimer: ReturnType<typeof globalThis.setTimeout> | undefined;
   let idleTimer: ReturnType<typeof globalThis.setTimeout> | undefined;
-  let totalTimer: ReturnType<typeof globalThis.setTimeout> | undefined;
   let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
   let streamCompleted = false;
 
@@ -177,6 +187,7 @@ export async function apiPostNdjson<TEvent = unknown>(
   };
   const waitForRead = <T,>(promise: Promise<T>): Promise<T> => {
     if (requestController.signal.aborted) {
+      void promise.catch(() => undefined);
       return Promise.reject(requestController.signal.reason);
     }
     return new Promise<T>((resolve, reject) => {
@@ -199,7 +210,7 @@ export async function apiPostNdjson<TEvent = unknown>(
     () => abortWith('first_event_timeout'),
     policy.firstEventMs,
   );
-  totalTimer = globalThis.setTimeout(() => abortWith('total_timeout'), policy.totalMs);
+  const totalTimer = globalThis.setTimeout(() => abortWith('total_timeout'), policy.totalMs);
 
   try {
     const res = await waitForRead(fetch(url, {

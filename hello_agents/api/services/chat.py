@@ -63,6 +63,7 @@ def build(services: ApplicationServices) -> ChatExecutor:
         shortcut = await handle_memory_command(
             _storage=_storage,
             analysis_steps=analysis_steps,
+            cancel_check=cancel_check,
             emit=emit,
             memory_service=memory_service,
             message=message,
@@ -230,6 +231,7 @@ def build(services: ApplicationServices) -> ChatExecutor:
             partial.get("amount") == "__ALL__"
             or partial.get("amount_percent") is not None
         )
+        fresh_assets: Optional[List[Dict[str, str]]] = None
         if needs_balance:
             await status("钱包余额 · 核实本次可用数量与代币精度")
             try:
@@ -252,6 +254,7 @@ def build(services: ApplicationServices) -> ChatExecutor:
                 wallet_assets=wallet_asset_refs,
                 selected_assets=selected_assets,
                 trusted_assets=identity_refs + metadata_refs,
+                balance_verified=bool(needs_balance and fresh_assets is not None),
             )
         swap_follow_up = controls["swap_control"]
         resolved_swap = controls["swap_intent"]
@@ -261,6 +264,7 @@ def build(services: ApplicationServices) -> ChatExecutor:
         shortcut = await handle_price_alert(
             _storage=_storage,
             analysis_steps=analysis_steps,
+            cancel_check=cancel_check,
             emit=emit,
             intent=intent,
             memory_update=memory_update,
@@ -286,6 +290,7 @@ def build(services: ApplicationServices) -> ChatExecutor:
         shortcut = await handle_swap_control(
             _storage=_storage,
             analysis_steps=analysis_steps,
+            cancel_check=cancel_check,
             deterministic_swap_control=deterministic_swap_control,
             emit=emit,
             history_rows=history_rows,

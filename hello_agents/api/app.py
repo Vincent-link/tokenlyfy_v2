@@ -2,17 +2,26 @@
 
 from __future__ import annotations
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 import logging
 import os
+import time
 from contextlib import asynccontextmanager
 from typing import Any
 from fastapi import Request
 from fastapi.responses import JSONResponse
+from hello_agents.infrastructure.database import db_operational_errors
+from hello_agents.infrastructure.http_client import aclose_http_clients
+from hello_agents.observability.metrics import METRICS
+from hello_agents.observability.structured_logging import (
+    bind_trace_id,
+    configure_structured_logging,
+    reset_trace_id,
+)
 import hello_agents.api.chat_runtime as chat_runtime_module
 import hello_agents.api.configuration as configuration_module
 import hello_agents.api.memory_service as memory_service_module
 import hello_agents.api.price_alerts as price_alerts_module
-import hello_agents.api.request_context as request_context_module
 import hello_agents.api.trading_storage as trading_storage_module
 import hello_agents.api.wallet_auth as wallet_auth_module
 from .dependencies import ApplicationServices
@@ -32,6 +41,15 @@ from .routers.execution_audit import build as build_execution_audit_router
 from .routers.health import build as build_health_router
 
 logger = logging.getLogger(__name__)
+
+
+def configured_threadpool_workers() -> int:
+    """Return bounded threadpool size for asyncio.to_thread blocking workloads."""
+    try:
+        value = int(os.getenv("API_THREADPOOL_WORKERS", "32"))
+    except (TypeError, ValueError):
+        value = 32
+    return max(4, min(256, value))
 
 
 def create_app():
@@ -92,7 +110,14 @@ def create_app():
     expensive_rate_limits = (
         chat_runtime_module.load_expensive_endpoint_rate_limit_config()
     )
-    chat_turns = chat_runtime_module.SessionTurnRegistry()
+    turn_redis_url = (
+        os.getenv("CHAT_TURN_REDIS_URL")
+        or getattr(rate_limiter, "_redis_url", None)
+        or ""
+    ).strip()
+    chat_turns = chat_runtime_module.create_session_turn_registry(
+        chat_runtime, redis_url=turn_redis_url or None
+    )
     auth_lookup_timeout_seconds = configured_quote_request_budget().auth_seconds
     allowed_cookie_write_origins = {
         origin.strip().rstrip("/")
@@ -103,6 +128,13 @@ def create_app():
     @asynccontextmanager
     async def lifespan(application: Any):
         task = None
+        workers = configured_threadpool_workers()
+        executor = ThreadPoolExecutor(
+            max_workers=workers,
+            thread_name_prefix="noa-worker",
+        )
+        asyncio.get_running_loop().set_default_executor(executor)
+        application.state.threadpool_workers = workers
         enabled = os.getenv("PRICE_ALERT_MONITOR_ENABLED", "0").lower() in (
             "1",
             "true",
@@ -122,6 +154,17 @@ def create_app():
                     task.cancel()
             await jupiter_client.aclose()
             await coingecko_client.aclose()
+            aclose_limiter = getattr(rate_limiter, "aclose", None)
+            if callable(aclose_limiter):
+                await aclose_limiter()
+            aclose_turns = getattr(chat_turns, "aclose", None)
+            if callable(aclose_turns):
+                await aclose_turns()
+            close_storage = getattr(_storage, "close", None)
+            if callable(close_storage):
+                close_storage()
+            await aclose_http_clients()
+            executor.shutdown(wait=False)
 
     production = (
         os.getenv("APP_ENV") or os.getenv("ENVIRONMENT") or ""
@@ -138,8 +181,44 @@ def create_app():
         redoc_url=None if production else "/redoc",
         openapi_url=None if production else "/openapi.json",
     )
+    configure_structured_logging()
+
+    async def _handle_database_error(request: Request, exc: Exception):
+        trace_id = getattr(request.state, "trace_id", "")
+        logger.warning(
+            "database_request_unavailable path=%s exception_type=%s trace_id=%s",
+            request.url.path,
+            type(exc).__name__,
+            trace_id,
+        )
+        response = JSONResponse(
+            status_code=503,
+            content={
+                "ok": False,
+                "code": "SERVICE_UNAVAILABLE",
+                "error": "数据服务暂时繁忙，请稍后重试",
+                "retryable": True,
+            },
+        )
+        if trace_id:
+            response.headers["X-Request-Id"] = trace_id
+        return response
+
+    for db_error_cls in db_operational_errors():
+        app.add_exception_handler(db_error_cls, _handle_database_error)
+
+    def _metric_path(request: Request, *, fallback: str = "__unmatched__") -> str:
+        route = request.scope.get("route")
+        route_path = getattr(route, "path", None)
+        if isinstance(route_path, str) and route_path:
+            return route_path
+        return fallback
+
     @app.middleware("http")
     async def set_request_context(request: Request, call_next):
+        started_at = time.monotonic()
+        trace_id, trace_token = bind_trace_id(request.headers.get("x-request-id"))
+        request.state.trace_id = trace_id
         if request.method.upper() in {
             "POST",
             "PUT",
@@ -158,16 +237,26 @@ def create_app():
                         "error": "请求来源无法验证，请刷新页面后重试",
                     },
                 )
+                response.headers["X-Request-Id"] = trace_id
                 response.headers["X-Content-Type-Options"] = "nosniff"
                 response.headers["X-Frame-Options"] = "DENY"
                 response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
                 response.headers["Permissions-Policy"] = (
                     "camera=(), microphone=(), geolocation=()"
                 )
+                METRICS.observe_http_request(
+                    method=request.method,
+                    path=_metric_path(request, fallback="__csrf_rejected__"),
+                    status_code=403,
+                    duration_seconds=time.monotonic() - started_at,
+                )
+                reset_trace_id(trace_token)
                 return response
-        token = request_context_module._current_request.set(request)
+        status_code = 500
         try:
             response = await call_next(request)
+            status_code = response.status_code
+            response.headers["X-Request-Id"] = trace_id
             if (
                 request.url.path.startswith("/wallet/auth/")
                 or request.url.path == "/wallet/link"
@@ -184,7 +273,13 @@ def create_app():
             )
             return response
         finally:
-            request_context_module._current_request.reset(token)
+            METRICS.observe_http_request(
+                method=request.method,
+                path=_metric_path(request),
+                status_code=status_code,
+                duration_seconds=time.monotonic() - started_at,
+            )
+            reset_trace_id(trace_token)
 
     # Starlette prepends middleware on each add_middleware call, so register
     # from innermost (set_request_context) to outermost (TrustedHostMiddleware).
@@ -214,9 +309,9 @@ def create_app():
     )
     _llm_probe_error = configuration_module._probe_llm_api_key()
     if _llm_probe_error:
-        print(f"[trading-api] WARNING: {_llm_probe_error}", flush=True)
+        logger.warning("llm_api_key_probe_failed detail=%s", _llm_probe_error)
     else:
-        print("[trading-api] LLM API key probe: ok", flush=True)
+        logger.info("llm_api_key_probe_ok")
 
     services = ApplicationServices(
         storage=_storage,

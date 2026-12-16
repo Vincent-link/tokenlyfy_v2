@@ -271,7 +271,7 @@ def test_llm_probe_prefers_dashscope_key_for_dashscope_endpoint(monkeypatch):
     monkeypatch.setenv("LLM_BASE_URL", "https://dashscope.aliyuncs.com/compatible-mode/v1")
     monkeypatch.setenv("LLM_API_KEY", "old-provider-key")
     monkeypatch.setenv("DASHSCOPE_API_KEY", "dashscope-key")
-    monkeypatch.setattr(_noa_api_configuration.requests, "get", fake_get)
+    monkeypatch.setattr(_noa_api_configuration, "http_get", fake_get)
 
     assert _noa_api_configuration._probe_llm_api_key() is None
     assert captured["url"].endswith("/compatible-mode/v1/models")
@@ -295,7 +295,7 @@ def test_llm_probe_and_unknown_error_never_echo_provider_secrets(monkeypatch):
 
     monkeypatch.setenv("LLM_BASE_URL", "https://api.openai.com/v1")
     monkeypatch.setenv("OPENAI_API_KEY", "configured-key-for-test")
-    monkeypatch.setattr(_noa_api_configuration.requests, "get", lambda *_args, **_kwargs: _Response())
+    monkeypatch.setattr(_noa_api_configuration, "http_get", lambda *_args, **_kwargs: _Response())
 
     probe_error = _noa_api_configuration._probe_llm_api_key()
     friendly_error = _noa_api_configuration._friendly_llm_error(
@@ -310,7 +310,7 @@ def test_llm_probe_and_unknown_error_never_echo_provider_secrets(monkeypatch):
     def fail_get(*_args, **_kwargs):
         raise RuntimeError("connection failed token=must-not-leak")
 
-    monkeypatch.setattr(_noa_api_configuration.requests, "get", fail_get)
+    monkeypatch.setattr(_noa_api_configuration, "http_get", fail_get)
     transport_error = _noa_api_configuration._probe_llm_api_key()
     assert transport_error == "OpenAI模型服务探测请求失败"
     assert "must-not-leak" not in transport_error

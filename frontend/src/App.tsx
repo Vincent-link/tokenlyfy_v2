@@ -1,16 +1,17 @@
-import { Component, Suspense, lazy } from 'react';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { BrowserRouter, Navigate, Outlet, Route, Routes } from 'react-router-dom';
+import { Component, Suspense, lazy, useEffect, useRef, useState } from 'react';
+import { QueryClientProvider, useQueryClient } from '@tanstack/react-query';
+import { BrowserRouter, Navigate, Outlet, Route, Routes, useLocation } from 'react-router-dom';
+import { appQueryClient } from './config/queryClient';
 import { SolanaProviders } from './config/solana';
 import { AppSidebar } from './components/AppSidebar';
 import { UnifiedWalletBar } from './components/UnifiedWalletBar';
 import { AlertNotificationCenter } from './components/AlertNotificationCenter';
 import { RequireAuth } from './components/RequireAuth';
+import { useAuthContext } from './context/TradingContext';
 import { TradingProvider } from './context/TradingProvider';
 import { buildErrorPresentation } from './lib/errorPresentation';
 import './App.css';
 
-const queryClient = new QueryClient();
 const Chat = lazy(() => import('./components/Chat').then((module) => ({ default: module.Chat })));
 const SessionHistory = lazy(() =>
   import('./components/SessionHistory').then((module) => ({ default: module.SessionHistory })),
@@ -77,12 +78,53 @@ class ErrorBoundary extends Component<{ children: React.ReactNode }, { hasError:
 }
 
 function MainLayout() {
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const location = useLocation();
+
+  useEffect(() => {
+    setMobileNavOpen(false);
+  }, [location.pathname, location.search]);
+
+  useEffect(() => {
+    if (!mobileNavOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setMobileNavOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [mobileNavOpen]);
+
   return (
     <div className="app-shell">
-      <AppSidebar />
+      {mobileNavOpen && (
+        <div
+          className="mobile-sidebar-backdrop"
+          aria-hidden="true"
+          onClick={() => setMobileNavOpen(false)}
+        />
+      )}
+      <AppSidebar
+        mobileOpen={mobileNavOpen}
+        onCloseMobile={() => setMobileNavOpen(false)}
+      />
       <div className="app-main-column">
         <header className="topbar">
-          <div className="topbar-left" aria-hidden />
+          <div className="topbar-left">
+            <button
+              type="button"
+              className="mobile-menu-btn"
+              aria-label={mobileNavOpen ? '关闭导航菜单' : '打开导航菜单'}
+              aria-expanded={mobileNavOpen}
+              aria-controls="app-sidebar-nav"
+              onClick={() => setMobileNavOpen((open) => !open)}
+            >
+              <span aria-hidden="true">☰</span>
+            </button>
+            <span className="topbar-mobile-brand" aria-hidden="true">
+              <span className="topbar-mobile-logo">◉</span>
+              <span>Noa</span>
+            </span>
+          </div>
           <div className="topbar-right">
             <AlertNotificationCenter />
             <UnifiedWalletBar />
@@ -143,13 +185,35 @@ function AppRoutes() {
   );
 }
 
+function QueryCacheSync() {
+  const { userId } = useAuthContext();
+  const queryClient = useQueryClient();
+  const previousUserIdRef = useRef<string | undefined>(userId);
+
+  useEffect(() => {
+    const previous = previousUserIdRef.current;
+    previousUserIdRef.current = userId;
+    // Only clear account-scoped caches on logout or wallet account switch,
+    // never on initial hydration (undefined -> userId) which would wipe
+    // public queries already fetched on mount (e.g. /discover).
+    if (previous && previous !== userId) {
+      queryClient.removeQueries({
+        predicate: (query) => query.queryKey[0] !== 'asset-discovery',
+      });
+    }
+  }, [queryClient, userId]);
+
+  return null;
+}
+
 function App() {
   return (
     <ErrorBoundary>
-      <QueryClientProvider client={queryClient}>
+      <QueryClientProvider client={appQueryClient}>
         <SolanaProviders>
           <BrowserRouter>
             <TradingProvider>
+              <QueryCacheSync />
               <AppRoutes />
             </TradingProvider>
           </BrowserRouter>

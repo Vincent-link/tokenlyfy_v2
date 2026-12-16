@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 import queue
 import re
 import threading
@@ -21,9 +22,17 @@ from ..tools.registry import ToolRegistry
 from .engine import EventCallback, RunEvents
 
 
+def _configured_tool_max_concurrency() -> int:
+    try:
+        value = int(os.getenv("TRADING_TOOL_MAX_CONCURRENCY", "32"))
+    except (TypeError, ValueError):
+        value = 32
+    return max(4, min(256, value))
+
+
 # Shared across agent instances/requests. A timed-out synchronous operation may
 # still be running: its slot is held until the actual underlying call exits.
-_TOOL_WORKER_SLOTS = threading.BoundedSemaphore(16)
+_TOOL_WORKER_SLOTS = threading.BoundedSemaphore(_configured_tool_max_concurrency())
 
 TOOL_PROTOCOL_RECOVERY_REPLY = (
     "这次未能完成所需的只读数据查询，暂时无法给出已核实的结果。"
@@ -206,6 +215,7 @@ class ToolUseAgent:
     """
 
     supports_engine_events = True
+    supports_short_circuit = True
 
     def __init__(
         self,
@@ -229,6 +239,7 @@ class ToolUseAgent:
         self.required_tools = frozenset(required_tools or [])
         self.tool_argument_overrides = copy.deepcopy(tool_argument_overrides or {})
         self.last_protocol_error: Optional[str] = None
+        self.last_short_circuited: bool = False
         # 最近一次 run 收集到的推理/工具轨迹（供 API 展示「思考过程」）
         self.last_thinking: str = ""
         # 最近一次 run 的原始工具结果。调用方可从中提取并持久化经过白名单
@@ -486,12 +497,14 @@ class ToolUseAgent:
         cancel_check: Optional[Callable[[], bool]] = None,
         tool_choice: str | Dict[str, Any] = "auto",
         on_event: Optional[EventCallback] = None,
+        short_circuit_check: Optional[Callable[[List[Dict[str, str]]], Optional[str]]] = None,
         **kwargs: Any,
     ) -> str:
         """Run the native loop with optional non-authoritative lifecycle telemetry."""
         return self._invoke_run(
             self._run, messages, on_event=on_event, cancel_check=cancel_check,
-            max_turns=max_turns, tool_choice=tool_choice, **kwargs,
+            max_turns=max_turns, tool_choice=tool_choice,
+            short_circuit_check=short_circuit_check, **kwargs,
         )
 
     def _run(
@@ -501,6 +514,7 @@ class ToolUseAgent:
         max_turns: Optional[int] = None,
         cancel_check: Optional[Callable[[], bool]] = None,
         tool_choice: str | Dict[str, Any] = "auto",
+        short_circuit_check: Optional[Callable[[List[Dict[str, str]]], Optional[str]]] = None,
         _events: RunEvents,
         **kwargs: Any,
     ) -> str:
@@ -521,6 +535,7 @@ class ToolUseAgent:
         self.last_thinking = ""
         self.last_tool_results = []
         self.last_protocol_error = None
+        self.last_short_circuited = False
         if cancel_check and cancel_check():
             return ""
         thinking_parts: List[str] = []
@@ -663,6 +678,17 @@ class ToolUseAgent:
             if self._required_tools_missing() and self.max_tool_calls is not None and tool_calls_used >= self.max_tool_calls:
                 return self._protocol_failure()
 
+            if (
+                short_circuit_check is not None
+                and not self._required_tools_missing()
+                and not (cancel_check and cancel_check())
+            ):
+                short_reply = short_circuit_check(list(self.last_tool_results))
+                if isinstance(short_reply, str) and short_reply.strip():
+                    self.last_short_circuited = True
+                    self.last_thinking = _join_thinking(thinking_parts) or _join_thinking(tool_trace)
+                    return short_reply.strip()
+
             final_content = "" if _is_pseudo_tool_call(content, names) else content
             turn += 1
 
@@ -706,6 +732,7 @@ class ToolUseAgent:
         cancel_check: Optional[Callable[[], bool]] = None,
         tool_choice: str | Dict[str, Any] = "auto",
         on_event: Optional[EventCallback] = None,
+        short_circuit_check: Optional[Callable[[List[Dict[str, str]]], Optional[str]]] = None,
         **kwargs: Any,
     ) -> str:
         """Stream provider content, retaining all legacy callback contracts."""
@@ -713,7 +740,8 @@ class ToolUseAgent:
             self._run_stream, messages, on_event=on_event,
             cancel_check=cancel_check, on_token=on_token,
             on_tool_call=on_tool_call, on_tool_result=on_tool_result,
-            max_turns=max_turns, tool_choice=tool_choice, **kwargs,
+            max_turns=max_turns, tool_choice=tool_choice,
+            short_circuit_check=short_circuit_check, **kwargs,
         )
 
     def _run_stream(
@@ -726,6 +754,7 @@ class ToolUseAgent:
         max_turns: Optional[int] = None,
         cancel_check: Optional[Callable[[], bool]] = None,
         tool_choice: str | Dict[str, Any] = "auto",
+        short_circuit_check: Optional[Callable[[List[Dict[str, str]]], Optional[str]]] = None,
         _events: RunEvents,
         **kwargs: Any,
     ) -> str:
@@ -737,6 +766,7 @@ class ToolUseAgent:
         self.last_thinking = ""
         self.last_tool_results = []
         self.last_protocol_error = None
+        self.last_short_circuited = False
         if cancel_check and cancel_check():
             return ""
         thinking_parts: List[str] = []
@@ -906,6 +936,19 @@ class ToolUseAgent:
                 reply = self._protocol_failure()
                 emit(reply)
                 return reply
+
+            if (
+                short_circuit_check is not None
+                and not self._required_tools_missing()
+                and not (cancel_check and cancel_check())
+            ):
+                short_reply = short_circuit_check(list(self.last_tool_results))
+                if isinstance(short_reply, str) and short_reply.strip():
+                    self.last_short_circuited = True
+                    self.last_thinking = _join_thinking(thinking_parts) or _join_thinking(tool_trace)
+                    cleaned_reply = short_reply.strip()
+                    emit(cleaned_reply)
+                    return cleaned_reply
 
             # A tool transition is not a final answer and must not mask a later
             # empty or invalid final response.

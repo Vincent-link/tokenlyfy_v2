@@ -24,6 +24,8 @@ export interface Message extends ChatReplyState {
   quick_actions?: ChatQuickAction[];
   /** 脱敏后的公开执行步骤；绝不承载模型私有推理。 */
   executionSteps?: string | null;
+  /** 本轮实时思考耗时（毫秒，仅前端当前会话展示用）。 */
+  thinkingDurationMs?: number;
   deposit_card?: ChatDepositCardPayload | null;
   portfolio_card?: ChatPortfolioCardPayload | null;
   swap_intent?: ChatSwapIntentPayload | null;
@@ -84,8 +86,17 @@ export function shouldRetryChatWithoutSession(err: unknown): boolean {
   );
 }
 
+function apiErrorStatus(err: unknown): number | undefined {
+  if (err instanceof Error && 'status' in err) {
+    const status = (err as { status?: unknown }).status;
+    if (typeof status === 'number') return status;
+  }
+  return undefined;
+}
+
 export function friendlyChatError(err: unknown): string {
-  const msg = String(err);
+  const raw = err instanceof Error ? err.message : String(err ?? '');
+  const msg = raw.replace(/^(?:ApiError|Error):\s*/i, '').trim();
   if (
     /LLM API Key|Authentication Fails|api key.*invalid|incorrect api key|LLM_API_KEY/i.test(msg)
   ) {
@@ -99,7 +110,22 @@ export function friendlyChatError(err: unknown): string {
       '若开了系统代理（如 v2rayN），请将 127.0.0.1 加入代理绕过列表后刷新重试。'
     );
   }
-  return msg;
+  const status = apiErrorStatus(err);
+  if (status !== undefined) {
+    if (
+      status >= 500 &&
+      (!msg || /^(?:Internal Server Error|Bad Gateway|Service Unavailable|Gateway Timeout|HTTP\s*5\d\d)$/i.test(msg))
+    ) {
+      return status === 503
+        ? '服务暂时繁忙，请稍后重试。'
+        : '服务暂时不可用，请稍后重试。';
+    }
+    return msg || '请求失败，请稍后重试。';
+  }
+  if (/^(?:Internal Server Error|Bad Gateway|Service Unavailable|Gateway Timeout|HTTP\s*5\d\d)$/i.test(msg)) {
+    return '服务暂时不可用，请稍后重试。';
+  }
+  return msg || '请求失败，请稍后重试。';
 }
 
 export function solanaAddressFromUserId(userId?: string): string {

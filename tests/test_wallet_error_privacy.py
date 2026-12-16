@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-import requests
+import httpx
 import pytest
 
 from hello_agents.trading.tools.chain_balance import ChainBalanceTool
@@ -10,7 +10,6 @@ from hello_agents.wallet.balance_types import (
     Connection,
     NativeBalance,
 )
-from hello_agents.wallet.evm_fetcher import EVMBalanceFetcher
 from hello_agents.wallet.registry import ChainFetcherRegistry
 from hello_agents.wallet.solana_fetcher import SolanaBalanceFetcher
 
@@ -105,41 +104,31 @@ def test_chain_balance_tool_does_not_return_unhandled_exception_details():
     _assert_private_values_absent(output)
 
 
-def test_evm_transport_error_does_not_expose_rpc_url_or_exception_body(monkeypatch):
+def test_solana_transport_error_does_not_expose_rpc_url_or_exception_body(monkeypatch):
+    monkeypatch.setenv("SOLANA_RPC_RETRIES", "0")
+
     def failed_post(*_args, **_kwargs):
-        raise requests.ConnectionError(
+        raise httpx.ConnectError(
             f"provider failed at {PRIVATE_RPC_URL} for {PRIVATE_ADDRESS}"
         )
 
-    monkeypatch.setattr("hello_agents.wallet.evm_fetcher.requests.post", failed_post)
-    fetcher = EVMBalanceFetcher(ChainId.ETHEREUM, PRIVATE_RPC_URL)
+    monkeypatch.setattr("hello_agents.wallet.solana_fetcher.http_post", failed_post)
+    fetcher = SolanaBalanceFetcher(PRIVATE_RPC_URL)
 
     with pytest.raises(RuntimeError) as caught:
-        fetcher._rpc("eth_getBalance", [PRIVATE_ADDRESS, "latest"])
+        fetcher._rpc("getBalance", [PRIVATE_ADDRESS])
 
     message = str(caught.value)
     assert message.startswith("[WALLET_RPC_UNAVAILABLE]")
     _assert_private_values_absent(message)
 
 
-@pytest.mark.parametrize(
-    "fetcher_factory,post_path",
-    [
-        (
-            lambda: SolanaBalanceFetcher(PRIVATE_RPC_URL),
-            "hello_agents.wallet.solana_fetcher.requests.post",
-        ),
-        (
-            lambda: EVMBalanceFetcher(ChainId.ETHEREUM, PRIVATE_RPC_URL),
-            "hello_agents.wallet.evm_fetcher.requests.post",
-        ),
-    ],
-)
-def test_rpc_error_payload_is_never_returned_verbatim(
-    monkeypatch, fetcher_factory, post_path
-):
-    monkeypatch.setattr(post_path, lambda *_args, **_kwargs: _RpcErrorResponse())
-    fetcher = fetcher_factory()
+def test_rpc_error_payload_is_never_returned_verbatim(monkeypatch):
+    monkeypatch.setattr(
+        "hello_agents.wallet.solana_fetcher.http_post",
+        lambda *_args, **_kwargs: _RpcErrorResponse(),
+    )
+    fetcher = SolanaBalanceFetcher(PRIVATE_RPC_URL)
 
     with pytest.raises(RuntimeError) as caught:
         fetcher._rpc("getBalance", [PRIVATE_ADDRESS])

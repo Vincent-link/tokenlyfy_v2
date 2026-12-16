@@ -314,7 +314,7 @@ export async function signAndSubmitNativeStakeAction(
     if (/simulation|preflight|custom program|insufficient|signature verification/i.test(detail)) {
       throw error;
     }
-    throw new Error('交易提交结果暂时未知，请勿重复提交；请先刷新仓位确认链上状态。');
+    throw new Error('交易提交结果暂时未知，请勿重复提交；请先刷新仓位确认链上状态。', { cause: error });
   }
 
   try {

@@ -8,7 +8,7 @@ from dataclasses import asdict
 from typing import Any, Optional
 from hello_agents.models.profile import UserProfile
 from hello_agents.infrastructure.paths import profile_directory as _profile_dir
-from hello_agents.infrastructure.database import Repository
+from hello_agents.infrastructure.database import Repository, acquire_write_lock
 
 logger = logging.getLogger(__name__)
 
@@ -73,7 +73,8 @@ class ProfilesRepository(Repository):
                 )
         with self.connect() as conn:
             conn.execute(
-                "INSERT OR REPLACE INTO app_meta (key, value) VALUES ('json_profiles_migrated', '1')",
+                "INSERT INTO app_meta (key, value) VALUES ('json_profiles_migrated', '1') "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             )
             conn.commit()
         if count:
@@ -106,11 +107,21 @@ class ProfilesRepository(Repository):
         d = asdict(profile)
         conn.execute(
             """
-            INSERT OR REPLACE INTO user_profiles (
+            INSERT INTO user_profiles (
                 user_id, coins, timeframe, risk_preference, notes,
                 wallet_connections, wallet_balance_snapshot, wallet_positions_snapshot,
                 wallet_tokens_snapshot, wallet_synced_at
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(user_id) DO UPDATE SET
+                coins = excluded.coins,
+                timeframe = excluded.timeframe,
+                risk_preference = excluded.risk_preference,
+                notes = excluded.notes,
+                wallet_connections = excluded.wallet_connections,
+                wallet_balance_snapshot = excluded.wallet_balance_snapshot,
+                wallet_positions_snapshot = excluded.wallet_positions_snapshot,
+                wallet_tokens_snapshot = excluded.wallet_tokens_snapshot,
+                wallet_synced_at = excluded.wallet_synced_at
             """,
             (
                 profile.user_id,
@@ -151,7 +162,7 @@ class ProfilesRepository(Repository):
 
     def update_profile(self, user_id: str, **kwargs: Any) -> UserProfile:
         with self.connect() as conn:
-            conn.execute("BEGIN IMMEDIATE")
+            acquire_write_lock(conn, f"profile:{user_id}")
             row = conn.execute(
                 "SELECT * FROM user_profiles WHERE user_id = ?", (user_id,)
             ).fetchone()

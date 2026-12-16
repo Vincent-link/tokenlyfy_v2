@@ -1,4 +1,5 @@
 /* Keep imports in this order: existing responsive and component overrides depend on it. */
+@import "./styles/tokens.css";
 @import "./styles/shell.css";
 @import "./styles/trading.css";
 @import "./styles/chat.css";

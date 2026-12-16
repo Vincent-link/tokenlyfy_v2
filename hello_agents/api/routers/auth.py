@@ -4,17 +4,24 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
-import sqlite3
-from fastapi import APIRouter, BackgroundTasks as FastAPIBackgroundTasks
+from fastapi import APIRouter, BackgroundTasks as FastAPIBackgroundTasks, Request
 from fastapi.responses import JSONResponse
-from hello_agents.solana_trading.api import lookup_auth_session
+from hello_agents.infrastructure.database import db_operational_errors
 import hello_agents.api.chat_runtime as chat_runtime_module
 import hello_agents.api.configuration as configuration_module
-import hello_agents.api.request_context as request_context_module
 import hello_agents.api.services.wallet as wallet_service
 import hello_agents.api.wallet_auth as wallet_auth_module
 import hello_agents.wallet as wallet_module
 from hello_agents.api.dependencies import ApplicationServices
+from hello_agents.api.rate_limit import allow_rate_limit
+from hello_agents.api.schemas import (
+    WalletLinkRequest,
+    WalletLinkResponse,
+    WalletNonceRequest,
+    WalletNonceResponse,
+    WalletSessionResponse,
+    json_body_openapi,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -27,9 +34,12 @@ def build(services: ApplicationServices):
     profile_store = services.profile_store
     rate_limiter = services.rate_limiter
 
-    @app.post("/wallet/auth/nonce")
-    async def wallet_auth_nonce():
-        req = request_context_module._current_request.get()
+    @app.post(
+        "/wallet/auth/nonce",
+        openapi_extra=json_body_openapi(WalletNonceRequest),
+        responses={200: {"model": WalletNonceResponse}},
+    )
+    async def wallet_auth_nonce(req: Request):
         if req is None:
             return JSONResponse(
                 status_code=500,
@@ -39,6 +49,10 @@ def build(services: ApplicationServices):
             body = await req.json()
         except Exception:
             body = {}
+        if not isinstance(body, dict):
+            return JSONResponse(
+                status_code=400, content={"ok": False, "error": "请求格式无效"}
+            )
         address = str(body.get("address") or "")
         origin = str(body.get("origin") or "")
         addr = (address or "").strip()
@@ -47,15 +61,15 @@ def build(services: ApplicationServices):
                 status_code=400, content={"ok": False, "error": "缺少 address"}
             )
         client_host = chat_runtime_module.client_ip_for_rate_limit(req, chat_runtime)
-        if not rate_limiter.allow(
-            f"wallet-nonce:{client_host}", limit=10, window_seconds=60
+        if not await allow_rate_limit(
+            rate_limiter, f"wallet-nonce:{client_host}", limit=10, window_seconds=60
         ):
             return JSONResponse(
                 status_code=429,
                 content={"ok": False, "error": "登录请求过于频繁，请稍后重试"},
             )
-        if not rate_limiter.allow(
-            f"wallet-nonce-address:{addr}", limit=6, window_seconds=60
+        if not await allow_rate_limit(
+            rate_limiter, f"wallet-nonce-address:{addr}", limit=6, window_seconds=60
         ):
             return JSONResponse(
                 status_code=429,
@@ -77,9 +91,11 @@ def build(services: ApplicationServices):
         response.headers["Pragma"] = "no-cache"
         return response
 
-    @app.get("/wallet/auth/session")
-    async def wallet_auth_session():
-        req = request_context_module._current_request.get()
+    @app.get(
+        "/wallet/auth/session",
+        responses={200: {"model": WalletSessionResponse}},
+    )
+    async def wallet_auth_session(req: Request):
         if req is None:
             return JSONResponse(
                 status_code=500,
@@ -99,13 +115,20 @@ def build(services: ApplicationServices):
         # authenticated requests may be automatic polling and must not keep a
         # genuinely idle browser session alive forever.
         try:
+            from hello_agents.solana_trading.api import lookup_auth_session
+
             session = await lookup_auth_session(
                 auth_store,
                 auth_token,
                 timeout_seconds=auth_lookup_timeout_seconds,
                 touch=True,
             )
-        except (TimeoutError, sqlite3.Error, OSError):
+        except (TimeoutError, OSError, *db_operational_errors()) as exc:
+            logger.warning(
+                "wallet_auth_session_unavailable exception_type=%s trace_id=%s",
+                type(exc).__name__,
+                getattr(req.state, "trace_id", ""),
+            )
             return JSONResponse(
                 status_code=503,
                 content={
@@ -134,8 +157,7 @@ def build(services: ApplicationServices):
         )
 
     @app.post("/wallet/auth/logout")
-    async def wallet_auth_logout():
-        req = request_context_module._current_request.get()
+    async def wallet_auth_logout(req: Request):
         if req is None:
             return JSONResponse(
                 status_code=500,
@@ -148,13 +170,16 @@ def build(services: ApplicationServices):
         response.delete_cookie("tokenlyfy_session", path="/", samesite="lax")
         return response
 
-    @app.post("/wallet/link")
-    async def wallet_link(background_tasks: FastAPIBackgroundTasks):
+    @app.post(
+        "/wallet/link",
+        openapi_extra=json_body_openapi(WalletLinkRequest),
+        responses={200: {"model": WalletLinkResponse}},
+    )
+    async def wallet_link(req: Request, background_tasks: FastAPIBackgroundTasks):
         """
         Web3 登录：body 需含 connections、message、signature。
         校验 ed25519 签名后立即签发会话，余额在后台同步。
         """
-        req = request_context_module._current_request.get()
         if req is None:
             return JSONResponse(
                 status_code=500,
@@ -164,6 +189,10 @@ def build(services: ApplicationServices):
             body = await req.json()
         except Exception:
             body = {}
+        if not isinstance(body, dict):
+            return JSONResponse(
+                status_code=400, content={"ok": False, "error": "请求格式无效"}
+            )
         connections = wallet_service._connections_from_body(body)
         if not connections:
             return JSONResponse(
@@ -202,15 +231,15 @@ def build(services: ApplicationServices):
             )
         address = primary.address.strip()
         client_host = chat_runtime_module.client_ip_for_rate_limit(req, chat_runtime)
-        if not rate_limiter.allow(
-            f"wallet-link-ip:{client_host}", limit=10, window_seconds=60
+        if not await allow_rate_limit(
+            rate_limiter, f"wallet-link-ip:{client_host}", limit=10, window_seconds=60
         ):
             return JSONResponse(
                 status_code=429,
                 content={"ok": False, "error": "登录请求过于频繁，请稍后重试"},
             )
-        if not rate_limiter.allow(
-            f"wallet-link-address:{address}", limit=6, window_seconds=60
+        if not await allow_rate_limit(
+            rate_limiter, f"wallet-link-address:{address}", limit=6, window_seconds=60
         ):
             return JSONResponse(
                 status_code=429,
@@ -229,7 +258,8 @@ def build(services: ApplicationServices):
                         "error": "缺少登录来源 Origin，请重新获取登录请求",
                     },
                 )
-            if not auth_store.validate_signed_message(
+            if not await asyncio.to_thread(
+                auth_store.validate_signed_message,
                 address,
                 message,
                 challenge_id=challenge_id,
@@ -252,7 +282,8 @@ def build(services: ApplicationServices):
                         "error": "签名验证失败，请确认钱包已解锁并使用正确账户",
                     },
                 )
-            if not auth_store.consume_signed_challenge(
+            if not await asyncio.to_thread(
+                auth_store.consume_signed_challenge,
                 address,
                 message,
                 challenge_id=challenge_id,
@@ -271,11 +302,12 @@ def build(services: ApplicationServices):
             return JSONResponse(status_code=400, content={"ok": False, "error": str(e)})
         verified_connections = [primary]
         conns_dict = [{"chain_id": primary.chain_id.value, "address": primary.address}]
-        profile_store.update(
+        await asyncio.to_thread(
+            profile_store.update,
             user_id,
             wallet_connections=conns_dict,
         )
-        session = auth_store.create_session(user_id, address)
+        session = await asyncio.to_thread(auth_store.create_session, user_id, address)
         background_tasks.add_task(
             wallet_service._sync_wallet_profile,
             profile_store,

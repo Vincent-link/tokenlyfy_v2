@@ -1,0 +1,188 @@
+/* eslint-disable */
+/**
+ * AUTO-GENERATED from FastAPI OpenAPI schema by scripts/generate_api_types.py.
+ * Do not hand-edit; run `.venv/bin/python scripts/generate_api_types.py` to refresh.
+ */
+
+export interface ChatSessionDetailResponse {
+  ok: boolean;
+  session_id: string;
+  user_id: string;
+  messages: Array<Record<string, unknown>>;
+}
+
+export interface ChatSessionListResponse {
+  ok: boolean;
+  user_id: string;
+  sessions: Array<Record<string, unknown>>;
+}
+
+export interface ChatTurnResponse {
+  ok: boolean;
+  reply: string;
+  session_id: string;
+  user_id?: string | null;
+  quick_actions?: Array<Record<string, unknown>>;
+  swap_intent?: Record<string, unknown> | null;
+  portfolio_card?: Record<string, unknown> | null;
+  deposit_card?: Record<string, unknown> | null;
+  price_alert_draft?: Record<string, unknown> | null;
+  memory_update?: Record<string, unknown> | null;
+  stream_mode?: string | null;
+  delivery_mode?: string | null;
+}
+
+export interface HTTPValidationError {
+  detail?: Array<ValidationError>;
+}
+
+export interface HealthResponse {
+  status: string;
+  solana_trading_enabled: boolean;
+  swap_api: string;
+  database_dialect?: string;
+  llm_ok: boolean;
+  llm_error?: string | null;
+}
+
+export interface MemoryListResponse {
+  ok: boolean;
+  memories: Array<Record<string, unknown>>;
+}
+
+export interface PortfolioResponse {
+  ok: boolean;
+  user_id: string;
+  connections: Array<Record<string, unknown>>;
+  summary: string;
+  by_chain: Record<string, string>;
+  by_chain_positions: Record<string, unknown>;
+  by_chain_tokens: Record<string, unknown>;
+  errors: Array<string>;
+  synced_at?: string | null;
+  as_of?: string | null;
+  from_cache: boolean;
+  sync_status: string;
+  coverage: Record<string, number>;
+}
+
+export interface PriceAlertListResponse {
+  ok: boolean;
+  alerts: Array<Record<string, unknown>>;
+}
+
+export interface ReadinessResponse {
+  status: "ready" | "degraded";
+  checks: Record<string, unknown>;
+}
+
+export interface RecommendedPromptsResponse {
+  ok: boolean;
+  user_id?: string | null;
+  prompts: Array<Record<string, unknown>>;
+  source: string;
+  cache_hit: boolean;
+}
+
+export interface UserContextResponse {
+  ok: boolean;
+  user_id: string;
+  connected: boolean;
+  wallet_connections: Array<Record<string, unknown>>;
+  balance_summary?: string | null;
+  synced_at?: string | null;
+}
+
+export interface ValidationError {
+  loc: Array<string | number>;
+  msg: string;
+  type: string;
+  input?: unknown;
+  ctx?: Record<string, unknown>;
+}
+
+export interface WalletActivitiesResponse {
+  ok: boolean;
+  user_id: string;
+  address?: string | null;
+  activities: Array<Record<string, unknown>>;
+  analytics: Record<string, unknown>;
+  from_cache: boolean;
+  sync_status: string;
+  as_of?: string | null;
+}
+
+export interface WalletConnectionPayload {
+  chain_id: string;
+  address: string;
+}
+
+export interface WalletLinkResponse {
+  ok: boolean;
+  user_id: string;
+  auth_token?: string | null;
+  auth_expires_at: string;
+  connections: Array<WalletConnectionPayload>;
+  summary: string;
+  sync_status: string;
+}
+
+export interface WalletNonceResponse {
+  ok: boolean;
+  challenge_id: string;
+  nonce: string;
+  message: string;
+  sign_in_input: Record<string, unknown>;
+  expires_at: string;
+}
+
+export interface WalletSessionResponse {
+  ok: boolean;
+  user_id: string;
+  address?: string | null;
+  expires_at?: string | null;
+}
+
+export type ApiPath =
+  | "/alerts"
+  | "/alerts/notifications"
+  | "/alerts/notifications/read-all"
+  | "/alerts/notifications/{notification_id}/read"
+  | "/alerts/push/config"
+  | "/alerts/push/subscriptions"
+  | "/alerts/{alert_id}"
+  | "/chat/sessions"
+  | "/chat/sessions/{session_id}"
+  | "/health"
+  | "/health/live"
+  | "/health/ready"
+  | "/memory"
+  | "/memory/context-preview"
+  | "/memory/forget"
+  | "/memory/proposal-dismiss"
+  | "/memory/{memory_id}"
+  | "/prompts/recommended"
+  | "/solana/execution-audit"
+  | "/solana/execution-audit/presets"
+  | "/trading/chat"
+  | "/trading/chat/post-swap-suggestions"
+  | "/trading/chat/stream"
+  | "/trading/chat/trade-status"
+  | "/trading/solana/discover"
+  | "/trading/solana/swap/execute"
+  | "/trading/solana/swap/intents"
+  | "/trading/solana/swap/intents/{request_id}"
+  | "/trading/solana/swap/intents/{request_id}/reconcile"
+  | "/trading/solana/swap/order"
+  | "/trading/solana/swap/prepare"
+  | "/trading/solana/swap/preview"
+  | "/trading/solana/tokens/search"
+  | "/trading/solana/tokens/{mint}/risk"
+  | "/user/context"
+  | "/wallet/activities"
+  | "/wallet/auth/logout"
+  | "/wallet/auth/nonce"
+  | "/wallet/auth/session"
+  | "/wallet/cost-basis"
+  | "/wallet/link"
+  | "/wallet/portfolio";

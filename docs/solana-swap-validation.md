@@ -117,6 +117,10 @@ DEX 筛选不能保证生成的交易指令一定受支持，且预览与准备�
 - 共享路线的费用账户可能与共享输入或输出账户相同，产生自身转账。仅允许已声明费用账户上
   一次符合币种和授权约束的自身转账，其金额必须与最终实际留存费用一致，仍受费率上限约束；
   不将其计为实际资金移动，也不允许其他账户、重复次数或金额不符的自身转账。
+- `shared_accounts_route_v2` 的 `event_authority` 按链上 IDL（`C88XWfp26heEmDkmfSzeXP7Fd7GQJ2j9dDTUsyiZbUTa`）
+  仅接受标准 `__event_authority` PDA，或在 `authority_id < 16` 时接受与该指令一致的 `program_authority` PDA（节省交易账户位）；
+  `authority_id >= 16` 或任意第三方地址仍拒绝。经典 SPL 币对涉及共享路线平台费、输入侧费用或未初始化的可选 AMM PDA 时，
+  交由 `metis-accounts-v2` 从头执行完整校验。
 
 2026-11-07 回归覆盖 SOL 双向、已有/新建 ATA、Token-2022、直达/共享路线、地址表、
 解析/二进制 CPI、费用和退款替换、额外转账、账户权限修改、余额不足、模拟失败、凭据过期和旧订单兼容。

@@ -16,7 +16,7 @@ jobs:
       - name: Reject generated or local runtime files
         shell: bash
         run: |
-          if git ls-files | grep -E '(^|/)(node_modules|\.venv)/|(^|/)memory_data/(.*\.db(-.*)?|session_id|gradio_chat_sessions\.json)$|\.tsbuildinfo$|^frontend/vite\.config\.(js|d\.ts)$|(^|/)(nohup\.out|encrypted\.data|\.env)$'; then
+          if git ls-files | grep -E '(^|/)(node_modules|\.venv)/|(^|/)memory_data/(.*\.db(-.*)?|session_id|gradio_chat_sessions\.json)$|\.tsbuildinfo$|^frontend/vite\.config\.(js|d\.ts)$|(^|/)(nohup\.out|encrypted\.data|\.env|\.env\.production)$'; then
             echo "Generated or local runtime files must not be committed."
             exit 1
           fi
@@ -34,6 +34,10 @@ jobs:
           python -m pip install "uv==0.10.12"
           uv lock --check
           uv sync --frozen --extra trading-api --group dev
+      - name: Lint and typecheck backend
+        run: |
+          uv run --frozen --extra trading-api --group dev ruff check hello_agents/
+          uv run --frozen --extra trading-api --group dev mypy --follow-imports=silent hello_agents/core/ hello_agents/tools/ hello_agents/infrastructure/ hello_agents/observability/structured_logging.py hello_agents/observability/metrics.py hello_agents/api/rate_limit.py hello_agents/api/worker.py hello_agents/api/dependencies.py hello_agents/api/http_support.py hello_agents/api/schemas.py hello_agents/trading/output_policy_pipeline.py hello_agents/solana_trading/models.py hello_agents/solana_trading/capabilities.py hello_agents/solana_trading/rust_accelerator.py hello_agents/solana_trading/validation_common.py
       - name: Test backend
         run: uv run --frozen --extra trading-api python -m pytest -q
       - name: Audit Python dependencies
@@ -69,7 +73,29 @@ jobs:
         run: npm audit --audit-level=high
       - name: Audit production dependencies
         run: npm audit --omit=dev --audit-level=high
+      - name: Lint frontend
+        run: npm run lint
       - name: Test frontend
         run: npm test
       - name: Build frontend
         run: npm run build
+
+  rust-verifier:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Run Rust crate unit tests
+        working-directory: rust/noa_tx_verifier
+        run: cargo test --locked || cargo test
+      - name: Build native extension and run strict parity tests
+        env:
+          REQUIRE_NATIVE_RUST: "1"
+        run: |
+          python -m pip install "uv==0.10.12" maturin
+          uv sync --frozen --extra trading-api --group dev
+          VIRTUAL_ENV=.venv maturin develop --manifest-path rust/noa_tx_verifier/Cargo.toml --release
+          .venv/bin/python -m pytest -q tests/solana_trading/test_rust_verifier_parity.py

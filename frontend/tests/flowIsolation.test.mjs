@@ -27,7 +27,13 @@ function setup() {
     setActiveSessionId: noop, bumpHistoryRefresh: noop, bumpPortfolioRefresh: noop, onResumeConsumed: noop };
   const imports = {
     'react-router-dom': { useNavigate: () => noop, useLocation: () => location },
-    '../context/TradingContext': { useTradingContext: () => ctx, TradingContext: { Provider: 'provider' } },
+    '../context/TradingContext': {
+      useTradingContext: () => ctx,
+      useAuthContext: () => ctx,
+      useRefreshSignals: () => ctx,
+      useSessionNav: () => ctx,
+      TradingContext: { Provider: 'provider' },
+    },
     '../api/client': { ApiError, ApiRequestAbortedError, apiRequestAbortReason: e => e.reason },
     '../api/chat': {},
     '../lib/tradingUserId': { getStoredTradingSessionId: () => stored,
@@ -141,7 +147,7 @@ test('fresh portfolio wins over an old cache response; wallet switches clear old
 test('confirmed trade triggers one fresh request in an existing chat portfolio card', async () => {
   const s = setup(), calls = [];
   s.imports['../api/portfolio'] = { getWalletPortfolio: async (_uid, options) => { calls.push(options); return { ok: true, user_id: s.ctx().userId, by_chain_tokens: { solana: [] } }; } };
-  s.imports['./TokenAvatar'] = { TokenAvatar: () => null }; s.imports['./ChatPortfolioCard.css'] = {};
+  s.imports['./TokenAvatar'] = { TokenAvatar: () => null }; s.imports['./ChatPortfolioCard.module.css'] = { default: { sellButton: 'sellButton' } };
   const view = await componentHarness(new URL('components/ChatPortfolioCard.tsx', src), 'ChatPortfolioCard', s.imports,
     { value: { owner_id: s.ctx().userId, chain: 'solana' }, isHistory: true, onDetails: noop }, s.browser, localModules);
   assert.equal(calls.length, 1); assert.equal(calls[0].refresh, false);
@@ -206,4 +212,58 @@ test('confirmed follow-up uses request ID, deduplicates callbacks, and ignores a
   requests[2].resolve({ ok: true, assistant_message_id: 43, reply: 'late receipt' });
   await late; await view.flush(); assert.equal(view.read().messages.length, 0);
   view.unmount();
+});
+
+test('TradingProvider does not re-verify auth session when route navigation changes navigate reference', async () => {
+  const s = setup();
+  let authCalls = 0;
+  let currentPath = '/history';
+  s.imports['react-router-dom'] = {
+    useNavigate: () => (to) => { currentPath = String(to); },
+    useLocation: () => ({ pathname: currentPath, search: '', state: null }),
+  };
+  s.imports['../hooks/useWalletLinkSync'] = { useWalletLinkSync: () => ({ syncNow: noop }) };
+  s.imports['../api/wallet'] = {
+    getWalletAuthSession: async () => {
+      authCalls += 1;
+      return { ok: true, user_id: 'addr_sol_walletA', expires_at: new Date(Date.now() + 86400000).toISOString() };
+    },
+    postWalletAuthLogout: async () => ({ ok: true }),
+  };
+  s.imports['./TradingContext'] = s.imports['../context/TradingContext'];
+  const view = await componentHarness(new URL('context/TradingProvider.tsx', src), 'TradingProvider', s.imports, { children: null }, s.browser, localModules);
+  try {
+    assert.equal(authCalls, 1);
+    assert.equal(view.read().props.value.authReady, true);
+    assert.equal(view.read().props.value.isLoggedIn, true);
+    view.read().props.value.continueChatSession('sess-1');
+    await view.update({ children: null });
+    assert.equal(currentPath, '/chat');
+    assert.equal(authCalls, 1);
+    assert.equal(view.read().props.value.authReady, true);
+    assert.equal(view.read().props.value.isLoggedIn, true);
+  } finally {
+    view.unmount();
+  }
+});
+
+test('history load 500 error displays friendly Chinese copy without leaking ApiError class name', async () => {
+  const s = setup();
+  s.imports['../api/sessions'] = {
+    getChatSessionDetail: async () => {
+      const error = new ApiError(500);
+      error.message = 'Internal Server Error';
+      throw error;
+    },
+  };
+  const view = await componentHarness(new URL('hooks/useChatController.ts', src), 'useChatController', s.imports, {}, s.browser, localModules);
+  try {
+    await view.read().loadSessionHistory('sess-500');
+    await view.flush();
+    const message = view.read().historyLoadError || '';
+    assert.match(message, /历史会话加载失败：服务暂时不可用/);
+    assert.doesNotMatch(message, /ApiError|Internal Server Error/);
+  } finally {
+    view.unmount();
+  }
 });

@@ -23,9 +23,6 @@ logger = logging.getLogger(__name__)
 
 _CHAIN_LABELS: Dict[ChainId, str] = {
     ChainId.SOLANA: "Solana",
-    ChainId.ETHEREUM: "Ethereum",
-    ChainId.BSC: "BSC",
-    ChainId.POLYGON: "Polygon",
 }
 
 
@@ -95,25 +92,10 @@ class ChainFetcherRegistry:
 
 
 def create_default_registry() -> ChainFetcherRegistry:
-    """
-    创建默认 Registry，并注册当前环境配置的 Solana / EVM Fetcher。
-    若某链 RPC 未配置，则该链 Fetcher 不注册。
-    """
+    """创建默认 Solana 余额查询 Registry。"""
     from .solana_fetcher import SolanaBalanceFetcher
-    from .evm_fetcher import EVMBalanceFetcher
 
     reg = ChainFetcherRegistry()
-
     solana_rpc = os.getenv("SOLANA_RPC_URL") or "https://api.mainnet-beta.solana.com"
     reg.register(SolanaBalanceFetcher(rpc_url=solana_rpc))
-
-    for chain_id, env_key in [
-        (ChainId.ETHEREUM, "ETHEREUM_RPC_URL"),
-        (ChainId.BSC, "BSC_RPC_URL"),
-        (ChainId.POLYGON, "POLYGON_RPC_URL"),
-    ]:
-        rpc = os.getenv(env_key)
-        if rpc:
-            reg.register(EVMBalanceFetcher(chain_id=chain_id, rpc_url=rpc))
-
     return reg

@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import httpx
 import pytest
-import requests
 
 from hello_agents.trading.prompts import TRADING_SYSTEM_PROMPT
 from hello_agents.trading.tools.solana_assets import DiscoverSolanaAssetsTool
@@ -38,10 +37,10 @@ def test_solana_rpc_retries_transient_ssl_failure(monkeypatch):
         nonlocal calls
         calls += 1
         if calls == 1:
-            raise requests.exceptions.SSLError("temporary SSL EOF")
+            raise httpx.ConnectError("temporary SSL EOF")
         return _RpcResponse()
 
-    monkeypatch.setattr("hello_agents.wallet.solana_fetcher.requests.post", flaky_post)
+    monkeypatch.setattr("hello_agents.wallet.solana_fetcher.http_post", flaky_post)
     fetcher = SolanaBalanceFetcher("https://rpc.invalid/?api-key=private-value")
     assert fetcher._rpc("getBalance", ["wallet"]) == {"value": 123}
     assert calls == 2
@@ -52,11 +51,11 @@ def test_solana_rpc_error_does_not_expose_endpoint_secret(monkeypatch):
     monkeypatch.setattr("hello_agents.wallet.solana_fetcher.time.sleep", lambda _value: None)
 
     def failed_post(*_args, **_kwargs):
-        raise requests.exceptions.SSLError(
+        raise httpx.ConnectError(
             "failure at https://rpc.invalid/?api-key=private-value"
         )
 
-    monkeypatch.setattr("hello_agents.wallet.solana_fetcher.requests.post", failed_post)
+    monkeypatch.setattr("hello_agents.wallet.solana_fetcher.http_post", failed_post)
     fetcher = SolanaBalanceFetcher("https://rpc.invalid/?api-key=private-value")
     with pytest.raises(RuntimeError) as caught:
         fetcher._rpc("getBalance", ["wallet"])
@@ -77,7 +76,7 @@ def test_jupiter_read_retries_and_keeps_provider_identity(monkeypatch):
             raise httpx.ConnectError("temporary SSL failure")
         return _JupiterResponse()
 
-    monkeypatch.setattr("hello_agents.trading.tools.solana_assets.httpx.get", flaky_get)
+    monkeypatch.setattr("hello_agents.trading.tools.solana_assets.http_get", flaky_get)
     rows = DiscoverSolanaAssetsTool()._get("toporganicscore/1h", {"limit": 2})
     assert rows[0]["id"].startswith("So111")
     assert calls == 2

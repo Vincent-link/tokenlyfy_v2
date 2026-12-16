@@ -1,46 +1,35 @@
-import { useEffect, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { getChatSessions, type ChatSessionRow } from '../api/sessions';
 import { groupSessionsByTime, sessionDisplayTitle } from '../lib/sessionTimeGroups';
-import { useTradingContext } from '../context/TradingContext';
+import {
+  useAuthContext,
+  useRefreshSignals,
+  useSessionNav,
+} from '../context/TradingContext';
+import { useSessionListQuery } from '../hooks/queries/useSessionListQuery';
 
 interface SidebarHistoryProps {
   /** 侧栏内嵌（默认）或整页模式 */
   variant?: 'sidebar' | 'page';
+  onSelectSession?: () => void;
 }
 
-export function SidebarHistory({ variant = 'sidebar' }: SidebarHistoryProps) {
+export function SidebarHistory({ variant = 'sidebar', onSelectSession }: SidebarHistoryProps) {
   const navigate = useNavigate();
   const location = useLocation();
-  const {
-    isLoggedIn,
+  const { isLoggedIn, userId } = useAuthContext();
+  const { historyRefreshTick } = useRefreshSignals();
+  const { activeSessionId, continueChatSession } = useSessionNav();
+  const { data: sessions = [], isLoading: loading } = useSessionListQuery(
     userId,
-    activeSessionId,
+    isLoggedIn,
     historyRefreshTick,
-    continueChatSession,
-  } = useTradingContext();
-  const [sessions, setSessions] = useState<ChatSessionRow[]>([]);
-  const [loading, setLoading] = useState(false);
-
-  useEffect(() => {
-    if (!isLoggedIn || !userId) {
-      setSessions([]);
-      return;
-    }
-    setLoading(true);
-    getChatSessions(userId, 80)
-      .then((r) => {
-        if (r.ok) setSessions(r.sessions);
-        else setSessions([]);
-      })
-      .catch(() => setSessions([]))
-      .finally(() => setLoading(false));
-  }, [isLoggedIn, userId, historyRefreshTick]);
+  );
 
   const groups = groupSessionsByTime(sessions);
   const isPage = variant === 'page';
 
   const openSession = (sessionId: string) => {
+    onSelectSession?.();
     continueChatSession(sessionId);
     if (location.pathname !== '/chat') navigate('/chat');
   };

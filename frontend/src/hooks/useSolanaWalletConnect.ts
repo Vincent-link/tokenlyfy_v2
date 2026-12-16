@@ -101,7 +101,7 @@ export function useSolanaWalletConnect() {
       } catch (error) {
         const message = walletLoginErrorMessage(error, 'connect', String(name));
         setConnectError(message);
-        throw new Error(message);
+        throw new Error(message, { cause: error });
       } finally {
         setConnectingName(null);
       }

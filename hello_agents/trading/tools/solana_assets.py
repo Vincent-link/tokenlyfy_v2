@@ -15,6 +15,7 @@ from typing import Any, Dict, List
 
 import httpx
 
+from hello_agents.infrastructure.http_client import http_get
 from hello_agents.solana_trading import (
     SolanaToken,
     assess_token_risk,
@@ -49,7 +50,7 @@ class _SolanaAssetTool(Tool):
         last_error = "网络错误"
         for attempt in range(attempts):
             try:
-                response = httpx.get(
+                response = http_get(
                     f"{self._tokens_base_url}/{path.lstrip('/')}",
                     params=params,
                     headers=self._headers,

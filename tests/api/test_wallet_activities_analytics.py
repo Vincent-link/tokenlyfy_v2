@@ -288,3 +288,46 @@ def test_refresh_repairs_old_fee_evidence_incrementally_without_refetching_compl
         page = client.get("/wallet/activities", params={"limit": 1, "offset": 1}).json()
         assert page["from_cache"] is True and not calls
         assert page["analytics"]["fees"]["paid_sol"] == 0.000012
+
+
+def test_portfolio_analytics_parses_comma_formatted_usd_estimates():
+    from hello_agents.api.portfolio_analytics import SOL_MINT, calculate_portfolio_analytics
+
+    analytics = calculate_portfolio_analytics(
+        token_rows=[
+            {
+                "mint": SOL_MINT,
+                "symbol": "SOL",
+                "amount_human": "10",
+                "usd_estimate": "1,500.00",
+            }
+        ],
+        activities=[
+            {
+                "signature": "buy-sol-large",
+                "block_time": 1_700_000_000,
+                "status": "Success",
+                "type": "Swap",
+                "fee_lamports": 0,
+                "wallet_fee_lamports": 0,
+                "asset_deltas": [
+                    {"mint": USDT, "symbol": "USDT", "amount": "-1200"},
+                    {"mint": SOL_MINT, "symbol": "SOL", "amount": "10"},
+                ],
+            }
+        ],
+    )
+
+    assert analytics["summary"]["unrealized_pnl_usd"] == 300.0
+    assert analytics["summary"]["known_cost_position_value_usd"] == 1500.0
+    assert analytics["tokens"][0]["cost_basis_status"] == "complete"
+    assert analytics["tokens"][0]["current_price_usd"] == 150.0
+    assert analytics["tokens"][0]["unrealized_pnl_usd"] == 300.0
+    assert analytics["tokens"][0]["pnl_percent"] == 25.0
+
+    from hello_agents.api.portfolio_analytics import _finite_decimal
+
+    assert str(_finite_decimal("12,345,678.90")) == "12345678.90"
+    assert _finite_decimal("1,,234.56") is None
+    assert _finite_decimal("1,23.45") is None
+

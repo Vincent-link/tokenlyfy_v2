@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   ApiRequestAbortedError,
+  apiGet,
   apiPost,
   apiPostNdjson,
   apiRequestAbortReason,
@@ -148,4 +149,40 @@ test('NDJSON request distinguishes idle, total and manual cancellation', async (
     assert.equal(cancelled, true);
   });
   globalThis.fetch = originalFetch;
+});
+
+test('apiGet short-circuits already-aborted signals and normalizes string abort reasons', async () => {
+  const originalFetch = globalThis.fetch;
+  let fetchCalls = 0;
+  let seenSignalReason;
+  globalThis.fetch = (_url, init) => {
+    fetchCalls += 1;
+    return new Promise((_resolve, reject) => {
+      init.signal.addEventListener('abort', () => {
+        seenSignalReason = init.signal.reason;
+        reject(init.signal.reason);
+      }, { once: true });
+    });
+  };
+  try {
+    const preAborted = new AbortController();
+    preAborted.abort('reset');
+    await assert.rejects(
+      apiGet('/wallet/activities', undefined, undefined, { signal: preAborted.signal }),
+      (error) => apiRequestAbortReason(error) === 'manual',
+    );
+    assert.equal(fetchCalls, 0);
+
+    const live = new AbortController();
+    const request = apiGet('/wallet/activities', undefined, undefined, { signal: live.signal });
+    live.abort('reset');
+    await assert.rejects(
+      request,
+      (error) => apiRequestAbortReason(error) === 'manual',
+    );
+    assert.equal(fetchCalls, 1);
+    assert.ok(seenSignalReason instanceof ApiRequestAbortedError);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });

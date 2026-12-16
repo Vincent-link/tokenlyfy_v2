@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
-import { useTradingContext } from '../context/TradingContext';
+import { useAuthContext } from '../context/TradingContext';
 import { useWeb3Login } from '../hooks/useWeb3Login';
 import { normalizeChatAssets } from '../lib/chatAssets';
 
@@ -13,12 +13,15 @@ function safeRedirectPath(raw: string | null): string {
 export function LoginPage() {
   const navigate = useNavigate();
   const location = useLocation();
-  const draft = location.state as { draftMessage?: string; selected_assets?: unknown } | null;
-  const returnState = draft && typeof draft.draftMessage === 'string'
-    ? { draftMessage: draft.draftMessage, selected_assets: normalizeChatAssets(draft.selected_assets) } : undefined;
+  const returnState = useMemo(() => {
+    const draft = location.state as { draftMessage?: string; selected_assets?: unknown } | null;
+    return draft && typeof draft.draftMessage === 'string'
+      ? { draftMessage: draft.draftMessage, selected_assets: normalizeChatAssets(draft.selected_assets) }
+      : undefined;
+  }, [location.state]);
   const [params] = useSearchParams();
   const from = safeRedirectPath(params.get('from'));
-  const { isLoggedIn, authReady, authError, retryAuth, authNotice, clearAuthNotice, onWeb3Login } = useTradingContext();
+  const { isLoggedIn, authReady, authError, retryAuth, authNotice, clearAuthNotice, onWeb3Login } = useAuthContext();
   const {
     loginWithSignature,
     signingIn,
@@ -28,12 +31,19 @@ export function LoginPage() {
     availableWallets,
   } = useWeb3Login();
   const [activeWallet, setActiveWallet] = useState<string | null>(null);
+  const [showAllWallets, setShowAllWallets] = useState(false);
+
+  const MAX_PRIMARY_WALLETS = 4;
+  const visibleWallets = showAllWallets
+    ? availableWallets
+    : availableWallets.slice(0, MAX_PRIMARY_WALLETS);
+  const hiddenWalletCount = Math.max(0, availableWallets.length - visibleWallets.length);
 
   useEffect(() => {
     if (authReady && isLoggedIn) {
       navigate(from, { replace: true, state: returnState });
     }
-  }, [authReady, isLoggedIn, from, navigate, location.state]);
+  }, [authReady, isLoggedIn, from, navigate, returnState]);
 
   const handleWalletLogin = async (walletName?: string) => {
     setActiveWallet(walletName ?? null);
@@ -64,12 +74,20 @@ export function LoginPage() {
       </div>
 
       <div className="login-page-right">
-        <h2 className="login-form-title">Welcome</h2>
+        <h2 className="login-form-title">欢迎登录</h2>
         <p className="login-form-sub">使用 Solana 钱包签名登录（不发交易、不消耗 Gas）</p>
 
         {!authReady && <div className="login-session-notice" role="status">
           <span>{authError || '正在验证登录状态…'}</span>
-          {authError && <button type="button" onClick={() => void retryAuth()}>重试验证</button>}
+          {authError && (
+            <button
+              type="button"
+              className="login-session-retry"
+              onClick={() => void retryAuth()}
+            >
+              重试验证
+            </button>
+          )}
         </div>}
         {authNotice && (
           <div className="login-session-notice" role="status">
@@ -80,22 +98,37 @@ export function LoginPage() {
           </div>
         )}
 
-        {(availableWallets.length > 0 ? availableWallets : []).map(({ adapter }) => (
+        {availableWallets.length > 0 && (
+          <div className={`login-wallet-list${showAllWallets ? ' is-expanded' : ''}`}>
+            {visibleWallets.map(({ adapter }) => (
+              <button
+                key={adapter.name}
+                type="button"
+                className="login-wallet-btn login-wallet-btn-phantom"
+                disabled={busy}
+                onClick={() => void handleWalletLogin(adapter.name)}
+              >
+                <img src={adapter.icon} alt="" width={22} height={22} className="login-wallet-icon" />
+                {activeWallet === adapter.name && signingIn
+                  ? `等待 ${adapter.name} 签名…`
+                  : connectingWalletName === adapter.name
+                    ? `连接 ${adapter.name}…`
+                    : `连接 ${adapter.name}`}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {availableWallets.length > MAX_PRIMARY_WALLETS && (
           <button
-            key={adapter.name}
             type="button"
-            className="login-wallet-btn login-wallet-btn-phantom"
-            disabled={busy}
-            onClick={() => void handleWalletLogin(adapter.name)}
+            className="login-wallet-more-btn"
+            aria-expanded={showAllWallets}
+            onClick={() => setShowAllWallets((prev) => !prev)}
           >
-            <img src={adapter.icon} alt="" width={22} height={22} className="login-wallet-icon" />
-            {activeWallet === adapter.name && signingIn
-              ? `等待 ${adapter.name} 签名…`
-              : connectingWalletName === adapter.name
-                ? `连接 ${adapter.name}…`
-                : `Connect ${adapter.name}`}
+            {showAllWallets ? '收起其他钱包' : `展开更多钱包（+${hiddenWalletCount}）`}
           </button>
-        ))}
+        )}
 
         {availableWallets.length === 0 && (
           <>
@@ -107,9 +140,11 @@ export function LoginPage() {
             >
               {connectingWalletName === 'Phantom' ? '正在检测 Phantom…' : '重新检测 Phantom'}
             </button>
-            <p className="subtle small">
-              未检测到钱包插件。请先安装并启用 Phantom 或 Backpack，解锁后刷新页面再试。
-            </p>
+            {!loginError && (
+              <p className="subtle small login-wallet-hint">
+                未检测到钱包插件。请先安装并启用 Phantom 或 Backpack，解锁后刷新页面再试。
+              </p>
+            )}
           </>
         )}
 
@@ -119,7 +154,7 @@ export function LoginPage() {
           </p>
         )}
 
-        <p className="login-form-divider">OR CONTINUE WITH</p>
+        <p className="login-form-divider">使用说明</p>
         <p className="login-form-note subtle small">
           当前仅支持 Solana，兼容 Phantom、Backpack 及 Wallet Standard 钱包。登录签名不是链上交易。
         </p>

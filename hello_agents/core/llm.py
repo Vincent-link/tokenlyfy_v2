@@ -1,31 +1,21 @@
-"""HelloAgents统一LLM接口 - 基于OpenAI原生API"""
+"""Clean-room OpenAI-compatible LLM transport client for Noa (sync & native async)."""
 
+from __future__ import annotations
+
+from dataclasses import dataclass
+import inspect
 import logging
 import os
 from types import SimpleNamespace
-from typing import Any, Callable, Dict, Literal, Optional, Iterator
-from openai import OpenAI
+from typing import Any, Awaitable, Callable, Dict, Iterator, Literal, Optional, Sequence
 
+from openai import AsyncOpenAI, OpenAI
+
+from .deepseek_env import normalize_deepseek_model
 from .exceptions import HelloAgentsException
 
 logger = logging.getLogger(__name__)
 
-
-def _safe_provider_failure(exc: Exception, *, streaming: bool = False) -> HelloAgentsException:
-    """Return a useful provider error without reflecting upstream bodies or URLs."""
-    raw = str(exc).lower()
-    if any(marker in raw for marker in ("401", "403", "api key", "apikey", "unauthorized", "authentication")):
-        category = "authentication failed"
-    elif any(marker in raw for marker in ("429", "rate limit", "quota", "insufficient balance")):
-        category = "quota or rate limit"
-    elif any(marker in raw for marker in ("timeout", "timed out")):
-        category = "request timeout"
-    else:
-        category = "provider unavailable"
-    operation = "LLM流式调用失败" if streaming else "LLM调用失败"
-    return HelloAgentsException(f"{operation}: {category}")
-
-# 支持的LLM提供商
 SUPPORTED_PROVIDERS = Literal[
     "openai",
     "deepseek",
@@ -40,17 +30,186 @@ SUPPORTED_PROVIDERS = Literal[
     "custom",
 ]
 
-class HelloAgentsLLM:
-    """
-    为HelloAgents定制的LLM客户端。
-    它用于调用任何兼容OpenAI接口的服务，并默认使用流式响应。
 
-    设计理念：
-    - 参数优先，环境变量兜底
-    - 流式响应为默认，提供更好的用户体验
-    - 支持多种LLM提供商
-    - 统一的调用接口
-    """
+@dataclass(frozen=True)
+class _ProviderSpec:
+    name: str
+    host_markers: tuple[str, ...]
+    env_keys: tuple[str, ...]
+    default_base_url: str
+    default_model: str
+    host_env_key: str | None = None
+    fallback_api_key: str | None = None
+
+
+_PROVIDER_SPECS: tuple[_ProviderSpec, ...] = (
+    _ProviderSpec(
+        name="openai",
+        host_markers=("api.openai.com",),
+        env_keys=("OPENAI_API_KEY",),
+        default_base_url="https://api.openai.com/v1",
+        default_model="gpt-3.5-turbo",
+    ),
+    _ProviderSpec(
+        name="deepseek",
+        host_markers=("api.deepseek.com",),
+        env_keys=("DEEPSEEK_API_KEY",),
+        default_base_url="https://api.deepseek.com",
+        default_model="deepseek-v4-flash",
+    ),
+    _ProviderSpec(
+        name="qwen",
+        host_markers=("dashscope.aliyuncs.com",),
+        env_keys=("DASHSCOPE_API_KEY",),
+        default_base_url="https://dashscope.aliyuncs.com/compatible-mode/v1",
+        default_model="qwen-plus",
+    ),
+    _ProviderSpec(
+        name="modelscope",
+        host_markers=("api-inference.modelscope.cn",),
+        env_keys=("MODELSCOPE_API_KEY",),
+        default_base_url="https://api-inference.modelscope.cn/v1/",
+        default_model="Qwen/Qwen2.5-72B-Instruct",
+    ),
+    _ProviderSpec(
+        name="kimi",
+        host_markers=("api.moonshot.cn",),
+        env_keys=("KIMI_API_KEY", "MOONSHOT_API_KEY"),
+        default_base_url="https://api.moonshot.cn/v1",
+        default_model="moonshot-v1-8k",
+    ),
+    _ProviderSpec(
+        name="zhipu",
+        host_markers=("open.bigmodel.cn",),
+        env_keys=("ZHIPU_API_KEY", "GLM_API_KEY"),
+        default_base_url="https://open.bigmodel.cn/api/paas/v4",
+        default_model="glm-4",
+    ),
+    _ProviderSpec(
+        name="ollama",
+        host_markers=(":11434", "ollama"),
+        env_keys=("OLLAMA_API_KEY",),
+        host_env_key="OLLAMA_HOST",
+        default_base_url="http://localhost:11434/v1",
+        default_model="llama3.2",
+        fallback_api_key="ollama",
+    ),
+    _ProviderSpec(
+        name="vllm",
+        host_markers=("vllm",),
+        env_keys=("VLLM_API_KEY",),
+        host_env_key="VLLM_HOST",
+        default_base_url="http://localhost:8000/v1",
+        default_model="meta-llama/Llama-2-7b-chat-hf",
+        fallback_api_key="vllm",
+    ),
+    _ProviderSpec(
+        name="local",
+        host_markers=(":8080", ":7860", ":5000"),
+        env_keys=(),
+        default_base_url="http://localhost:8000/v1",
+        default_model="local-model",
+        fallback_api_key="local",
+    ),
+)
+
+_SPEC_BY_NAME: Dict[str, _ProviderSpec] = {spec.name: spec for spec in _PROVIDER_SPECS}
+
+
+def _safe_provider_failure(exc: Exception, *, streaming: bool = False) -> HelloAgentsException:
+    """Map upstream transport errors to sanitized categories without leaking URLs or bodies."""
+    raw = str(exc).lower()
+    if any(marker in raw for marker in ("401", "403", "api key", "apikey", "unauthorized", "authentication")):
+        category = "authentication failed"
+    elif any(marker in raw for marker in ("429", "rate limit", "quota", "insufficient balance")):
+        category = "quota or rate limit"
+    elif any(marker in raw for marker in ("timeout", "timed out")):
+        category = "request timeout"
+    else:
+        category = "provider unavailable"
+    operation = "LLM流式调用失败" if streaming else "LLM调用失败"
+    return HelloAgentsException(f"{operation}: {category}")
+
+
+def _accumulate_delta(
+    chunk: Any,
+    content_parts: list[str],
+    reasoning_parts: list[str],
+    tool_parts: Dict[int, Dict[str, str]],
+) -> tuple[str | None, str | None]:
+    choices = list(getattr(chunk, "choices", None) or [])
+    if not choices:
+        return None, None
+    delta = getattr(choices[0], "delta", None)
+    if delta is None:
+        return None, None
+
+    emitted_content: str | None = None
+    emitted_reasoning: str | None = None
+
+    content = getattr(delta, "content", None)
+    if isinstance(content, str) and content:
+        content_parts.append(content)
+        emitted_content = content
+
+    reasoning = getattr(delta, "reasoning_content", None)
+    if isinstance(reasoning, str) and reasoning:
+        reasoning_parts.append(reasoning)
+        emitted_reasoning = reasoning
+
+    for fallback_index, call_delta in enumerate(
+        list(getattr(delta, "tool_calls", None) or [])
+    ):
+        index = getattr(call_delta, "index", None)
+        if not isinstance(index, int):
+            index = fallback_index
+        slot = tool_parts.setdefault(
+            index,
+            {"id": "", "type": "function", "name": "", "arguments": ""},
+        )
+        call_id = getattr(call_delta, "id", None)
+        if isinstance(call_id, str) and call_id:
+            slot["id"] = call_id
+        call_type = getattr(call_delta, "type", None)
+        if isinstance(call_type, str) and call_type:
+            slot["type"] = call_type
+        function = getattr(call_delta, "function", None)
+        if function is not None:
+            name = getattr(function, "name", None)
+            arguments = getattr(function, "arguments", None)
+            if isinstance(name, str) and name:
+                slot["name"] += name
+            if isinstance(arguments, str) and arguments:
+                slot["arguments"] += arguments
+
+    return emitted_content, emitted_reasoning
+
+
+def _finalize_stream_message(
+    content_parts: list[str],
+    reasoning_parts: list[str],
+    tool_parts: Dict[int, Dict[str, str]],
+) -> SimpleNamespace:
+    tool_calls = [
+        SimpleNamespace(
+            id=slot["id"] or f"call_{index}",
+            type=slot["type"] or "function",
+            function=SimpleNamespace(
+                name=slot["name"],
+                arguments=slot["arguments"],
+            ),
+        )
+        for index, slot in sorted(tool_parts.items())
+    ]
+    return SimpleNamespace(
+        content="".join(content_parts),
+        reasoning_content="".join(reasoning_parts),
+        tool_calls=tool_calls,
+    )
+
+
+class NoaLLMClient:
+    """OpenAI-compatible LLM client supporting both synchronous and async execution."""
 
     def __init__(
         self,
@@ -61,272 +220,187 @@ class HelloAgentsLLM:
         temperature: float = 0.7,
         max_tokens: Optional[int] = None,
         timeout: Optional[int] = None,
-        **kwargs
-    ):
-        """
-        初始化客户端。优先使用传入参数，如果未提供，则从环境变量加载。
-        支持自动检测provider或使用统一的LLM_*环境变量配置。
-
-        Args:
-            model: 模型名称，如果未提供则从环境变量LLM_MODEL_ID读取
-            api_key: API密钥，如果未提供则从环境变量读取
-            base_url: 服务地址，如果未提供则从环境变量LLM_BASE_URL读取
-            provider: LLM提供商，如果未提供则自动检测
-            temperature: 温度参数
-            max_tokens: 最大token数
-            timeout: 超时时间，从环境变量LLM_TIMEOUT读取，默认60秒
-        """
-        # 优先使用传入参数，如果未提供，则从环境变量加载
-        self.model = model or os.getenv("LLM_MODEL_ID")
+        **kwargs: Any,
+    ) -> None:
+        self.model = model or os.getenv("LLM_MODEL_ID") or ""
         self.temperature = temperature
         self.max_tokens = max_tokens
         self.timeout = timeout or int(os.getenv("LLM_TIMEOUT", "60"))
         self.kwargs = kwargs
 
-        # 自动检测provider或使用指定的provider
-        requested_provider = (provider or "").lower() if provider else None
-        self.provider = provider or self._auto_detect_provider(api_key, base_url)
-
-        if requested_provider == "custom":
-            self.provider = "custom"
+        requested = (provider or "").strip().lower() if provider else None
+        if not requested or requested == "auto":
+            self.provider: str = self._detect_provider(api_key, base_url)
+        else:
+            self.provider = requested
+        self.api_key: Optional[str]
+        self.base_url: Optional[str]
+        if self.provider == "custom":
             self.api_key = api_key or os.getenv("LLM_API_KEY")
             self.base_url = base_url or os.getenv("LLM_BASE_URL")
         else:
-            # 根据provider确定API密钥和base_url
             self.api_key, self.base_url = self._resolve_credentials(api_key, base_url)
 
-        # 验证必要参数
         if not self.model:
-            self.model = self._get_default_model()
-        from .deepseek_env import normalize_deepseek_model
+            self.model = self._default_model()
+        self.model = normalize_deepseek_model(self.model) or self.model
 
-        self.model = normalize_deepseek_model(self.model)
-        if not all([self.api_key, self.base_url]):
+        if not self.api_key or not self.base_url:
             raise HelloAgentsException("API密钥和服务地址必须被提供或在.env文件中定义。")
 
-        # 创建OpenAI客户端
-        self._client = self._create_client()
+        self._client: OpenAI = self._create_client()
+        self._async_client: AsyncOpenAI | None = None
 
-    def _auto_detect_provider(self, api_key: Optional[str], base_url: Optional[str]) -> str:
-        """
-        自动检测LLM提供商
+    def _detect_provider(self, api_key: Optional[str], base_url: Optional[str]) -> str:
+        effective_url = (base_url or os.getenv("LLM_BASE_URL") or "").strip()
+        effective_key = (api_key or os.getenv("LLM_API_KEY") or "").strip()
 
-        检测逻辑：
-        1. 优先检查特定提供商的环境变量
-        2. 根据API密钥格式判断
-        3. 根据base_url判断
-        4. 默认返回通用配置
-        """
-        # 显式服务地址比机器上残留的其它 provider 密钥更可靠。例如同时保存
-        # OPENAI_API_KEY 与 DASHSCOPE_API_KEY 时，LLM_BASE_URL 指向百炼就必须走 Qwen。
-        actual_base_url = base_url or os.getenv("LLM_BASE_URL")
-        actual_api_key = api_key or os.getenv("LLM_API_KEY")
-        if actual_base_url:
-            base_url_lower = actual_base_url.lower()
-            if "api.openai.com" in base_url_lower:
-                return "openai"
-            if "api.deepseek.com" in base_url_lower:
-                return "deepseek"
-            if "dashscope.aliyuncs.com" in base_url_lower:
-                return "qwen"
-            if "api-inference.modelscope.cn" in base_url_lower:
-                return "modelscope"
-            if "api.moonshot.cn" in base_url_lower:
-                return "kimi"
-            if "open.bigmodel.cn" in base_url_lower:
-                return "zhipu"
-            if "localhost" in base_url_lower or "127.0.0.1" in base_url_lower:
-                if ":11434" in base_url_lower or "ollama" in base_url_lower:
+        if effective_url:
+            lowered = effective_url.lower()
+            for spec in _PROVIDER_SPECS[:6]:
+                if any(marker in lowered for marker in spec.host_markers):
+                    return spec.name
+            if "localhost" in lowered or "127.0.0.1" in lowered:
+                if ":11434" in lowered or "ollama" in lowered or effective_key.lower() == "ollama":
                     return "ollama"
-                if ":8000" in base_url_lower and "vllm" in base_url_lower:
-                    return "vllm"
-                if ":8080" in base_url_lower or ":7860" in base_url_lower:
-                    return "local"
-                if actual_api_key and actual_api_key.lower() == "ollama":
-                    return "ollama"
-                if actual_api_key and actual_api_key.lower() == "vllm":
+                if (":8000" in lowered and "vllm" in lowered) or effective_key.lower() == "vllm":
                     return "vllm"
                 return "local"
-            if any(port in base_url_lower for port in [":8080", ":7860", ":5000"]):
+            if any(port in lowered for port in (":8080", ":7860", ":5000")):
                 return "local"
-            # Explicit custom remote endpoint: never hijack with residual
-            # OPENAI_API_KEY / provider-specific credentials from the environment.
             return "custom"
 
-        # 1. 检查特定提供商的环境变量
-        if os.getenv("OPENAI_API_KEY"):
-            return "openai"
-        if os.getenv("DEEPSEEK_API_KEY"):
-            return "deepseek"
-        if os.getenv("DASHSCOPE_API_KEY"):
-            return "qwen"
-        if os.getenv("MODELSCOPE_API_KEY"):
-            return "modelscope"
-        if os.getenv("KIMI_API_KEY") or os.getenv("MOONSHOT_API_KEY"):
-            return "kimi"
-        if os.getenv("ZHIPU_API_KEY") or os.getenv("GLM_API_KEY"):
-            return "zhipu"
-        if os.getenv("OLLAMA_API_KEY") or os.getenv("OLLAMA_HOST"):
-            return "ollama"
-        if os.getenv("VLLM_API_KEY") or os.getenv("VLLM_HOST"):
-            return "vllm"
+        for spec in _PROVIDER_SPECS:
+            if any(os.getenv(key) for key in spec.env_keys):
+                return spec.name
+            if spec.host_env_key and os.getenv(spec.host_env_key):
+                return spec.name
 
-        # 2. 根据API密钥格式判断
-        if actual_api_key:
-            actual_key_lower = actual_api_key.lower()
-            if actual_api_key.startswith("ms-"):
+        if effective_key:
+            key_lower = effective_key.lower()
+            if effective_key.startswith("ms-"):
                 return "modelscope"
-            elif actual_key_lower == "ollama":
-                return "ollama"
-            elif actual_key_lower == "vllm":
-                return "vllm"
-            elif actual_key_lower == "local":
-                return "local"
-            elif actual_api_key.startswith("sk-") and len(actual_api_key) > 50:
-                # 可能是OpenAI、DeepSeek或Kimi，需要进一步判断
-                pass
-            elif actual_api_key.endswith(".") or "." in actual_api_key[-20:]:
-                # 智谱AI的API密钥格式通常包含点号
-                return "zhipu"
+            if key_lower in {"ollama", "vllm", "local"}:
+                return key_lower
+            if not (effective_key.startswith("sk-") and len(effective_key) > 50):
+                if effective_key.endswith(".") or "." in effective_key[-20:]:
+                    return "zhipu"
 
-        # 3. 默认返回auto，使用通用配置
         return "auto"
 
-    def _resolve_credentials(self, api_key: Optional[str], base_url: Optional[str]) -> tuple[str, str]:
-        """根据provider解析API密钥和base_url"""
-        if self.provider == "openai":
-            resolved_api_key = api_key or os.getenv("OPENAI_API_KEY") or os.getenv("LLM_API_KEY")
-            resolved_base_url = base_url or os.getenv("LLM_BASE_URL") or "https://api.openai.com/v1"
-            return resolved_api_key, resolved_base_url
+    def _resolve_credentials(
+        self, api_key: Optional[str], base_url: Optional[str]
+    ) -> tuple[Optional[str], Optional[str]]:
+        spec = _SPEC_BY_NAME.get(self.provider)
+        if spec is None:
+            return api_key or os.getenv("LLM_API_KEY"), base_url or os.getenv("LLM_BASE_URL")
 
-        elif self.provider == "deepseek":
-            resolved_api_key = api_key or os.getenv("DEEPSEEK_API_KEY") or os.getenv("LLM_API_KEY")
-            resolved_base_url = base_url or os.getenv("LLM_BASE_URL") or "https://api.deepseek.com"
-            return resolved_api_key, resolved_base_url
+        resolved_key = api_key
+        if not resolved_key:
+            for env_name in spec.env_keys:
+                candidate = os.getenv(env_name)
+                if candidate:
+                    resolved_key = candidate
+                    break
+        if not resolved_key:
+            resolved_key = os.getenv("LLM_API_KEY") or spec.fallback_api_key
 
-        elif self.provider == "qwen":
-            resolved_api_key = api_key or os.getenv("DASHSCOPE_API_KEY") or os.getenv("LLM_API_KEY")
-            resolved_base_url = base_url or os.getenv("LLM_BASE_URL") or "https://dashscope.aliyuncs.com/compatible-mode/v1"
-            return resolved_api_key, resolved_base_url
+        resolved_url = base_url
+        if not resolved_url and spec.host_env_key:
+            resolved_url = os.getenv(spec.host_env_key)
+        if not resolved_url:
+            resolved_url = os.getenv("LLM_BASE_URL") or spec.default_base_url
+        return resolved_key, resolved_url
 
-        elif self.provider == "modelscope":
-            resolved_api_key = api_key or os.getenv("MODELSCOPE_API_KEY") or os.getenv("LLM_API_KEY")
-            resolved_base_url = base_url or os.getenv("LLM_BASE_URL") or "https://api-inference.modelscope.cn/v1/"
-            return resolved_api_key, resolved_base_url
-
-        elif self.provider == "kimi":
-            resolved_api_key = api_key or os.getenv("KIMI_API_KEY") or os.getenv("MOONSHOT_API_KEY") or os.getenv("LLM_API_KEY")
-            resolved_base_url = base_url or os.getenv("LLM_BASE_URL") or "https://api.moonshot.cn/v1"
-            return resolved_api_key, resolved_base_url
-
-        elif self.provider == "zhipu":
-            resolved_api_key = api_key or os.getenv("ZHIPU_API_KEY") or os.getenv("GLM_API_KEY") or os.getenv("LLM_API_KEY")
-            resolved_base_url = base_url or os.getenv("LLM_BASE_URL") or "https://open.bigmodel.cn/api/paas/v4"
-            return resolved_api_key, resolved_base_url
-
-        elif self.provider == "ollama":
-            resolved_api_key = api_key or os.getenv("OLLAMA_API_KEY") or os.getenv("LLM_API_KEY") or "ollama"
-            resolved_base_url = base_url or os.getenv("OLLAMA_HOST") or os.getenv("LLM_BASE_URL") or "http://localhost:11434/v1"
-            return resolved_api_key, resolved_base_url
-
-        elif self.provider == "vllm":
-            resolved_api_key = api_key or os.getenv("VLLM_API_KEY") or os.getenv("LLM_API_KEY") or "vllm"
-            resolved_base_url = base_url or os.getenv("VLLM_HOST") or os.getenv("LLM_BASE_URL") or "http://localhost:8000/v1"
-            return resolved_api_key, resolved_base_url
-
-        elif self.provider == "local":
-            resolved_api_key = api_key or os.getenv("LLM_API_KEY") or "local"
-            resolved_base_url = base_url or os.getenv("LLM_BASE_URL") or "http://localhost:8000/v1"
-            return resolved_api_key, resolved_base_url
-
-        elif self.provider == "custom":
-            resolved_api_key = api_key or os.getenv("LLM_API_KEY")
-            resolved_base_url = base_url or os.getenv("LLM_BASE_URL")
-            return resolved_api_key, resolved_base_url
-
-        else:
-            # auto或其他情况：使用通用配置，支持任何OpenAI兼容的服务
-            resolved_api_key = api_key or os.getenv("LLM_API_KEY")
-            resolved_base_url = base_url or os.getenv("LLM_BASE_URL")
-            return resolved_api_key, resolved_base_url
+    def _default_model(self) -> str:
+        spec = _SPEC_BY_NAME.get(self.provider)
+        if spec is not None:
+            return spec.default_model
+        if self.provider == "custom":
+            return self.model or "gpt-3.5-turbo"
+        lowered_url = (os.getenv("LLM_BASE_URL") or "").lower()
+        for candidate in _PROVIDER_SPECS:
+            if any(marker in lowered_url for marker in candidate.host_markers):
+                return candidate.default_model
+        if "localhost" in lowered_url or "127.0.0.1" in lowered_url:
+            return "local-model"
+        return "gpt-3.5-turbo"
 
     def _create_client(self) -> OpenAI:
-        """创建OpenAI客户端"""
         return OpenAI(
             api_key=self.api_key,
             base_url=self.base_url,
-            timeout=self.timeout
+            timeout=self.timeout,
         )
-    
-    def _get_default_model(self) -> str:
-        """获取默认模型"""
-        if self.provider == "openai":
-            return "gpt-3.5-turbo"
-        elif self.provider == "deepseek":
-            return "deepseek-v4-flash"
-        elif self.provider == "qwen":
-            return "qwen-plus"
-        elif self.provider == "modelscope":
-            return "Qwen/Qwen2.5-72B-Instruct"
-        elif self.provider == "kimi":
-            return "moonshot-v1-8k"
-        elif self.provider == "zhipu":
-            return "glm-4"
-        elif self.provider == "ollama":
-            return "llama3.2"  # Ollama常用模型
-        elif self.provider == "vllm":
-            return "meta-llama/Llama-2-7b-chat-hf"  # vLLM常用模型
-        elif self.provider == "local":
-            return "local-model"  # 本地模型占位符
-        elif self.provider == "custom":
-            return self.model or "gpt-3.5-turbo"
-        else:
-            # auto或其他情况：根据base_url智能推断默认模型
-            base_url = os.getenv("LLM_BASE_URL", "")
-            base_url_lower = base_url.lower()
-            if "modelscope" in base_url_lower:
-                return "Qwen/Qwen2.5-72B-Instruct"
-            elif "deepseek" in base_url_lower:
-                return "deepseek-v4-flash"
-            elif "dashscope" in base_url_lower:
-                return "qwen-plus"
-            elif "moonshot" in base_url_lower:
-                return "moonshot-v1-8k"
-            elif "bigmodel" in base_url_lower:
-                return "glm-4"
-            elif "ollama" in base_url_lower or ":11434" in base_url_lower:
-                return "llama3.2"
-            elif ":8000" in base_url_lower or "vllm" in base_url_lower:
-                return "meta-llama/Llama-2-7b-chat-hf"
-            elif "localhost" in base_url_lower or "127.0.0.1" in base_url_lower:
-                return "local-model"
-            else:
-                return "gpt-3.5-turbo"
 
-    def think(self, messages: list[dict[str, str]], temperature: Optional[float] = None) -> Iterator[str]:
-        """
-        调用大语言模型进行思考，并返回流式响应。
-        这是主要的调用方法，默认使用流式响应以获得更好的用户体验。
+    def _get_async_client(self) -> AsyncOpenAI:
+        client = getattr(self, "_async_client", None)
+        if client is None:
+            client = AsyncOpenAI(
+                api_key=self.api_key,
+                base_url=self.base_url,
+                timeout=self.timeout,
+            )
+            self._async_client = client
+        return client
 
-        Args:
-            messages: 消息列表
-            temperature: 温度参数，如果未提供则使用初始化时的值
+    def _build_request(
+        self,
+        messages: Sequence[Dict[str, Any]],
+        *,
+        stream: bool = False,
+        tools: Optional[list[dict[str, Any]]] = None,
+        tool_choice: Optional[str | dict[str, Any]] = None,
+        **kwargs: Any,
+    ) -> Dict[str, Any]:
+        base_kwargs = getattr(self, "kwargs", None)
+        merged_kwargs = {
+            **(base_kwargs if isinstance(base_kwargs, dict) else {}),
+            **kwargs,
+        }
+        extra = {
+            key: value
+            for key, value in merged_kwargs.items()
+            if key not in ("temperature", "max_tokens", "stream")
+        }
+        request: Dict[str, Any] = {
+            "model": self.model,
+            "messages": list(messages),
+            "temperature": merged_kwargs.get("temperature", self.temperature),
+            "max_tokens": merged_kwargs.get("max_tokens", self.max_tokens),
+            **extra,
+        }
+        if stream:
+            request["stream"] = True
+        if tools is not None:
+            request["tools"] = tools
+            request["tool_choice"] = tool_choice or "auto"
+        return request
 
-        Yields:
-            str: 流式响应的文本片段
-        """
-        print(f"🧠 正在调用 {self.model} 模型...")
+    @staticmethod
+    def extract_reasoning_content(message: object) -> str:
+        if message is None:
+            return ""
+        raw = getattr(message, "reasoning_content", None)
+        if raw is None and isinstance(message, dict):
+            raw = message.get("reasoning_content")
+        return raw.strip() if isinstance(raw, str) else ""
+
+    # ---- Synchronous API ----
+
+    def think(
+        self,
+        messages: Sequence[Dict[str, Any]],
+        temperature: Optional[float] = None,
+    ) -> Iterator[str]:
         try:
             response = self._client.chat.completions.create(
-                model=self.model,
-                messages=messages,
-                temperature=temperature if temperature is not None else self.temperature,
-                max_tokens=self.max_tokens,
-                stream=True,
+                **self._build_request(
+                    messages,
+                    stream=True,
+                    temperature=temperature if temperature is not None else self.temperature,
+                )
             )
-
-            # 处理流式响应
-            print("✅ 大语言模型响应成功:")
             try:
                 for chunk in response:
                     choices = list(getattr(chunk, "choices", None) or [])
@@ -335,218 +409,101 @@ class HelloAgentsLLM:
                     delta = getattr(choices[0], "delta", None)
                     content = (getattr(delta, "content", None) or "") if delta is not None else ""
                     if content:
-                        print(content, end="", flush=True)
                         yield content
-                print()  # 在流式输出结束后换行
             finally:
                 close = getattr(response, "close", None)
                 if callable(close):
                     close()
+        except Exception as exc:
+            logger.warning("llm_stream_failed exception_type=%s", type(exc).__name__)
+            raise _safe_provider_failure(exc, streaming=True) from exc
 
-        except Exception as e:
-            logger.warning("llm_stream_failed exception_type=%s", type(e).__name__)
-            raise _safe_provider_failure(e, streaming=True) from e
+    def stream_invoke(self, messages: Sequence[Dict[str, Any]], **kwargs: Any) -> Iterator[str]:
+        yield from self.think(messages, temperature=kwargs.get("temperature"))
 
-    @staticmethod
-    def extract_reasoning_content(message: object) -> str:
-        """从 assistant message 提取 DeepSeek 等模型的 reasoning_content。"""
-        if message is None:
-            return ""
-        raw = getattr(message, "reasoning_content", None)
-        if raw is None and isinstance(message, dict):
-            raw = message.get("reasoning_content")
-        if isinstance(raw, str):
-            return raw.strip()
-        return ""
-
-    def invoke_message(self, messages: list[dict[str, str]], **kwargs):
-        """
-        非流式调用，返回完整 assistant message（含 content / reasoning_content）。
-        """
+    def invoke_message(self, messages: Sequence[Dict[str, Any]], **kwargs: Any) -> Any:
         try:
-            create_kwargs = {
-                k: v for k, v in kwargs.items() if k not in ["temperature", "max_tokens"]
-            }
             response = self._client.chat.completions.create(
-                model=self.model,
-                messages=messages,
-                temperature=kwargs.get("temperature", self.temperature),
-                max_tokens=kwargs.get("max_tokens", self.max_tokens),
-                **create_kwargs,
+                **self._build_request(messages, **kwargs)
             )
             return response.choices[0].message
-        except Exception as e:
-            logger.warning("llm_invoke_failed exception_type=%s", type(e).__name__)
-            raise _safe_provider_failure(e) from e
+        except Exception as exc:
+            logger.warning("llm_invoke_failed exception_type=%s", type(exc).__name__)
+            raise _safe_provider_failure(exc) from exc
 
-    def invoke(self, messages: list[dict[str, str]], **kwargs) -> str:
-        """
-        非流式调用LLM，返回完整响应。
-        适用于不需要流式输出的场景。
-        """
-        return self.invoke_message(messages, **kwargs).content
+    def invoke(self, messages: Sequence[Dict[str, Any]], **kwargs: Any) -> str:
+        content = self.invoke_message(messages, **kwargs).content
+        return str(content or "")
 
     def invoke_with_tools(
         self,
-        messages: list[dict],
-        tools: list[dict],
-        tool_choice: str | dict = "auto",
-        **kwargs
-    ):
-        """
-        带 tools 的调用，返回 assistant message（含 content 与 tool_calls）。
-        供 ToolUseAgent / 结构化 tool calling 使用。
-
-        Args:
-            messages: 消息列表（可含 tool 结果消息）
-            tools: OpenAI 格式的 tools 列表，如 [{"type": "function", "function": {"name", "description", "parameters": {...}}}]
-            tool_choice: "auto" | "none" | {"type": "function", "function": {"name": "..."}}
-
-        Returns:
-            response.choices[0].message，具有 .content 与 .tool_calls 属性；
-            DeepSeek thinking 模式下还可能含 .reasoning_content。
-        """
+        messages: Sequence[Dict[str, Any]],
+        tools: list[dict[str, Any]],
+        tool_choice: str | dict[str, Any] = "auto",
+        **kwargs: Any,
+    ) -> Any:
         try:
-            create_kwargs = {
-                k: v for k, v in kwargs.items() if k not in ["temperature", "max_tokens"]
-            }
             response = self._client.chat.completions.create(
-                model=self.model,
-                messages=messages,
-                tools=tools,
-                tool_choice=tool_choice,
-                temperature=kwargs.get('temperature', self.temperature),
-                max_tokens=kwargs.get('max_tokens', self.max_tokens),
-                **create_kwargs,
+                **self._build_request(messages, tools=tools, tool_choice=tool_choice, **kwargs)
             )
             return response.choices[0].message
-        except Exception as e:
-            logger.warning("llm_tool_invoke_failed exception_type=%s", type(e).__name__)
-            raise _safe_provider_failure(e) from e
+        except Exception as exc:
+            logger.warning("llm_tool_invoke_failed exception_type=%s", type(exc).__name__)
+            raise _safe_provider_failure(exc) from exc
 
     def _invoke_message_stream(
         self,
-        messages: list[dict],
+        messages: Sequence[Dict[str, Any]],
         *,
         on_content: Optional[Callable[[str], None]] = None,
         on_reasoning: Optional[Callable[[str], None]] = None,
         cancel_check: Optional[Callable[[], bool]] = None,
-        tools: Optional[list[dict]] = None,
-        tool_choice: Optional[str | dict] = None,
+        tools: Optional[list[dict[str, Any]]] = None,
+        tool_choice: Optional[str | dict[str, Any]] = None,
         **kwargs: Any,
-    ):
-        """原生消费 OpenAI-compatible stream，并重建最终 assistant message。
-
-        content 会在 provider 返回每个 delta 时立即交给 on_content；
-        reasoning_content 仅供内部聚合，不会默认下发给产品界面。
-        """
+    ) -> SimpleNamespace:
         stream = None
         try:
-            create_kwargs = {
-                key: value
-                for key, value in kwargs.items()
-                if key not in ("temperature", "max_tokens", "stream")
-            }
-            request: Dict[str, Any] = {
-                "model": self.model,
-                "messages": messages,
-                "temperature": kwargs.get("temperature", self.temperature),
-                "max_tokens": kwargs.get("max_tokens", self.max_tokens),
-                "stream": True,
-                **create_kwargs,
-            }
-            if tools is not None:
-                request["tools"] = tools
-                request["tool_choice"] = tool_choice or "auto"
-
+            request = self._build_request(
+                messages,
+                stream=True,
+                tools=tools,
+                tool_choice=tool_choice,
+                **kwargs,
+            )
             stream = self._client.chat.completions.create(**request)
             content_parts: list[str] = []
             reasoning_parts: list[str] = []
             tool_parts: Dict[int, Dict[str, str]] = {}
-
             try:
                 for chunk in stream:
                     if cancel_check and cancel_check():
                         break
-                    choices = list(getattr(chunk, "choices", None) or [])
-                    if not choices:
-                        continue
-                    delta = getattr(choices[0], "delta", None)
-                    if delta is None:
-                        continue
-
-                    content = getattr(delta, "content", None)
-                    if isinstance(content, str) and content:
-                        content_parts.append(content)
-                        if on_content:
-                            on_content(content)
-
-                    reasoning = getattr(delta, "reasoning_content", None)
-                    if isinstance(reasoning, str) and reasoning:
-                        reasoning_parts.append(reasoning)
-                        if on_reasoning:
-                            on_reasoning(reasoning)
-
-                    for fallback_index, call_delta in enumerate(
-                        list(getattr(delta, "tool_calls", None) or [])
-                    ):
-                        index = getattr(call_delta, "index", None)
-                        if not isinstance(index, int):
-                            index = fallback_index
-                        slot = tool_parts.setdefault(
-                            index,
-                            {"id": "", "type": "function", "name": "", "arguments": ""},
-                        )
-                        call_id = getattr(call_delta, "id", None)
-                        if isinstance(call_id, str) and call_id:
-                            slot["id"] = call_id
-                        call_type = getattr(call_delta, "type", None)
-                        if isinstance(call_type, str) and call_type:
-                            slot["type"] = call_type
-                        function = getattr(call_delta, "function", None)
-                        name = getattr(function, "name", None) if function is not None else None
-                        arguments = (
-                            getattr(function, "arguments", None) if function is not None else None
-                        )
-                        if isinstance(name, str) and name:
-                            slot["name"] += name
-                        if isinstance(arguments, str) and arguments:
-                            slot["arguments"] += arguments
+                    emitted_content, emitted_reasoning = _accumulate_delta(
+                        chunk, content_parts, reasoning_parts, tool_parts
+                    )
+                    if emitted_content and on_content:
+                        on_content(emitted_content)
+                    if emitted_reasoning and on_reasoning:
+                        on_reasoning(emitted_reasoning)
             finally:
                 close = getattr(stream, "close", None)
                 if callable(close):
                     close()
-
-            tool_calls = [
-                SimpleNamespace(
-                    id=slot["id"] or f"call_{index}",
-                    type=slot["type"] or "function",
-                    function=SimpleNamespace(
-                        name=slot["name"],
-                        arguments=slot["arguments"],
-                    ),
-                )
-                for index, slot in sorted(tool_parts.items())
-            ]
-            return SimpleNamespace(
-                content="".join(content_parts),
-                reasoning_content="".join(reasoning_parts),
-                tool_calls=tool_calls,
-            )
-        except Exception as e:
-            logger.warning("llm_native_stream_failed exception_type=%s", type(e).__name__)
-            raise _safe_provider_failure(e, streaming=True) from e
+            return _finalize_stream_message(content_parts, reasoning_parts, tool_parts)
+        except Exception as exc:
+            logger.warning("llm_native_stream_failed exception_type=%s", type(exc).__name__)
+            raise _safe_provider_failure(exc, streaming=True) from exc
 
     def invoke_message_stream(
         self,
-        messages: list[dict],
+        messages: Sequence[Dict[str, Any]],
         *,
         on_content: Optional[Callable[[str], None]] = None,
         on_reasoning: Optional[Callable[[str], None]] = None,
         cancel_check: Optional[Callable[[], bool]] = None,
         **kwargs: Any,
-    ):
-        """无工具的 provider-native 流式调用，返回重建后的 assistant message。"""
+    ) -> SimpleNamespace:
         return self._invoke_message_stream(
             messages,
             on_content=on_content,
@@ -557,16 +514,15 @@ class HelloAgentsLLM:
 
     def invoke_with_tools_stream(
         self,
-        messages: list[dict],
-        tools: list[dict],
-        tool_choice: str | dict = "auto",
+        messages: Sequence[Dict[str, Any]],
+        tools: list[dict[str, Any]],
+        tool_choice: str | dict[str, Any] = "auto",
         *,
         on_content: Optional[Callable[[str], None]] = None,
         on_reasoning: Optional[Callable[[str], None]] = None,
         cancel_check: Optional[Callable[[], bool]] = None,
         **kwargs: Any,
-    ):
-        """带 tools 的 provider-native 流式调用，并重建增量 tool_calls。"""
+    ) -> SimpleNamespace:
         return self._invoke_message_stream(
             messages,
             tools=tools,
@@ -577,10 +533,140 @@ class HelloAgentsLLM:
             **kwargs,
         )
 
-    def stream_invoke(self, messages: list[dict[str, str]], **kwargs) -> Iterator[str]:
-        """
-        流式调用LLM的别名方法，与think方法功能相同。
-        保持向后兼容性。
-        """
-        temperature = kwargs.get('temperature')
-        yield from self.think(messages, temperature)
+    # ---- Native Async API (AsyncOpenAI) ----
+
+    async def ainvoke_message(self, messages: Sequence[Dict[str, Any]], **kwargs: Any) -> Any:
+        try:
+            response = await self._get_async_client().chat.completions.create(
+                **self._build_request(messages, **kwargs)
+            )
+            return response.choices[0].message
+        except Exception as exc:
+            logger.warning("llm_async_invoke_failed exception_type=%s", type(exc).__name__)
+            raise _safe_provider_failure(exc) from exc
+
+    async def ainvoke(self, messages: Sequence[Dict[str, Any]], **kwargs: Any) -> str:
+        message = await self.ainvoke_message(messages, **kwargs)
+        return str(getattr(message, "content", None) or "")
+
+    async def ainvoke_with_tools(
+        self,
+        messages: Sequence[Dict[str, Any]],
+        tools: list[dict[str, Any]],
+        tool_choice: str | dict[str, Any] = "auto",
+        **kwargs: Any,
+    ) -> Any:
+        try:
+            response = await self._get_async_client().chat.completions.create(
+                **self._build_request(messages, tools=tools, tool_choice=tool_choice, **kwargs)
+            )
+            return response.choices[0].message
+        except Exception as exc:
+            logger.warning("llm_async_tool_invoke_failed exception_type=%s", type(exc).__name__)
+            raise _safe_provider_failure(exc) from exc
+
+    async def _ainvoke_message_stream(
+        self,
+        messages: Sequence[Dict[str, Any]],
+        *,
+        on_content: Optional[Callable[[str], Any]] = None,
+        on_reasoning: Optional[Callable[[str], Any]] = None,
+        cancel_check: Optional[Callable[[], bool]] = None,
+        tools: Optional[list[dict[str, Any]]] = None,
+        tool_choice: Optional[str | dict[str, Any]] = None,
+        **kwargs: Any,
+    ) -> SimpleNamespace:
+        stream = None
+        try:
+            request = self._build_request(
+                messages,
+                stream=True,
+                tools=tools,
+                tool_choice=tool_choice,
+                **kwargs,
+            )
+            stream = await self._get_async_client().chat.completions.create(**request)
+            content_parts: list[str] = []
+            reasoning_parts: list[str] = []
+            tool_parts: Dict[int, Dict[str, str]] = {}
+            try:
+                async for chunk in stream:
+                    if cancel_check and cancel_check():
+                        break
+                    emitted_content, emitted_reasoning = _accumulate_delta(
+                        chunk, content_parts, reasoning_parts, tool_parts
+                    )
+                    if emitted_content and on_content:
+                        maybe_awaitable: Any = on_content(emitted_content)
+                        if inspect.isawaitable(maybe_awaitable):
+                            await maybe_awaitable
+                    if emitted_reasoning and on_reasoning:
+                        maybe_awaitable = on_reasoning(emitted_reasoning)
+                        if inspect.isawaitable(maybe_awaitable):
+                            await maybe_awaitable
+            finally:
+                aclose = getattr(stream, "close", None)
+                if callable(aclose):
+                    res = aclose()
+                    if inspect.isawaitable(res):
+                        await res
+            return _finalize_stream_message(content_parts, reasoning_parts, tool_parts)
+        except Exception as exc:
+            logger.warning("llm_async_stream_failed exception_type=%s", type(exc).__name__)
+            raise _safe_provider_failure(exc, streaming=True) from exc
+
+    async def ainvoke_message_stream(
+        self,
+        messages: Sequence[Dict[str, Any]],
+        *,
+        on_content: Optional[Callable[[str], Awaitable[None] | None]] = None,
+        on_reasoning: Optional[Callable[[str], Awaitable[None] | None]] = None,
+        cancel_check: Optional[Callable[[], bool]] = None,
+        **kwargs: Any,
+    ) -> SimpleNamespace:
+        return await self._ainvoke_message_stream(
+            messages,
+            on_content=on_content,
+            on_reasoning=on_reasoning,
+            cancel_check=cancel_check,
+            **kwargs,
+        )
+
+    async def ainvoke_with_tools_stream(
+        self,
+        messages: Sequence[Dict[str, Any]],
+        tools: list[dict[str, Any]],
+        tool_choice: str | dict[str, Any] = "auto",
+        *,
+        on_content: Optional[Callable[[str], Awaitable[None] | None]] = None,
+        on_reasoning: Optional[Callable[[str], Awaitable[None] | None]] = None,
+        cancel_check: Optional[Callable[[], bool]] = None,
+        **kwargs: Any,
+    ) -> SimpleNamespace:
+        return await self._ainvoke_message_stream(
+            messages,
+            tools=tools,
+            tool_choice=tool_choice,
+            on_content=on_content,
+            on_reasoning=on_reasoning,
+            cancel_check=cancel_check,
+            **kwargs,
+        )
+
+    def close(self) -> None:
+        sync_client = getattr(self, "_client", None)
+        if sync_client is not None:
+            close_fn = getattr(sync_client, "close", None)
+            if callable(close_fn):
+                close_fn()
+
+    async def aclose(self) -> None:
+        async_client = getattr(self, "_async_client", None)
+        if async_client is not None:
+            await async_client.close()
+            self._async_client = None
+        self.close()
+
+
+# Compatibility alias retained for existing callers.
+HelloAgentsLLM = NoaLLMClient

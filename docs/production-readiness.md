@@ -1,16 +1,14 @@
 # Noa 生产上线与恢复手册
 
-更新日期：2026-09-22
+更新日期：2026-12-12
 
-本手册说明当前可发布边界、生产配置、发布步骤、验证与回滚。完整风险分析和分阶段实施计划见 [MVP 上线判定与实施方案](mvp-go-live-plan.md)。本文不构成投资、财务、税务或法律意见。
+本手册说明当前可发布边界、生产配置、发布步骤、验证与回滚。完整风险分析和分阶段实施计划见 [MVP 上线判定与实施方案](mvp-go-live-plan.md)，许可证洁净室替换记录见 [许可证合规审计](license-compliance-audit.md)。本文不构成投资、财务、税务或法律意见。
 
 ## 当前发布结论
 
-- **可发布**：单机、邀请制、只读/报价型 Beta；交易提交与原生质押写操作默认关闭。
-- **不可发布**：公开、商业化、承载真实资金的交易 MVP。
-- **代码强制门禁**：独立交易指令语义验证器尚未完成，生产环境配置 `SOLANA_SUBMIT_ENABLED=1` 会拒绝启动；提交服务与未知交易重试本身也会拒绝执行，即使 `APP_ENV` 被误配也不能绕过。这不是配置故障，而是有意的失败关闭。
-
-公开真实资金上线还必须完成：凭证轮换、Git 历史净化、许可证书面结论、交易指令语义验证、专用 RPC/Jupiter 配额、外部监控告警、备份恢复演练，以及 Phantom/Backpack 极小额主网验收。
+- **可发布**：单机或 PostgreSQL+Redis 多副本受控 Beta；独立交易语义校验器（`SEMANTIC_TRANSACTION_VALIDATION_AVAILABLE = True`）已完成并在提交前强制执行。
+- **公开发布前置**：仍需显式完成许可证书面签字/独立干净仓导出（`PRODUCTION_LICENSE_APPROVED=1`）、凭证轮换、专用 RPC/Jupiter 配额、外部告警、备份恢复演练及极小额主网验收。
+- **代码强制门禁**：`SOLANA_TRADING_ENABLED` / `SOLANA_PREPARE_ENABLED` / `SOLANA_SUBMIT_ENABLED` / `SOLANA_RECONCILE_ENABLED` 默认全部失败关闭；所有交易提交必须通过独立交易语义校验与 RPC 原样模拟。
 
 ## 已落地的运行边界
 
@@ -119,11 +117,16 @@ docker compose --env-file .env.production \
   --profile tls-bootstrap run --rm --service-ports certbot-bootstrap
 ```
 
-3. 启动正常服务。`.env.production` 中的 `APP_PORT=80` 让 HTTP 仅用于 ACME challenge 和 HTTPS 跳转：
+3. 启动正常服务。`.env.production` 中的 `APP_PORT=80` 让 HTTP 仅用于 ACME challenge 和 HTTPS 跳转。可先复制 `.env.production.example` 为 `.env.production`（权限 `0600`）并替换占位密钥：
 
 ```bash
+# 单机 SQLite Beta：
 docker compose --env-file .env.production \
   -f compose.yaml -f compose.https.yaml up -d --build
+
+# 推荐生产栈（PostgreSQL + 自动 Alembic 迁移 + 多 Worker + HTTPS）：
+docker compose --env-file .env.production \
+  -f compose.yaml -f compose.postgres.yaml -f compose.https.yaml up -d --build
 ```
 
 4. 验证：

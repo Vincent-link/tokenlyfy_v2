@@ -124,3 +124,45 @@ def test_native_stream_sanitizes_provider_failure():
 
     assert str(caught.value) == "LLM流式调用失败: provider unavailable"
     assert sentinel not in str(caught.value)
+
+
+def test_async_native_stream_forwards_deltas_and_reassembles_tool_calls():
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    async def _chunks():
+        yield _chunk(reasoning="think ")
+        yield _chunk(content="你好")
+        yield _chunk(content="世界")
+        yield _chunk(tool_calls=[_tool_delta(0, call_id="call_a", name="get_", arguments='{"x":')])
+        yield _chunk(tool_calls=[_tool_delta(0, name="price", arguments="1}")])
+
+    llm = object.__new__(HelloAgentsLLM)
+    llm.model = "test-model"
+    llm.temperature = 0.1
+    llm.max_tokens = 100
+    llm._client = MagicMock()
+    async_client = MagicMock()
+    async_client.chat.completions.create = AsyncMock(return_value=_chunks())
+    async_client.close = AsyncMock()
+    llm._async_client = async_client
+
+    received: list[str] = []
+
+    async def _run():
+        msg = await llm.ainvoke_with_tools_stream(
+            [{"role": "user", "content": "hi"}],
+            tools=[{"type": "function", "function": {"name": "get_price"}}],
+            on_content=received.append,
+        )
+        await llm.aclose()
+        return msg
+
+    msg = asyncio.run(_run())
+    assert received == ["你好", "世界"]
+    assert msg.content == "你好世界"
+    assert msg.reasoning_content == "think "
+    assert len(msg.tool_calls) == 1
+    assert msg.tool_calls[0].function.name == "get_price"
+    assert msg.tool_calls[0].function.arguments == '{"x":1}'
+    async_client.close.assert_awaited_once()

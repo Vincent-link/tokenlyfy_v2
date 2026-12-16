@@ -1,9 +1,15 @@
 """Connection contract shared by HTTP services and background workers."""
 
 from __future__ import annotations
-import sqlite3
+
+from collections import deque
 from contextlib import contextmanager
-from typing import ContextManager, Iterator, Protocol
+import os
+import sqlite3
+import threading
+from typing import Any, ContextManager, Dict, Iterator, Protocol
+import weakref
+
 from hello_agents.utils.sqlite_security import (
     prepare_sqlite_storage,
     secure_sqlite_artifacts,
@@ -11,40 +17,345 @@ from hello_agents.utils.sqlite_security import (
 
 
 class ConnectionProvider(Protocol):
-    def connect(self) -> ContextManager[sqlite3.Connection]: ...
+    def connect(self) -> ContextManager[Any]: ...
+
+
+def is_postgres_dsn(value: str | None) -> bool:
+    raw = str(value or "").strip().lower()
+    return raw.startswith(("postgresql://", "postgres://", "postgresql+psycopg://"))
+
+
+def normalize_postgres_dsn(value: str) -> str:
+    raw = value.strip()
+    if raw.lower().startswith("postgresql+psycopg://"):
+        return "postgresql://" + raw[len("postgresql+psycopg://") :]
+    return raw
+
+
+def db_integrity_errors() -> tuple[type[BaseException], ...]:
+    errors: list[type[BaseException]] = [sqlite3.IntegrityError]
+    try:
+        import psycopg
+
+        errors.append(psycopg.IntegrityError)
+    except ImportError:
+        pass
+    return tuple(errors)
+
+
+def db_operational_errors() -> tuple[type[BaseException], ...]:
+    errors: list[type[BaseException]] = [sqlite3.Error]
+    try:
+        import psycopg
+
+        errors.append(psycopg.Error)
+    except ImportError:
+        pass
+    return tuple(errors)
+
+
+def acquire_write_lock(conn: Any, *lock_keys: str) -> None:
+    """Serialize a read-modify-write critical section across SQLite and PostgreSQL."""
+    if getattr(conn, "dialect", "sqlite") == "postgresql":
+        for key in sorted({str(item) for item in lock_keys if item}):
+            conn.execute(
+                "SELECT pg_advisory_xact_lock(hashtextextended(CAST(? AS TEXT), 0))",
+                (key,),
+            )
+        return
+    conn.execute("BEGIN IMMEDIATE")
+
+
+def create_database(
+    path: str | None = None,
+    *,
+    dsn: str | None = None,
+) -> Any:
+    """Create a pooled PostgreSQL database when a PG DSN is configured, else pooled SQLite."""
+    candidate_dsn = dsn
+    if candidate_dsn is None and path and is_postgres_dsn(path):
+        candidate_dsn = path
+    if candidate_dsn is None and path is None:
+        env_dsn = (os.getenv("DATABASE_URL") or "").strip()
+        if is_postgres_dsn(env_dsn):
+            candidate_dsn = env_dsn
+    if candidate_dsn and is_postgres_dsn(candidate_dsn):
+        from .postgres import PostgresDatabase
+
+        return PostgresDatabase(normalize_postgres_dsn(candidate_dsn))
+    assert path is not None, "SQLite path is required when DATABASE_URL is not PostgreSQL"
+    return SQLiteDatabase(path)
+
+
+class _PooledConnectionProxy:
+    """Short-lived checkout wrapper enforcing closed-after-exit semantics."""
+
+    dialect = "sqlite"
+    __slots__ = ("_conn", "_closed", "_discard")
+
+    def __init__(self, conn: sqlite3.Connection) -> None:
+        self._conn: sqlite3.Connection | None = conn
+        self._closed = False
+        self._discard = False
+
+    def _require_open(self) -> sqlite3.Connection:
+        if self._closed or self._conn is None:
+            raise sqlite3.ProgrammingError("Cannot operate on a closed database.")
+        return self._conn
+
+    @property
+    def row_factory(self) -> Any:
+        return self._require_open().row_factory
+
+    @row_factory.setter
+    def row_factory(self, value: Any) -> None:
+        self._require_open().row_factory = value
+
+    @property
+    def in_transaction(self) -> bool:
+        return self._require_open().in_transaction
+
+    def execute(self, *args: Any, **kwargs: Any) -> sqlite3.Cursor:
+        return self._require_open().execute(*args, **kwargs)
+
+    def executemany(self, *args: Any, **kwargs: Any) -> sqlite3.Cursor:
+        return self._require_open().executemany(*args, **kwargs)
+
+    def executescript(self, sql_script: str) -> sqlite3.Cursor:
+        return self._require_open().executescript(sql_script)
+
+    def cursor(self, *args: Any, **kwargs: Any) -> sqlite3.Cursor:
+        return self._require_open().cursor(*args, **kwargs)
+
+    def commit(self) -> None:
+        self._require_open().commit()
+
+    def rollback(self) -> None:
+        self._require_open().rollback()
+
+    def close(self) -> None:
+        if not self._closed and self._conn is not None:
+            self._discard = True
+            self._closed = True
+            try:
+                self._conn.close()
+            finally:
+                self._conn = None
+
+    def _mark_closed(self) -> None:
+        self._closed = True
+        self._conn = None
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._require_open(), name)
+
+
+def _close_pool_connections(pool: deque[sqlite3.Connection]) -> None:
+    while pool:
+        conn = pool.popleft()
+        try:
+            conn.close()
+        except Exception:
+            pass
 
 
 class SQLiteDatabase:
-    def __init__(self, path: str):
+    dialect = "sqlite"
+
+    def __init__(self, path: str, *, pool_size: int | None = None):
         self.db_path = prepare_sqlite_storage(path)
+        if pool_size is None:
+            try:
+                pool_size = int(os.getenv("SQLITE_POOL_SIZE", "16"))
+            except ValueError:
+                pool_size = 16
+        self._pool_size = max(1, min(int(pool_size), 64))
+        self._pool: deque[sqlite3.Connection] = deque()
+        self._pool_lock = threading.Lock()
+        self._memory_lock = threading.Lock()
+        self._artifacts_secured = False
+        self._closed = False
+        self._created_count = 0
+        self._reused_count = 0
+        self._checked_out = 0
+        self._finalizer = weakref.finalize(self, _close_pool_connections, self._pool)
+
+    def _configure_connection(self, connection: sqlite3.Connection) -> None:
+        connection.row_factory = sqlite3.Row
+        connection.execute("PRAGMA foreign_keys = ON")
+        connection.execute("PRAGMA busy_timeout = 5000")
+        if self.db_path != ":memory:":
+            connection.execute("PRAGMA synchronous = NORMAL")
 
     def open_connection(self) -> sqlite3.Connection:
+        """Open a dedicated unpooled connection and enforce artifact permissions."""
         secure_sqlite_artifacts(self.db_path)
         connection = sqlite3.connect(self.db_path, timeout=10)
-        connection.row_factory = sqlite3.Row
         try:
-            connection.execute("PRAGMA foreign_keys = ON")
-            connection.execute("PRAGMA busy_timeout = 5000")
+            self._configure_connection(connection)
             secure_sqlite_artifacts(self.db_path)
             return connection
         except BaseException:
             connection.close()
             raise
 
-    @contextmanager
-    def connect(self) -> Iterator[sqlite3.Connection]:
-        connection = self.open_connection()
+    def _create_pooled_connection(self) -> sqlite3.Connection:
+        connection = sqlite3.connect(
+            self.db_path,
+            timeout=10,
+            check_same_thread=False,
+        )
         try:
-            with connection:
-                yield connection
-        finally:
+            self._configure_connection(connection)
+            should_secure = False
+            with self._pool_lock:
+                if not self._artifacts_secured:
+                    self._artifacts_secured = True
+                    should_secure = True
+            if should_secure:
+                try:
+                    secure_sqlite_artifacts(self.db_path)
+                except BaseException:
+                    with self._pool_lock:
+                        self._artifacts_secured = False
+                    raise
+            return connection
+        except BaseException:
             connection.close()
+            raise
+
+    def _checkout(self) -> sqlite3.Connection:
+        with self._pool_lock:
+            if self._closed:
+                raise sqlite3.ProgrammingError("SQLiteDatabase pool is closed.")
+            if self._pool:
+                conn = self._pool.pop()
+                self._reused_count += 1
+                self._checked_out += 1
+                return conn
+            self._checked_out += 1
+        try:
+            conn = self._create_pooled_connection()
+        except BaseException:
+            with self._pool_lock:
+                self._checked_out = max(0, self._checked_out - 1)
+            raise
+        with self._pool_lock:
+            self._created_count += 1
+        return conn
+
+    def _checkin(self, conn: sqlite3.Connection, *, discard: bool) -> None:
+        should_close = discard
+        with self._pool_lock:
+            self._checked_out = max(0, self._checked_out - 1)
+            if not should_close and not self._closed and len(self._pool) < self._pool_size:
+                self._pool.append(conn)
+                return
+            should_close = True
+        if should_close:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+    def _evict_idle_connections(self) -> None:
+        with self._pool_lock:
+            stale = list(self._pool)
+            self._pool.clear()
+        for conn in stale:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+    @staticmethod
+    def _should_discard_connection(exc: BaseException) -> bool:
+        return isinstance(exc, sqlite3.Error) and not isinstance(
+            exc, sqlite3.IntegrityError
+        )
+
+    @contextmanager
+    def connect(self) -> Iterator[_PooledConnectionProxy]:
+        if self.db_path == ":memory:":
+            with self._memory_lock:
+                raw_conn = self._checkout()
+                proxy = _PooledConnectionProxy(raw_conn)
+                discard = False
+                try:
+                    yield proxy
+                    if not proxy._discard and raw_conn.in_transaction:
+                        raw_conn.commit()
+                except BaseException as exc:
+                    if self._should_discard_connection(exc):
+                        discard = True
+                    if not proxy._discard:
+                        try:
+                            if raw_conn.in_transaction:
+                                raw_conn.rollback()
+                        except Exception:
+                            discard = True
+                    raise
+                finally:
+                    discard = discard or proxy._discard
+                    proxy._mark_closed()
+                    self._checkin(raw_conn, discard=discard)
+            return
+
+        raw_conn = self._checkout()
+        proxy = _PooledConnectionProxy(raw_conn)
+        discard = False
+        evict_idle = False
+        try:
+            yield proxy
+            if not proxy._discard and raw_conn.in_transaction:
+                raw_conn.commit()
+        except BaseException as exc:
+            if self._should_discard_connection(exc):
+                discard = True
+                if isinstance(exc, sqlite3.OperationalError) and (
+                    "disk i/o error" in str(exc).lower()
+                ):
+                    evict_idle = True
+            if not proxy._discard:
+                try:
+                    if raw_conn.in_transaction:
+                        raw_conn.rollback()
+                except Exception:
+                    discard = True
+            raise
+        finally:
+            discard = discard or proxy._discard
+            proxy._mark_closed()
+            self._checkin(raw_conn, discard=discard)
+            if evict_idle:
+                self._evict_idle_connections()
+
+    def pool_stats(self) -> Dict[str, int]:
+        with self._pool_lock:
+            return {
+                "idle": len(self._pool),
+                "checked_out": self._checked_out,
+                "created": self._created_count,
+                "reused": self._reused_count,
+                "pool_size": self._pool_size,
+            }
+
+    def close(self) -> None:
+        with self._pool_lock:
+            self._closed = True
+            pending = list(self._pool)
+            self._pool.clear()
+        for conn in pending:
+            try:
+                conn.close()
+            except Exception:
+                pass
 
 
 class Repository:
-    def __init__(self, database: SQLiteDatabase):
+    def __init__(self, database: Any):
         self.database = database
-        self.db_path = database.db_path
+        self.db_path = getattr(database, "db_path", "")
 
-    def connect(self) -> ContextManager[sqlite3.Connection]:
+    def connect(self) -> ContextManager[Any]:
         return self.database.connect()
