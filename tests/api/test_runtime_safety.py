@@ -1,5 +1,6 @@
 import hello_agents.api.configuration as _noa_api_configuration
 import hello_agents.solana_trading.capabilities as _noa_solana_trading_capabilities
+import hello_agents.solana_trading.rust_accelerator as _noa_rust_accelerator
 import pytest
 from fastapi.testclient import TestClient
 
@@ -21,6 +22,7 @@ def _runtime_env(monkeypatch, tmp_path):
     monkeypatch.setenv("SOLANA_SUBMIT_ENABLED", "0")
     monkeypatch.setenv("SOLANA_RECONCILE_ENABLED", "0")
     monkeypatch.setenv("TRUSTED_HOSTS", "example.test,localhost,127.0.0.1")
+    monkeypatch.setattr(_noa_rust_accelerator, "NATIVE_RUST_AVAILABLE", True)
 
 
 def test_production_rejects_insecure_wallet_origin(monkeypatch, tmp_path):
@@ -444,3 +446,46 @@ def test_wallet_auth_settings_read_after_module_import(monkeypatch, tmp_path):
     assert app.state.services.settings.wallet_auth_idle_ttl_minutes == 15
     assert wallet_auth_module.get_session_idle_ttl_minutes(app.state.services.settings) == 15
     assert wallet_auth_module.get_session_ttl_days(app.state.services.settings) == 3
+
+
+def test_native_rust_verifier_enforcement_in_production_and_submit(monkeypatch, tmp_path):
+    _runtime_env(monkeypatch, tmp_path)
+    monkeypatch.setenv("APP_ENV", "production")
+    monkeypatch.setenv("WALLET_AUTH_ALLOWED_ORIGINS", "https://example.test")
+    monkeypatch.setenv("TRADING_CORS_ORIGINS", "https://example.test")
+    monkeypatch.setenv("WALLET_AUTH_COOKIE_SECURE", "1")
+    monkeypatch.setenv("RATE_LIMIT_REDIS_URL", "redis://127.0.0.1:6379/0")
+    monkeypatch.setattr(_noa_api_configuration, "_probe_llm_api_key", lambda: None)
+    monkeypatch.setattr(
+        rate_limit_module,
+        "create_rate_limiter",
+        lambda: rate_limit_module.SlidingWindowRateLimiter(),
+    )
+
+    # 1. Production fails closed when REQUIRE_NATIVE_RUST is unset and Rust module is absent.
+    monkeypatch.delenv("REQUIRE_NATIVE_RUST", raising=False)
+    monkeypatch.setattr(_noa_rust_accelerator, "NATIVE_RUST_AVAILABLE", False)
+    with pytest.raises(RuntimeError, match="noa_tx_verifier"):
+        app_module.create_app()
+
+    # 2. Explicit REQUIRE_NATIVE_RUST=0 allows startup only while SOLANA_SUBMIT_ENABLED=0.
+    monkeypatch.setenv("REQUIRE_NATIVE_RUST", "0")
+    app_module.create_app()
+
+    # 3. Real trade submission refuses pure-Python fallback even when REQUIRE_NATIVE_RUST=0.
+    monkeypatch.setenv("SOLANA_TRADING_ENABLED", "1")
+    monkeypatch.setenv("SOLANA_SUBMIT_ENABLED", "1")
+    monkeypatch.setenv("JUPITER_API_KEY", "valid-jupiter-key-for-tests")
+    with pytest.raises(RuntimeError, match="noa_tx_verifier"):
+        app_module.create_app()
+
+    # 4. Development also refuses startup when REQUIRE_NATIVE_RUST=1 without the wheel.
+    monkeypatch.setenv("APP_ENV", "development")
+    monkeypatch.setenv("REQUIRE_NATIVE_RUST", "1")
+    with pytest.raises(RuntimeError, match="noa_tx_verifier"):
+        app_module.create_app()
+
+    # 5. Invalid REQUIRE_NATIVE_RUST value fails closed.
+    monkeypatch.setenv("REQUIRE_NATIVE_RUST", "maybe")
+    with pytest.raises(RuntimeError, match="REQUIRE_NATIVE_RUST"):
+        app_module.create_app()

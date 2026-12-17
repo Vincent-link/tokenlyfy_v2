@@ -140,6 +140,9 @@ def test_p1_metrics_production_fail_closed_and_404_cardinality_bounded(monkeypat
     monkeypatch.setenv("SOLANA_RECONCILE_ENABLED", "0")
     monkeypatch.delenv("METRICS_AUTH_TOKEN", raising=False)
     monkeypatch.setattr(configuration_module, "_probe_llm_api_key", lambda: None)
+    import hello_agents.solana_trading.rust_accelerator as rust_accelerator_module
+
+    monkeypatch.setattr(rust_accelerator_module, "NATIVE_RUST_AVAILABLE", True)
     # Bypass Redis requirement for isolated unit test by injecting SlidingWindowRateLimiter
     import hello_agents.api.rate_limit as rate_limit_module
 

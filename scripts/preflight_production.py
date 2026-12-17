@@ -23,6 +23,9 @@ from hello_agents.api.configuration import configured_llm_provider_for_url
 from hello_agents.solana_trading.capabilities import (
     SEMANTIC_TRANSACTION_VALIDATION_AVAILABLE,
 )
+from hello_agents.solana_trading.rust_accelerator import (
+    NATIVE_RUST_AVAILABLE,
+)
 
 
 TRUE_VALUES = {"1", "true", "yes", "on"}
@@ -187,6 +190,7 @@ def validate(
     profile: str,
     *,
     semantic_validation_available: bool = SEMANTIC_TRANSACTION_VALIDATION_AVAILABLE,
+    native_rust_available: bool | None = None,
 ) -> tuple[list[str], list[str]]:
     errors: list[str] = []
     warnings: list[str] = []
@@ -339,6 +343,19 @@ def validate(
     if execution_stages.get("SOLANA_SUBMIT_ENABLED") and not semantic_validation_available:
         errors.append(semantic_error)
 
+    try:
+        require_rust = _enabled(config, "REQUIRE_NATIVE_RUST", True)
+    except ValueError as exc:
+        errors.append(str(exc))
+        require_rust = True
+    if not require_rust:
+        if profile == "public-trading" or execution_stages.get("SOLANA_SUBMIT_ENABLED"):
+            errors.append("生产交易必须启用 REQUIRE_NATIVE_RUST=1，禁止静默退回纯 Python 校验器")
+        else:
+            warnings.append("REQUIRE_NATIVE_RUST 未开启；建议在生产容器启用 REQUIRE_NATIVE_RUST=1 以强制原生 Rust 校验器")
+    elif native_rust_available is False:
+        errors.append("REQUIRE_NATIVE_RUST=1 已启用，但当前环境未安装原生 Rust 校验器 noa_tx_verifier")
+
     referral_account = config.get("TOKENLYFY_REFERRAL_ACCOUNT", "").strip()
     raw_referral_bps = config.get("TOKENLYFY_REFERRAL_FEE_BPS", "").strip()
     try:
@@ -406,9 +423,21 @@ def main() -> int:
         choices=("controlled-beta", "public-trading"),
         default="controlled-beta",
     )
+    parser.add_argument(
+        "--check-runtime-rust",
+        action="store_true",
+        help="Verify the compiled noa_tx_verifier extension in the current Python runtime.",
+    )
     args = parser.parse_args()
+    check_runtime_rust = args.check_runtime_rust or (
+        os.getenv("REQUIRE_NATIVE_RUST", "").strip().lower() in TRUE_VALUES
+    )
     try:
-        errors, warnings = validate(_load_config(args.env_file), args.profile)
+        errors, warnings = validate(
+            _load_config(args.env_file),
+            args.profile,
+            native_rust_available=NATIVE_RUST_AVAILABLE if check_runtime_rust else None,
+        )
     except OSError as exc:
         print(f"[FAIL] 无法读取配置文件: {exc}", file=sys.stderr)
         return 1

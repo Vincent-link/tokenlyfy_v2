@@ -12,6 +12,7 @@ from hello_agents.core.providers import (
 )
 from hello_agents.infrastructure.http_client import get_async_http_client, http_get
 import hello_agents.solana_trading.capabilities as solana_trading_capabilities_module
+import hello_agents.solana_trading.rust_accelerator as rust_accelerator_module
 from .executors import run_in_external_io
 
 logger = logging.getLogger(__name__)
@@ -204,10 +205,30 @@ def _is_valid_vapid_subject(value: str) -> bool:
     )
 
 
+def _assert_native_rust_config() -> None:
+    true_values = {"1", "true", "yes", "on"}
+    false_values = {"0", "false", "no", "off"}
+    raw_require_rust = os.getenv("REQUIRE_NATIVE_RUST")
+    if raw_require_rust is not None and raw_require_rust.strip() != "":
+        norm_require_rust = raw_require_rust.strip().lower()
+        if norm_require_rust not in true_values | false_values:
+            raise RuntimeError("REQUIRE_NATIVE_RUST 必须是 0 或 1")
+        require_rust = norm_require_rust in true_values
+    else:
+        require_rust = _is_production_env()
+    if require_rust and not rust_accelerator_module.NATIVE_RUST_AVAILABLE:
+        raise RuntimeError("原生 Rust 校验器 noa_tx_verifier 未安装或加载失败，拒绝启动")
+
+
 def assert_common_production_config() -> None:
     """Validate infrastructure and trade-safety invariants shared by API and worker."""
+    _assert_native_rust_config()
+
     if not _is_production_env():
         return
+
+    true_values = {"1", "true", "yes", "on"}
+    false_values = {"0", "false", "no", "off"}
 
     rpc = urlparse((os.getenv("SOLANA_RPC_URL") or "").strip())
     if rpc.scheme != "https" or not rpc.hostname:
@@ -215,8 +236,6 @@ def assert_common_production_config() -> None:
     if rpc.hostname in {"api.mainnet-beta.solana.com", "api.devnet.solana.com"}:
         raise RuntimeError("生产环境禁止使用无配额保证的 Solana 公共 RPC")
 
-    true_values = {"1", "true", "yes", "on"}
-    false_values = {"0", "false", "no", "off"}
     switches: Dict[str, bool] = {}
     for name in (
         "SOLANA_TRADING_ENABLED",
@@ -241,10 +260,15 @@ def assert_common_production_config() -> None:
         and not solana_trading_capabilities_module.SEMANTIC_TRANSACTION_VALIDATION_AVAILABLE
     ):
         raise RuntimeError("生产交易提交暂不可用：独立交易指令语义校验尚未完成")
+    if switches["SOLANA_SUBMIT_ENABLED"] and not rust_accelerator_module.NATIVE_RUST_AVAILABLE:
+        raise RuntimeError(
+            "生产交易提交必须启用原生 Rust 校验器 noa_tx_verifier（禁止设置 REQUIRE_NATIVE_RUST=0）"
+        )
 
 
 def assert_api_production_config() -> None:
     """Validate HTTP API + LLM + shared production safety constraints."""
+    _assert_native_rust_config()
     if not _is_production_env():
         return
     assert_common_production_config()
@@ -298,6 +322,7 @@ def assert_api_production_config() -> None:
 
 def assert_worker_production_config() -> None:
     """Validate background worker production constraints without requiring HTTP/LLM vars."""
+    _assert_native_rust_config()
     if not _is_production_env():
         return
     assert_common_production_config()

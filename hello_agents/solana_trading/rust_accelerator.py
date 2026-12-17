@@ -51,6 +51,12 @@ def extended_dex_variants_enabled() -> bool:
     return os.getenv("SOLANA_EXTENDED_DEX_VARIANTS", "0").strip() == "1"
 
 
+def native_rust_required(env_value: Optional[str] = None) -> bool:
+    """Return True when the caller explicitly requires the compiled Rust verifier."""
+    raw = os.getenv("REQUIRE_NATIVE_RUST", "0") if env_value is None else env_value
+    return str(raw).strip().lower() in {"1", "true", "yes", "on"}
+
+
 def backend_info() -> Dict[str, Any]:
     if _rust_mod is not None:
         return dict(_rust_mod.backend_info())

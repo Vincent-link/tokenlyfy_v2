@@ -271,3 +271,14 @@ def test_compose_isolates_redis_locks_and_configures_multiworker_postgres_budget
     assert "PROMETHEUS_MULTIPROC_DIR: ${PROMETHEUS_MULTIPROC_DIR:-/tmp/noa-metrics}" in pg_api_block
     assert "redis-locks:" in pg_api_block
     assert "PG_POOL_MAX_SIZE: ${WORKER_PG_POOL_MAX_SIZE:-6}" in pg_worker_block
+
+
+def test_dockerfile_and_compose_enforce_native_rust_verifier() -> None:
+    dockerfile = (REPOSITORY_ROOT / "deploy/api.Dockerfile").read_text(encoding="utf-8")
+    compose = (REPOSITORY_ROOT / "compose.yaml").read_text(encoding="utf-8")
+
+    assert "import noa_tx_verifier" in dockerfile
+    assert "REQUIRE_NATIVE_RUST=1" in dockerfile
+    for service in ("api", "worker"):
+        block = _service_block(compose, service)
+        assert "REQUIRE_NATIVE_RUST: ${REQUIRE_NATIVE_RUST:-1}" in block

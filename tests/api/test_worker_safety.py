@@ -174,7 +174,9 @@ def test_worker_production_startup_excludes_web_and_llm_vars_and_forwards_ttl(
     tmp_path: Path, monkeypatch
 ):
     from hello_agents.api import worker as worker_module
+    import hello_agents.solana_trading.rust_accelerator as rust_accelerator_module
 
+    monkeypatch.setattr(rust_accelerator_module, "NATIVE_RUST_AVAILABLE", True)
     monkeypatch.setenv("APP_ENV", "production")
     monkeypatch.setenv("USER_PROFILE_DB_PATH", str(tmp_path / "worker.db"))
     monkeypatch.setenv("USER_PROFILE_SKIP_JSON_MIGRATE", "1")

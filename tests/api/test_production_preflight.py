@@ -284,3 +284,36 @@ def test_preflight_validates_postgres_pool_budget_and_turn_redis_url() -> None:
     bad_turn_redis["CHAT_TURN_REDIS_URL"] = "http://redis-locks:6379/0"
     bad_redis_errors, _ = validate(bad_turn_redis, "controlled-beta")
     assert any("CHAT_TURN_REDIS_URL" in err for err in bad_redis_errors)
+
+
+def test_preflight_enforces_native_rust_and_checks_runtime_flag() -> None:
+    cfg = _safe_config()
+    errors, warnings = validate(cfg, "controlled-beta", native_rust_available=False)
+    assert any("noa_tx_verifier" in err for err in errors)
+    assert warnings == []
+
+    # Explicit opt-out warns under read-only controlled-beta, but errors on submit / public-trading.
+    opt_out = {**cfg, "REQUIRE_NATIVE_RUST": "0"}
+    err_beta, warn_beta = validate(opt_out, "controlled-beta", native_rust_available=False)
+    assert err_beta == []
+    assert any("REQUIRE_NATIVE_RUST" in w for w in warn_beta)
+
+    submit_opt_out = {**opt_out, "SOLANA_TRADING_ENABLED": "1", "SOLANA_SUBMIT_ENABLED": "1", "JUPITER_API_KEY": "valid-jupiter-key-1234"}
+    err_submit, _ = validate(submit_opt_out, "controlled-beta", native_rust_available=False)
+    assert any("REQUIRE_NATIVE_RUST=1" in err for err in err_submit)
+
+    public_opt_out = {
+        **opt_out,
+        "SOLANA_TRADING_ENABLED": "1",
+        "SOLANA_TRADE_PIPELINE_V2": "1",
+        "SOLANA_PREPARE_ENABLED": "1",
+        "SOLANA_SUBMIT_ENABLED": "1",
+        "SOLANA_RECONCILE_ENABLED": "1",
+        "JUPITER_API_KEY": "valid-jupiter-key-1234",
+        "PRODUCTION_LICENSE_APPROVED": "1",
+    }
+    err_public, _ = validate(public_opt_out, "public-trading", native_rust_available=False)
+    assert any("REQUIRE_NATIVE_RUST=1" in err for err in err_public)
+
+    ok_errors, ok_warnings = validate(cfg, "controlled-beta", native_rust_available=True)
+    assert ok_errors == [] and ok_warnings == []

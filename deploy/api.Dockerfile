@@ -28,6 +28,7 @@ COPY hello_agents ./hello_agents
 COPY migrations ./migrations
 RUN uv sync --frozen --no-dev --extra trading-api --no-editable \
     && uv pip install --python /app/.venv/bin/python --no-deps /tmp/wheels/*.whl \
+    && /app/.venv/bin/python -c "import noa_tx_verifier" \
     && rm -rf /tmp/wheels
 
 RUN groupadd --gid 10001 tokenlyfy \
@@ -35,7 +36,8 @@ RUN groupadd --gid 10001 tokenlyfy \
     && install -d -o 10001 -g 10001 /app/memory_data
 USER 10001:10001
 
-ENV UVICORN_WORKERS=1
+ENV UVICORN_WORKERS=1 \
+    REQUIRE_NATIVE_RUST=1
 EXPOSE 8000
 STOPSIGNAL SIGTERM
 CMD ["sh", "-c", "exec uvicorn hello_agents.api.app:create_app --factory --host 0.0.0.0 --port 8000 --workers ${UVICORN_WORKERS:-1}"]
