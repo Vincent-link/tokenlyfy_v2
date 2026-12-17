@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import math
 import os
@@ -42,6 +43,26 @@ _BASE58_MINT_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
 FRONTEND_QUOTE_TIMEOUT_SECONDS = 10.0
 SERVER_DEADLINE_SAFETY_MARGIN_SECONDS = 1.0
 FRONTEND_DISCOVERY_TIMEOUT_SECONDS = 8.0
+_RPC_PROXY_MAX_BODY_BYTES = 16_384
+_ALLOWED_RPC_PROXY_METHODS = frozenset({
+    "getAccountInfo",
+    "getBalance",
+    "getBlockHeight",
+    "getEpochInfo",
+    "getFeeForMessage",
+    "getLatestBlockhash",
+    "getMinimumBalanceForRentExemption",
+    "getMultipleAccounts",
+    "getParsedAccountInfo",
+    "getSlot",
+    "getSignatureStatuses",
+    "getStakeActivation",
+    "getTokenAccountBalance",
+    "getTokenAccountsByOwner",
+    "getTransaction",
+    "isBlockhashValid",
+    "simulateTransaction",
+})
 
 
 def _bounded_int_from_env(name: str, default: int, *, minimum: int, maximum: int) -> int:
@@ -187,6 +208,18 @@ def build_solana_trading_router(
     )
     discover_cached_limit = _bounded_int_from_env(
         "SOLANA_DISCOVERY_CACHED_RATE_LIMIT_IP",
+        180,
+        minimum=1,
+        maximum=1200,
+    )
+    rpc_proxy_user_limit = _bounded_int_from_env(
+        "SOLANA_RPC_PROXY_RATE_LIMIT_USER",
+        60,
+        minimum=1,
+        maximum=600,
+    )
+    rpc_proxy_ip_limit = _bounded_int_from_env(
+        "SOLANA_RPC_PROXY_RATE_LIMIT_IP",
         180,
         minimum=1,
         maximum=1200,
@@ -627,6 +660,119 @@ def build_solana_trading_router(
             return _error(exc)
         except Exception as exc:
             return _error(exc)
+
+    @router.post("/rpc")
+    async def solana_rpc_proxy(request: Request):
+        started_at = asyncio.get_running_loop().time()
+        deadline = request_budget.deadline(started_at)
+        identity = await auth(request, deadline=deadline)
+        if isinstance(identity, JSONResponse):
+            return identity
+        user_id, _wallet_address = identity
+        client_host = (
+            client_ip_resolver(request)
+            if client_ip_resolver is not None
+            else (getattr(request.client, "host", None) or "unknown")
+        )
+        if not await allow_rate_limit(
+            limiter, f"rpc-proxy:user:{user_id}", limit=rpc_proxy_user_limit, window_seconds=60
+        ) or not await allow_rate_limit(
+            limiter, f"rpc-proxy:ip:{client_host}", limit=rpc_proxy_ip_limit, window_seconds=60
+        ):
+            return JSONResponse(
+                status_code=429,
+                content={"jsonrpc": "2.0", "id": None, "error": {"code": -32029, "message": "Rate limit exceeded"}},
+            )
+        raw_body = await request.body()
+        if len(raw_body) > _RPC_PROXY_MAX_BODY_BYTES:
+            return JSONResponse(
+                status_code=413,
+                content={"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Request too large"}},
+            )
+        try:
+            body = json.loads(raw_body)
+        except (ValueError, TypeError):
+            return JSONResponse(
+                status_code=400,
+                content={"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}},
+            )
+        if not isinstance(body, dict):
+            return JSONResponse(
+                status_code=400,
+                content={"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Invalid Request"}},
+            )
+        raw_id = body.get("id")
+        req_id = raw_id if type(raw_id) in (str, int) else None
+        method = body.get("method")
+        allow_send = os.getenv("SOLANA_RPC_PROXY_ALLOW_SEND", "0").strip().lower() in {
+            "1",
+            "true",
+            "yes",
+            "on",
+        }
+        method_allowed = isinstance(method, str) and (
+            method in _ALLOWED_RPC_PROXY_METHODS or (allow_send and method == "sendTransaction")
+        )
+        if not method_allowed:
+            return JSONResponse(
+                status_code=403,
+                content={"jsonrpc": "2.0", "id": req_id, "error": {"code": -32601, "message": "RPC method not allowed"}},
+            )
+        params = body.get("params", [])
+        if params is None:
+            params = []
+        if not isinstance(params, list) or len(params) > 4:
+            return JSONResponse(
+                status_code=400,
+                content={"jsonrpc": "2.0", "id": req_id, "error": {"code": -32602, "message": "Invalid params"}},
+            )
+        if (
+            method == "getMultipleAccounts"
+            and params
+            and isinstance(params[0], list)
+            and len(params[0]) > 20
+        ):
+            return JSONResponse(
+                status_code=400,
+                content={"jsonrpc": "2.0", "id": req_id, "error": {"code": -32602, "message": "Too many accounts requested"}},
+            )
+        try:
+            result = await quote_operation_with_deadline(
+                lambda: service.rpc_call(method, params),
+                deadline=deadline,
+                timeout_seconds=request_budget.total_seconds,
+            )
+            return JSONResponse(content={"jsonrpc": "2.0", "id": req_id, "result": result})
+        except TradingPolicyError as exc:
+            if exc.code == "UPSTREAM_TIMEOUT":
+                return JSONResponse(
+                    status_code=504,
+                    content={"jsonrpc": "2.0", "id": req_id, "error": {"code": -32004, "message": "Solana RPC request timed out"}},
+                )
+            return JSONResponse(
+                status_code=502,
+                content={"jsonrpc": "2.0", "id": req_id, "error": {"code": -32000, "message": "Solana RPC request failed"}},
+            )
+        except JupiterError as exc:
+            if exc.code == "UPSTREAM_TIMEOUT" or exc.status_code == 504:
+                return JSONResponse(
+                    status_code=504,
+                    content={"jsonrpc": "2.0", "id": req_id, "error": {"code": -32004, "message": "Solana RPC request timed out"}},
+                )
+            if exc.code == "UPSTREAM_RATE_LIMITED" or exc.status_code == 429:
+                return JSONResponse(
+                    status_code=429,
+                    content={"jsonrpc": "2.0", "id": req_id, "error": {"code": -32029, "message": "Solana RPC rate limited"}},
+                )
+            return JSONResponse(
+                status_code=502,
+                content={"jsonrpc": "2.0", "id": req_id, "error": {"code": -32000, "message": "Solana RPC request failed"}},
+            )
+        except Exception:
+            return JSONResponse(
+                status_code=502,
+                content={"jsonrpc": "2.0", "id": req_id, "error": {"code": -32000, "message": "Solana RPC request failed"}},
+            )
 
     return router
 

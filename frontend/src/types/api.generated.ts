@@ -326,6 +326,7 @@ export type ApiPath =
   | "/trading/chat/stream"
   | "/trading/chat/trade-status"
   | "/trading/solana/discover"
+  | "/trading/solana/rpc"
   | "/trading/solana/swap/execute"
   | "/trading/solana/swap/intents"
   | "/trading/solana/swap/intents/{request_id}"

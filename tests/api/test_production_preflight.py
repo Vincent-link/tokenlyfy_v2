@@ -317,3 +317,31 @@ def test_preflight_enforces_native_rust_and_checks_runtime_flag() -> None:
 
     ok_errors, ok_warnings = validate(cfg, "controlled-beta", native_rust_available=True)
     assert ok_errors == [] and ok_warnings == []
+
+
+def test_preflight_blocks_leaked_or_public_vite_solana_rpc_url() -> None:
+    base = _safe_config()
+
+    empty_errors, empty_warnings = validate(base, "controlled-beta")
+    assert empty_errors == [] and empty_warnings == []
+
+    with_api_key = {**base, "VITE_SOLANA_RPC_URL": "https://frontend-rpc.example/?api-key=secret123"}
+    err1, _ = validate(with_api_key, "controlled-beta")
+    assert any("VITE_SOLANA_RPC_URL" in err and "查询参数" in err for err in err1)
+
+    with_userinfo = {**base, "VITE_SOLANA_RPC_URL": "https://user:pass@frontend-rpc.example/rpc"}
+    err2, _ = validate(with_userinfo, "controlled-beta")
+    assert any("VITE_SOLANA_RPC_URL" in err and "凭证" in err for err in err2)
+
+    with_public = {**base, "VITE_SOLANA_RPC_URL": "https://api.mainnet-beta.solana.com"}
+    err3, _ = validate(with_public, "controlled-beta")
+    assert any("VITE_SOLANA_RPC_URL" in err and "公共 RPC" in err for err in err3)
+
+    reused_backend = {**base, "VITE_SOLANA_RPC_URL": base["SOLANA_RPC_URL"]}
+    err4, _ = validate(reused_backend, "controlled-beta")
+    assert any("SOLANA_RPC_URL" in err for err in err4)
+
+    clean_dedicated = {**base, "VITE_SOLANA_RPC_URL": "https://browser-rpc.example.org/solana"}
+    ok_err, warn = validate(clean_dedicated, "controlled-beta")
+    assert ok_err == []
+    assert any("VITE_SOLANA_RPC_URL" in w for w in warn)

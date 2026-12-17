@@ -15,7 +15,7 @@ import os
 import re
 import sys
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import parse_qsl, urlparse
 
 from dotenv import dotenv_values
 
@@ -32,6 +32,9 @@ TRUE_VALUES = {"1", "true", "yes", "on"}
 FALSE_VALUES = {"0", "false", "no", "off", ""}
 PLACEHOLDER_MARKERS = ("replace-me", "your-", "example", "changeme", "todo")
 PUBLIC_SOLANA_HOSTS = {"api.mainnet-beta.solana.com", "api.devnet.solana.com"}
+_RPC_SECRET_QUERY_KEYS = frozenset(
+    {"api-key", "apikey", "api_key", "key", "token", "access_token", "secret", "auth"}
+)
 EXECUTION_STAGE_FLAGS = (
     "SOLANA_TRADE_PIPELINE_V2",
     "SOLANA_PREPARE_ENABLED",
@@ -308,6 +311,31 @@ def validate(
         errors.append("SOLANA_RPC_URL 必须是 HTTPS 地址")
     elif rpc.hostname in PUBLIC_SOLANA_HOSTS:
         errors.append("生产环境必须使用有配额的专用 Solana RPC，不能使用公共节点")
+
+    frontend_rpc_raw = config.get("VITE_SOLANA_RPC_URL", "").strip()
+    if frontend_rpc_raw:
+        frontend_rpc = urlparse(frontend_rpc_raw)
+        frontend_rpc_err = False
+        if frontend_rpc.scheme != "https" or not frontend_rpc.hostname:
+            errors.append("VITE_SOLANA_RPC_URL 必须是 HTTPS 地址（推荐留空以走后端 /api/trading/solana/rpc 代理）")
+            frontend_rpc_err = True
+        if frontend_rpc.hostname in PUBLIC_SOLANA_HOSTS:
+            errors.append("VITE_SOLANA_RPC_URL 禁止使用 Solana 公共 RPC（请留空走后端代理）")
+            frontend_rpc_err = True
+        if (
+            frontend_rpc.username
+            or frontend_rpc.password
+            or any(k.lower() in _RPC_SECRET_QUERY_KEYS for k, _v in parse_qsl(frontend_rpc.query, keep_blank_values=True))
+        ):
+            errors.append("VITE_SOLANA_RPC_URL 不得包含凭证或 API Key 查询参数（会被打包进前端静态产物）")
+            frontend_rpc_err = True
+        if frontend_rpc_raw == config.get("SOLANA_RPC_URL", "").strip():
+            errors.append("VITE_SOLANA_RPC_URL 不得直接复用后端 SOLANA_RPC_URL，请留空以使用后端受限 RPC 代理")
+            frontend_rpc_err = True
+        if not frontend_rpc_err:
+            warnings.append(
+                "已配置独立 VITE_SOLANA_RPC_URL；请确认该端点已启用严格的 Origin/Referer 白名单与前端配额限制，或留空改用后端 /api/trading/solana/rpc 代理"
+            )
 
     if not _positive_finite(config, "SOLANA_MAX_ORDER_USD", 1000):
         errors.append("SOLANA_MAX_ORDER_USD 必须是 0 到 1000 的有限数")

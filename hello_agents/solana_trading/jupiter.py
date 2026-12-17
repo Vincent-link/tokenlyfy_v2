@@ -267,6 +267,11 @@ class JupiterClient:
                 continue
         return max(0, total)
 
+    async def rpc_call(self, method: str, params: Optional[List[Any]] = None) -> Any:
+        """Forward a single validated Solana JSON-RPC call and return its result field."""
+        payload = await self._rpc(method, list(params or []))
+        return payload.get("result")
+
     async def _rpc(self, method: str, params: List[Any]) -> Dict[str, Any]:
         client = self._client
         client_id = id(client)

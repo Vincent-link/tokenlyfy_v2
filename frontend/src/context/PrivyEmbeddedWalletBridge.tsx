@@ -18,17 +18,13 @@ import {
 import { createSolanaRpc, createSolanaRpcSubscriptions } from '@solana/kit';
 import { PublicKey } from '@solana/web3.js';
 import { pickText } from '../i18n';
-import { getDefaultRpcUrl, isDevnet } from '../lib/solanaCluster';
+import { getFrontendRpcUrl, getFrontendWsUrl, isDevnet } from '../lib/solanaCluster';
 import {
   deserializeSignedSolanaTransaction,
   serializeSolanaTransactionForSigning,
   type SignableSolanaTransaction,
 } from '../lib/solanaTxSerialization';
 import type { EmbeddedWalletContextValue } from './EmbeddedWalletContext';
-
-function toWsUrl(httpUrl: string): string {
-  return httpUrl.replace(/^https:/i, 'wss:').replace(/^http:/i, 'ws:');
-}
 
 type PrivySolanaFeature = {
   signMessage: (args: {
@@ -379,9 +375,8 @@ function PrivyEmbeddedWalletRuntime({
   onValueChange: (value: EmbeddedWalletContextValue) => void;
 }) {
   const privyConfig = useMemo<PrivyClientConfig>(() => {
-    const rpcUrl =
-      (import.meta.env.VITE_SOLANA_RPC_URL as string | undefined)?.trim() || getDefaultRpcUrl();
-    const wsUrl = toWsUrl(rpcUrl);
+    const rpcUrl = getFrontendRpcUrl();
+    const wsUrl = getFrontendWsUrl();
     const activeChain = isDevnet() ? 'solana:devnet' : 'solana:mainnet';
     return {
       loginMethods: ['email', 'google'],

@@ -410,6 +410,10 @@ class SolanaTradingService:
         )
         return result["candidates"]
 
+    async def rpc_call(self, method: str, params: Optional[List[Any]] = None) -> Any:
+        """Forward an allowlisted read-only Solana JSON-RPC call via the backend RPC pool."""
+        return await self.client.rpc_call(method, params)
+
     async def preview(
         self,
         request: SwapOrderRequest,
