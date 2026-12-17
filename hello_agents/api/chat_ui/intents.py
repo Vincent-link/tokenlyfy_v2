@@ -23,7 +23,9 @@ from .assets import (
 from .patterns import (
     _ALL_TO_TOKEN_DRAFT,
     _CANCEL_FOLLOW_UP,
+    _CANCEL_FOLLOW_UP_EN,
     _CONFIRM_FOLLOW_UP,
+    _CONFIRM_FOLLOW_UP_EN,
     _CORE_TO_MINT_SWAP,
     _CORE_TO_TOKEN_DRAFT,
     _DEPOSIT_TRIG,
@@ -32,13 +34,16 @@ from .patterns import (
     _NON_EXECUTION_MARKERS,
     _PARENTHESIZED_MINT,
     _PRICE_ALERT_DRAFT,
+    _PRICE_ALERT_DRAFT_EN,
     _PRICE_ALERT_EDUCATION,
     _PRICE_ALERT_NEGATION,
     _PRICE_ALERT_PULLBACK,
     _PRICE_ALERT_RALLY,
     _PRICE_ALERT_REQUEST,
     _QUOTE_FOLLOW_UP,
+    _QUOTE_FOLLOW_UP_EN,
     _REPEAT_BUY_FOLLOW_UP,
+    _REPEAT_BUY_FOLLOW_UP_EN,
     _SWAP_GENERIC,
     _TOKEN_SYMBOL,
 )
@@ -179,16 +184,17 @@ def parse_solana_swap_intent(user_message: str) -> Optional[Dict[str, Any]]:
 
 def classify_swap_follow_up(user_message: str) -> Optional[str]:
     """识别只对当前交易草稿有意义的短指令，不让它们落回 LLM 伪执行。"""
-    text = re.sub(r"\s+", "", user_message or "")
-    if not text or len(text) > 32:
+    compact = re.sub(r"\s+", "", user_message or "")
+    if not compact or len(compact) > 32:
         return None
-    if _CANCEL_FOLLOW_UP.fullmatch(text):
+    spaced = re.sub(r"\s+", " ", (user_message or "").strip())
+    if _CANCEL_FOLLOW_UP.fullmatch(compact) or _CANCEL_FOLLOW_UP_EN.fullmatch(spaced):
         return "cancel"
-    if _QUOTE_FOLLOW_UP.fullmatch(text):
+    if _QUOTE_FOLLOW_UP.fullmatch(compact) or _QUOTE_FOLLOW_UP_EN.fullmatch(spaced):
         return "quote"
-    if _CONFIRM_FOLLOW_UP.fullmatch(text):
+    if _CONFIRM_FOLLOW_UP.fullmatch(compact) or _CONFIRM_FOLLOW_UP_EN.fullmatch(spaced):
         return "confirm"
-    if _REPEAT_BUY_FOLLOW_UP.fullmatch(text):
+    if _REPEAT_BUY_FOLLOW_UP.fullmatch(compact) or _REPEAT_BUY_FOLLOW_UP_EN.fullmatch(spaced):
         return "repeat"
     return None
 
@@ -402,7 +408,7 @@ def resolve_chat_price_alert(
 ) -> Optional[Dict[str, Any]]:
     """把明确价格提醒请求变成待用户确认的结构化草稿。"""
     message = _current_price_alert_request(user_message)
-    match = _PRICE_ALERT_DRAFT.search(message)
+    match = _PRICE_ALERT_DRAFT.search(message) or _PRICE_ALERT_DRAFT_EN.search(message)
     if not match:
         return None
     symbol = match.group("symbol").strip().upper()
@@ -412,9 +418,13 @@ def resolve_chat_price_alert(
     threshold = float(match.group("threshold"))
     if threshold <= 0:
         return None
-    direction_raw = match.group("direction")
+    direction_raw = match.group("direction").strip().lower()
     direction = (
-        "below" if direction_raw in {"跌破", "低于", "跌到", "降到"} else "above"
+        "below"
+        if direction_raw in {"跌破", "低于", "跌到", "降到"}
+        or "below" in direction_raw
+        or "under" in direction_raw
+        else "above"
     )
     return {
         "action": "price_alert",
@@ -438,7 +448,7 @@ def resolve_chat_price_alert_clarification(
     if not message or not _PRICE_ALERT_REQUEST.search(message):
         return None
     # 完整提醒由 resolve_chat_price_alert 生成确认卡，这里只处理缺少价格的请求。
-    if _PRICE_ALERT_DRAFT.search(message):
+    if _PRICE_ALERT_DRAFT.search(message) or _PRICE_ALERT_DRAFT_EN.search(message):
         return None
 
     candidates = re.findall(_TOKEN_SYMBOL, message)

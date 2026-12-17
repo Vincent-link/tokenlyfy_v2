@@ -135,10 +135,16 @@ class CoinGeckoOnchainClient:
     def _cache_set(self, key: str, value: Any) -> None:
         if self.cache_ttl_seconds <= 0:
             return
-        # Bound cache cardinality to protect memory under unbounded mint scans.
+        now = time.monotonic()
+        self._cache.pop(key, None)
+        # Bound cache cardinality without wiping all hot entries at once.
         if len(self._cache) >= 512:
-            self._cache.clear()
-        self._cache[key] = (time.monotonic() + self.cache_ttl_seconds, value)
+            expired = [k for k, (exp, _) in self._cache.items() if now >= exp]
+            for k in expired:
+                self._cache.pop(k, None)
+            while len(self._cache) >= 512:
+                self._cache.pop(next(iter(self._cache)), None)
+        self._cache[key] = (now + self.cache_ttl_seconds, value)
 
     async def _get_json(self, path: str, params: Dict[str, Any] | None = None) -> Dict[str, Any]:
         clean_path = "/" + path.lstrip("/")

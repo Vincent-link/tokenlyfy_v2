@@ -2,21 +2,165 @@
 
 from __future__ import annotations
 import asyncio
+from datetime import datetime, timezone
+import json
 import logging
 import os
+import time
 from typing import Any, Dict
-from fastapi import APIRouter, Header, Query, Request
+from fastapi import APIRouter, Depends, Header, Query, Request
 from fastapi.responses import JSONResponse
 import hello_agents.api.diagnostics as diagnostics_module
 import hello_agents.api.portfolio_analytics as portfolio_analytics_module
 import hello_agents.api.portfolio_enrichment as portfolio_enrichment_module
 import hello_agents.api.services.wallet as wallet_service
 import hello_agents.api.solana_activities as solana_activities_module
-import hello_agents.api.wallet_auth as wallet_auth_module
 from hello_agents.api.dependencies import ApplicationServices
+from hello_agents.api.executors import run_in_external_io
 from hello_agents.api.schemas import WalletActivitiesResponse
+from hello_agents.api.services.auth import require_auth_user
 
 logger = logging.getLogger(__name__)
+
+
+def _load_or_build_portfolio_analytics(
+    *,
+    storage: Any,
+    trade_intents: Any,
+    user_id: str,
+    wallet_address: str,
+    token_rows: Any,
+    sync_state: Dict[str, Any],
+    returned_count: int,
+    offset: int,
+    sync_prices_deadline: float | None = None,
+) -> Dict[str, Any] | None:
+    schema_version = portfolio_analytics_module.PORTFOLIO_FOLD_SCHEMA_VERSION
+    fingerprint = storage.get_portfolio_ledger_fingerprint(
+        user_id=user_id,
+        wallet_address=wallet_address,
+        schema_version=schema_version,
+    )
+    checkpoint = storage.get_portfolio_checkpoint(
+        user_id=user_id,
+        wallet_address=wallet_address,
+    )
+    if (
+        checkpoint
+        and int(checkpoint.get("schema_version") or 0) == schema_version
+        and checkpoint.get("fingerprint") == fingerprint
+    ):
+        try:
+            payload = json.loads(str(checkpoint.get("state_json") or "{}"))
+        except (TypeError, ValueError):
+            payload = {}
+        fold_raw = payload.get("fold")
+        enrichment = payload.get("enrichment")
+        if isinstance(fold_raw, dict) and isinstance(enrichment, dict):
+            stale_missing_prices = False
+            if int(enrichment.get("unavailable_price_count") or 0) > 0:
+                try:
+                    age = (
+                        datetime.now(timezone.utc)
+                        - datetime.fromisoformat(str(checkpoint.get("updated_at") or ""))
+                    ).total_seconds()
+                    stale_missing_prices = age > 300
+                except ValueError:
+                    stale_missing_prices = True
+            pending_prices_live = bool(
+                sync_prices_deadline is not None
+                and int(enrichment.get("pending_price_count") or 0) > 0
+            )
+            if not stale_missing_prices and not pending_prices_live:
+                activity_count = int(checkpoint.get("activity_count") or 0)
+                if activity_count <= 0:
+                    return None
+                fold = portfolio_analytics_module.deserialize_portfolio_fold(fold_raw)
+                analytics = portfolio_analytics_module.finalize_portfolio_analytics(
+                    token_rows,
+                    fold,
+                )
+                analytics["history_complete"] = bool(sync_state.get("history_complete"))
+                analytics["enrichment"] = dict(enrichment)
+                analytics["coverage"] = {
+                    "synced_count": int(sync_state.get("synced_count") or 0),
+                    "oldest_block_time": sync_state.get("oldest_block_time"),
+                    "updated_at": sync_state.get("updated_at"),
+                    "enriched_count": int(payload.get("enriched_count") or 0),
+                    "analytics_count": activity_count,
+                    "returned_count": returned_count,
+                    "offset": offset,
+                }
+                return analytics
+
+    analytics_activities = storage.list_wallet_activities(
+        user_id=user_id,
+        wallet_address=wallet_address,
+        limit=None,
+    )
+    if not analytics_activities:
+        return None
+    wallet_service._annotate_activity_sources(
+        analytics_activities,
+        user_id=user_id,
+        wallet_address=wallet_address,
+        storage=storage,
+        trade_intents=trade_intents,
+    )
+    if sync_prices_deadline is not None:
+        remaining = sync_prices_deadline - time.monotonic()
+        if remaining > 0.3:
+            portfolio_enrichment_module.sync_historical_sol_prices(
+                storage,
+                analytics_activities,
+                timeout=min(5, remaining),
+            )
+    enrichment = portfolio_enrichment_module.attach_portfolio_evidence(
+        storage,
+        analytics_activities,
+        user_id,
+        wallet_address,
+    )
+    fold = portfolio_analytics_module.fold_portfolio_activities(analytics_activities)
+    analytics = portfolio_analytics_module.finalize_portfolio_analytics(
+        token_rows,
+        fold,
+    )
+    enriched_count = sum(bool(row.get("asset_deltas")) for row in analytics_activities)
+    analytics_count = len(analytics_activities)
+    refreshed_fingerprint = storage.get_portfolio_ledger_fingerprint(
+        user_id=user_id,
+        wallet_address=wallet_address,
+        schema_version=schema_version,
+    )
+    storage.save_portfolio_checkpoint(
+        user_id=user_id,
+        wallet_address=wallet_address,
+        schema_version=schema_version,
+        activity_count=analytics_count,
+        fingerprint=refreshed_fingerprint,
+        state_json=json.dumps(
+            {
+                "fold": portfolio_analytics_module.serialize_portfolio_fold(fold),
+                "enrichment": enrichment,
+                "enriched_count": enriched_count,
+            },
+            ensure_ascii=False,
+            separators=(",", ":"),
+        ),
+    )
+    analytics["history_complete"] = bool(sync_state.get("history_complete"))
+    analytics["enrichment"] = enrichment
+    analytics["coverage"] = {
+        "synced_count": int(sync_state.get("synced_count") or 0),
+        "oldest_block_time": sync_state.get("oldest_block_time"),
+        "updated_at": sync_state.get("updated_at"),
+        "enriched_count": enriched_count,
+        "analytics_count": analytics_count,
+        "returned_count": returned_count,
+        "offset": offset,
+    }
+    return analytics
 
 
 def build(services: ApplicationServices):
@@ -25,7 +169,6 @@ def build(services: ApplicationServices):
         services.expensive_endpoint_rate_limit_response
     )
     _storage = services.storage
-    auth_store = services.auth_store
     expensive_rate_limits = services.expensive_rate_limits
     profile_store = services.profile_store
     trade_intents = services.trade_intents
@@ -42,13 +185,9 @@ def build(services: ApplicationServices):
         backfill: bool = Query(False, description="从当前最旧游标继续同步一页历史"),
         complete_history: bool = Query(False, description="有历史缺口时自动继续一页"),
         x_user_id: str | None = Header(None, alias="x-user-id"),
+        auth_uid: str = Depends(require_auth_user),
     ):
         """Phase 2.4：Solana 近期链上活动（签名列表 + 轻量 Swap/Send 分类）。"""
-        auth_uid, err = await wallet_auth_module.require_auth_user_async(
-            req.headers if req else None, auth_store
-        )
-        if err:
-            return JSONResponse(status_code=401, content={"ok": False, "error": err})
         if user_id and user_id.strip() and user_id.strip() != auth_uid:
             return JSONResponse(
                 status_code=403,
@@ -91,51 +230,30 @@ def build(services: ApplicationServices):
                 limit=limit,
                 offset=offset,
             )
-            analytics_activities = _storage.list_wallet_activities(
-                user_id=uid,
-                wallet_address=address,
-                limit=None,
-            )
-            if not analytics_activities:
-                return None
-            wallet_service._annotate_activity_sources(
-                cached,
-                user_id=uid,
-                wallet_address=address,
-                storage=_storage,
-                trade_intents=trade_intents,
-            )
-            wallet_service._annotate_activity_sources(
-                analytics_activities,
-                user_id=uid,
-                wallet_address=address,
-                storage=_storage,
-                trade_intents=trade_intents,
-            )
+            if cached:
+                wallet_service._annotate_activity_sources(
+                    cached,
+                    user_id=uid,
+                    wallet_address=address,
+                    storage=_storage,
+                    trade_intents=trade_intents,
+                )
             sync_state = _storage.get_wallet_activity_sync(
                 user_id=uid,
                 wallet_address=address,
             )
-            enrichment = portfolio_enrichment_module.attach_portfolio_evidence(
-                _storage, analytics_activities, uid, address
+            analytics = _load_or_build_portfolio_analytics(
+                storage=_storage,
+                trade_intents=trade_intents,
+                user_id=uid,
+                wallet_address=address,
+                token_rows=wallet_service._portfolio_token_rows(p),
+                sync_state=sync_state,
+                returned_count=len(cached),
+                offset=offset,
             )
-            analytics = portfolio_analytics_module.calculate_portfolio_analytics(
-                wallet_service._portfolio_token_rows(p),
-                analytics_activities,
-            )
-            analytics["history_complete"] = bool(sync_state.get("history_complete"))
-            analytics["enrichment"] = enrichment
-            analytics["coverage"] = {
-                "synced_count": int(sync_state.get("synced_count") or 0),
-                "oldest_block_time": sync_state.get("oldest_block_time"),
-                "updated_at": sync_state.get("updated_at"),
-                "enriched_count": sum(
-                    bool(row.get("asset_deltas")) for row in analytics_activities
-                ),
-                "analytics_count": len(analytics_activities),
-                "returned_count": len(cached),
-                "offset": offset,
-            }
+            if analytics is None:
+                return None
             payload = {
                 "ok": True,
                 "user_id": uid,
@@ -225,8 +343,13 @@ def build(services: ApplicationServices):
             # Already parsed rows must not consume the detail budget on every
             # refresh while older stored transactions never receive their fees.
             details_deadline = asyncio.get_running_loop().time() + 14
+            prev_newest = (
+                str(sync_before.get("newest_signature") or "").strip() or None
+                if not effective_backfill
+                else None
+            )
             activities = await asyncio.wait_for(
-                asyncio.to_thread(
+                run_in_external_io(
                     solana_activities_module.fetch_solana_activities,
                     address,
                     rpc=wallet_service._solana_rpc,
@@ -240,6 +363,8 @@ def build(services: ApplicationServices):
                         if effective_backfill
                         else None
                     ),
+                    until=prev_newest,
+                    max_pages=5 if prev_newest else 1,
                 ),
                 timeout=18,
             )
@@ -280,27 +405,39 @@ def build(services: ApplicationServices):
                     else None
                 ),
                 history_complete=(
-                    bool(sync_before.get("history_complete")) or len(activities) < 50
+                    bool(sync_before.get("history_complete"))
+                    or (prev_newest is None and len(activities) < 50)
                 ),
                 advance_oldest=effective_backfill,
             )
             remaining = details_deadline - asyncio.get_running_loop().time()
             if remaining > 0:
-                detail_candidates = await asyncio.to_thread(
-                    _storage.list_wallet_activities,
-                    user_id=uid,
-                    wallet_address=address,
-                    limit=None,
-                )
-                detail_candidates = [
-                    row
-                    for row in detail_candidates
-                    if type(row.get("fee_evidence_version")) is not int
-                    or row["fee_evidence_version"] < 1
-                ][:enrich_limit]
+                detail_candidates: list[Dict[str, Any]] = []
+                page_size = 500
+                scan_offset = 0
+                while len(detail_candidates) < enrich_limit:
+                    page = await asyncio.to_thread(
+                        _storage.list_wallet_activities,
+                        user_id=uid,
+                        wallet_address=address,
+                        limit=page_size,
+                        offset=scan_offset,
+                    )
+                    if not page:
+                        break
+                    detail_candidates.extend(
+                        row
+                        for row in page
+                        if type(row.get("fee_evidence_version")) is not int
+                        or row["fee_evidence_version"] < 1
+                    )
+                    if len(page) < page_size:
+                        break
+                    scan_offset += len(page)
+                detail_candidates = detail_candidates[:enrich_limit]
                 if detail_candidates:
                     repaired = await asyncio.wait_for(
-                        asyncio.to_thread(
+                        run_in_external_io(
                             solana_activities_module.enrich_solana_activity_rows,
                             address,
                             detail_candidates,
@@ -333,53 +470,41 @@ def build(services: ApplicationServices):
                 storage=_storage,
                 trade_intents=trade_intents,
             )
-            analytics_activities = await asyncio.to_thread(
-                _storage.list_wallet_activities,
-                user_id=uid,
-                wallet_address=address,
-                limit=None,
-            )
-            await asyncio.to_thread(
-                wallet_service._annotate_activity_sources,
-                analytics_activities,
-                user_id=uid,
-                wallet_address=address,
+            remaining = max(0.0, details_deadline - asyncio.get_running_loop().time())
+            portfolio_rows = wallet_service._portfolio_token_rows(p)
+            analytics = await run_in_external_io(
+                _load_or_build_portfolio_analytics,
                 storage=_storage,
                 trade_intents=trade_intents,
+                user_id=uid,
+                wallet_address=address,
+                token_rows=portfolio_rows,
+                sync_state=sync_state,
+                returned_count=len(activities),
+                offset=offset,
+                sync_prices_deadline=time.monotonic() + remaining,
             )
-            remaining = details_deadline - asyncio.get_running_loop().time()
-            if remaining > 0.3:
-                await asyncio.to_thread(
-                    portfolio_enrichment_module.sync_historical_sol_prices,
-                    _storage,
-                    analytics_activities,
-                    timeout=min(5, remaining),
+            if analytics is None:
+                analytics = portfolio_analytics_module.calculate_portfolio_analytics(
+                    portfolio_rows, []
                 )
-            enrichment = await asyncio.to_thread(
-                portfolio_enrichment_module.attach_portfolio_evidence,
-                _storage,
-                analytics_activities,
-                uid,
-                address,
-            )
-            portfolio_rows = wallet_service._portfolio_token_rows(p)
-            analytics = portfolio_analytics_module.calculate_portfolio_analytics(
-                portfolio_rows,
-                analytics_activities,
-            )
-            analytics["history_complete"] = bool(sync_state.get("history_complete"))
-            analytics["enrichment"] = enrichment
-            analytics["coverage"] = {
-                "synced_count": int(sync_state.get("synced_count") or 0),
-                "oldest_block_time": sync_state.get("oldest_block_time"),
-                "updated_at": sync_state.get("updated_at"),
-                "enriched_count": sum(
-                    bool(row.get("asset_deltas")) for row in analytics_activities
-                ),
-                "analytics_count": len(analytics_activities),
-                "returned_count": len(activities),
-                "offset": offset,
-            }
+                analytics["history_complete"] = bool(sync_state.get("history_complete"))
+                analytics["enrichment"] = {
+                    "pending_fee_count": 0,
+                    "pending_price_count": 0,
+                    "unavailable_price_count": 0,
+                    "price_source": portfolio_enrichment_module.PRICE_SOURCE,
+                    "manual_cost_count": 0,
+                }
+                analytics["coverage"] = {
+                    "synced_count": int(sync_state.get("synced_count") or 0),
+                    "oldest_block_time": sync_state.get("oldest_block_time"),
+                    "updated_at": sync_state.get("updated_at"),
+                    "enriched_count": 0,
+                    "analytics_count": 0,
+                    "returned_count": len(activities),
+                    "offset": offset,
+                }
             return JSONResponse(
                 content={
                     "ok": True,

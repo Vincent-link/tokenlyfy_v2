@@ -1,3 +1,4 @@
+import { getLocale, pickText } from '../i18n/index.ts';
 import {
   notifySessionInvalidated,
   shouldInvalidateSessionForResponse,
@@ -25,11 +26,23 @@ export class ApiRequestAbortedError extends Error {
 
   constructor(reason: ApiRequestAbortReason) {
     const messages: Record<ApiRequestAbortReason, string> = {
-      manual: '请求已取消',
-      request_timeout: '服务响应超时，请重试',
-      first_event_timeout: '等待服务开始响应超时',
-      idle_timeout: '服务长时间没有返回新进度',
-      total_timeout: '请求超过最长处理时间',
+      manual: pickText('请求已取消', 'Request cancelled'),
+      request_timeout: pickText(
+        '服务响应超时，请重试',
+        'Service response timed out. Please retry.',
+      ),
+      first_event_timeout: pickText(
+        '等待服务开始响应超时',
+        'Timed out waiting for response to start',
+      ),
+      idle_timeout: pickText(
+        '服务长时间没有返回新进度',
+        'No new progress received from service',
+      ),
+      total_timeout: pickText(
+        '请求超过最长处理时间',
+        'Request exceeded maximum processing time',
+      ),
     };
     super(messages[reason]);
     this.name = 'ApiRequestAbortedError';
@@ -76,7 +89,16 @@ async function responseError(res: Response, path: string): Promise<ApiError> {
 }
 
 function mergeHeaders(extra?: Record<string, string>): Record<string, string> {
-  return { ...extra };
+  const hasAcceptLanguage =
+    extra !== undefined &&
+    Object.keys(extra).some((key) => key.toLowerCase() === 'accept-language');
+  if (hasAcceptLanguage) {
+    return { ...extra };
+  }
+  return {
+    'Accept-Language': getLocale(),
+    ...extra,
+  };
 }
 
 function defaultRequestTimeout(path: string): number | undefined {
@@ -227,7 +249,11 @@ export async function apiPostNdjson<TEvent = unknown>(
     if (!res.ok) {
       throw await responseError(res, path);
     }
-    if (!res.body) throw new Error('浏览器未提供流式响应');
+    if (!res.body) {
+      throw new Error(
+        pickText('浏览器未提供流式响应', 'Browser did not provide a streaming response'),
+      );
+    }
 
     reader = res.body.getReader();
     const decoder = new TextDecoder();
@@ -336,33 +362,43 @@ export async function apiPatch<T = unknown>(
   path: string,
   body: object,
   extraHeaders?: Record<string, string>,
+  options?: { signal?: AbortSignal; timeoutMs?: number },
 ): Promise<T> {
-  const res = await fetch(`${API_BASE}${path}`, {
-    method: 'PATCH',
-    credentials: 'include',
-    headers: {
-      'Content-Type': 'application/json',
-      ...mergeHeaders(extraHeaders),
-    },
-    body: JSON.stringify(body),
+  const url = `${API_BASE}${path}`;
+  return withRequestTimeout(path, options, async (signal) => {
+    const res = await fetch(url, {
+      method: 'PATCH',
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        ...mergeHeaders(extraHeaders),
+      },
+      body: JSON.stringify(body),
+      signal,
+    });
+    if (!res.ok) {
+      throw await responseError(res, path);
+    }
+    return res.json() as Promise<T>;
   });
-  if (!res.ok) {
-    throw await responseError(res, path);
-  }
-  return res.json() as Promise<T>;
 }
 
 export async function apiDelete<T = unknown>(
   path: string,
   extraHeaders?: Record<string, string>,
+  options?: { signal?: AbortSignal; timeoutMs?: number },
 ): Promise<T> {
-  const res = await fetch(`${API_BASE}${path}`, {
-    method: 'DELETE',
-    credentials: 'include',
-    headers: mergeHeaders(extraHeaders),
+  const url = `${API_BASE}${path}`;
+  return withRequestTimeout(path, options, async (signal) => {
+    const res = await fetch(url, {
+      method: 'DELETE',
+      credentials: 'include',
+      headers: mergeHeaders(extraHeaders),
+      signal,
+    });
+    if (!res.ok) {
+      throw await responseError(res, path);
+    }
+    return res.json() as Promise<T>;
   });
-  if (!res.ok) {
-    throw await responseError(res, path);
-  }
-  return res.json() as Promise<T>;
 }

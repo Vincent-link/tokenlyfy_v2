@@ -5,12 +5,15 @@ import asyncio
 import json
 import logging
 import os
+import time
 import uuid
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from typing import Any, Dict, List, Optional
+import httpx
 from hello_agents.infrastructure.http_client import http_post
 import hello_agents.api.diagnostics as diagnostics_module
+from hello_agents.api.i18n import t
 import hello_agents.api.trading_chat_ui as trading_chat_ui_module
 import hello_agents.wallet as wallet_module
 import hello_agents.wallet.portfolio_serializers as wallet_portfolio_serializers_module
@@ -38,7 +41,7 @@ def _derive_user_id_from_connections(
     if not addr:
         raise ValueError("empty address")
     if c.chain_id != wallet_module.ChainId.SOLANA:
-        raise ValueError("当前仅支持 Solana 钱包连接")
+        raise ValueError(t("error.solana_wallet_only"))
     return f"addr_sol_{addr}"
 
 
@@ -106,16 +109,38 @@ def _tokens_snapshot_from_agg(agg: Any) -> Dict[str, List[Dict[str, Any]]]:
 def _solana_rpc(method: str, params: List[Any]) -> Any:
     """Read Solana RPC data used by wallet activity enrichment."""
     rpc_url = os.getenv("SOLANA_RPC_URL") or "https://api.mainnet-beta.solana.com"
-    resp = http_post(
-        rpc_url,
-        json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params},
-        timeout=20,
-    )
-    resp.raise_for_status()
-    data = resp.json()
-    if data.get("error"):
-        raise RuntimeError(json.dumps(data["error"], ensure_ascii=False))
-    return data.get("result")
+    try:
+        retries = max(0, min(int(os.getenv("SOLANA_RPC_RETRIES", "2")), 4))
+    except ValueError:
+        retries = 2
+    attempts = retries + 1
+    last_exc: Optional[Exception] = None
+    for attempt in range(attempts):
+        try:
+            resp = http_post(
+                rpc_url,
+                json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params},
+                timeout=20,
+            )
+            if (resp.status_code == 429 or resp.status_code >= 500) and attempt + 1 < attempts:
+                time.sleep(0.25 * (2**attempt))
+                continue
+            resp.raise_for_status()
+            data = resp.json()
+            if not isinstance(data, dict):
+                raise RuntimeError("Invalid Solana RPC JSON payload")
+            if data.get("error"):
+                raise RuntimeError(json.dumps(data["error"], ensure_ascii=False))
+            return data.get("result")
+        except httpx.TransportError as exc:
+            last_exc = exc
+            if attempt + 1 < attempts:
+                time.sleep(0.25 * (2**attempt))
+                continue
+            raise
+    if last_exc is not None:
+        raise last_exc
+    raise RuntimeError("Solana RPC request failed")
 
 
 def _annotate_activity_sources(
@@ -149,17 +174,17 @@ def _annotate_activity_sources(
                 attribution = {"source": "noa_assisted"}
         if attribution:
             row["source"] = "noa_assisted"
-            row["source_label"] = "Noa 辅助"
+            row["source_label"] = t("activity.source.noa_assisted")
             continue
         deltas = row.get("asset_deltas") or []
         has_spend = any(float(delta.get("amount") or 0) < 0 for delta in deltas)
         has_receive = any(float(delta.get("amount") or 0) > 0 for delta in deltas)
         if has_receive and not has_spend and row.get("type") != "Swap":
             row["source"] = "imported"
-            row["source_label"] = "外部转入"
+            row["source_label"] = t("activity.source.imported")
         else:
             row["source"] = "external"
-            row["source_label"] = "外部操作"
+            row["source_label"] = t("activity.source.external")
 
 
 def _portfolio_token_rows(profile: Any) -> List[Dict[str, Any]]:

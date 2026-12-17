@@ -8,7 +8,11 @@ import time
 import threading
 from unittest.mock import MagicMock
 
-from hello_agents.agents.tool_use_agent import ToolUseAgent
+from hello_agents.agents.tool_use_agent import (
+    ToolResultClassifier,
+    ToolUseAgent,
+    _ToolResult,
+)
 from hello_agents.tools.registry import ToolRegistry
 
 
@@ -234,6 +238,167 @@ class TestToolUseAgent(unittest.TestCase):
     def test_negative_tool_call_budget_is_rejected(self):
         with self.assertRaises(ValueError):
             ToolUseAgent(MagicMock(), max_tool_calls=-1)
+
+    def test_gemini_does_not_echo_reasoning_content_and_registry_syncs_defaults(self):
+        from hello_agents.tools.base import Tool, ToolParameter
+
+        class _DemoTool(Tool):
+            def __init__(self):
+                super().__init__(name="demo_tool", description="demo")
+
+            def run(self, parameters):
+                return "ok"
+
+            def get_parameters(self):
+                return [
+                    ToolParameter(
+                        name="risk",
+                        type="string",
+                        description="risk level",
+                        required=False,
+                        default="balanced",
+                        enum=["low", "balanced", "high"],
+                    )
+                ]
+
+        reg = ToolRegistry()
+        reg.register_tool(_DemoTool(), auto_expand=False)
+        schema_prop = reg.get_tool_schemas_openai()[0]["function"]["parameters"]["properties"]["risk"]
+        self.assertIn("(默认: balanced)", schema_prop["description"])
+        self.assertEqual(schema_prop["enum"], ["low", "balanced", "high"])
+
+        llm = MagicMock()
+        llm.provider = "gemini"
+        llm.model = "gemini-3.8-flash"
+        llm.base_url = "https://generativelanguage.googleapis.com/v1beta/openai/"
+        first_msg = MagicMock()
+        first_msg.content = None
+        first_msg.reasoning_content = "internal-thought"
+        first_msg.tool_calls = [_make_tool_call("call_1", "demo_tool", '{"risk":"low"}')]
+        second_msg = MagicMock()
+        second_msg.content = "done"
+        second_msg.reasoning_content = ""
+        second_msg.tool_calls = []
+        llm.invoke_with_tools = MagicMock(side_effect=[first_msg, second_msg])
+
+        agent = ToolUseAgent(llm, tool_registry=reg, max_turns=3)
+        self.assertEqual(agent.run([{"role": "user", "content": "hi"}]), "done")
+        second_call_msgs = llm.invoke_with_tools.call_args_list[1][0][0]
+        assistant_msgs = [m for m in second_call_msgs if m.get("role") == "assistant"]
+        self.assertTrue(assistant_msgs)
+        self.assertNotIn("reasoning_content", assistant_msgs[0])
+
+    def test_arun_and_arun_stream_execute_async_and_cancel_cleanly(self):
+        import asyncio
+        from types import SimpleNamespace
+
+        reg = ToolRegistry()
+        reg.register_function("get_balance", "Get balance", lambda x: f"balance:{x}")
+
+        class AsyncFakeLLM:
+            provider = "gemini"
+            model = "gemini-3.8-flash"
+            base_url = "https://generativelanguage.googleapis.com/v1beta/openai/"
+
+            def __init__(self):
+                self.calls = []
+                self.turn = 0
+
+            async def ainvoke_with_tools(self, messages, **_kwargs):
+                self.calls.append(messages)
+                self.turn += 1
+                if self.turn == 1:
+                    return SimpleNamespace(
+                        content=None,
+                        reasoning_content="should-not-echo",
+                        tool_calls=[_make_tool_call("c1", "get_balance", '{"input":"sol"}')],
+                    )
+                return SimpleNamespace(content="async-done", reasoning_content="", tool_calls=[])
+
+            async def ainvoke_with_tools_stream(self, messages, *, on_content=None, **_kwargs):
+                resp = await self.ainvoke_with_tools(messages)
+                if resp.content and on_content:
+                    await on_content(resp.content)
+                return resp
+
+        async def _exercise():
+            llm1 = AsyncFakeLLM()
+            agent1 = ToolUseAgent(llm1, tool_registry=reg, max_turns=3)
+            out1 = await agent1.arun([{"role": "user", "content": "bal"}])
+            self.assertEqual(out1, "async-done")
+            self.assertNotIn("reasoning_content", llm1.calls[1][1])
+
+            llm2 = AsyncFakeLLM()
+            agent2 = ToolUseAgent(llm2, tool_registry=reg, max_turns=3)
+            tokens = []
+            out2 = await agent2.arun_stream(
+                [{"role": "user", "content": "bal"}],
+                on_token=tokens.append,
+            )
+            self.assertEqual(out2, "async-done")
+            self.assertEqual(tokens, ["async-done"])
+
+            # CancelledError propagates out cleanly.
+            class SlowAsyncLLM(AsyncFakeLLM):
+                async def ainvoke_with_tools(self, messages, **_kwargs):
+                    await asyncio.sleep(5)
+                    return SimpleNamespace(content="never", reasoning_content="", tool_calls=[])
+
+            slow_agent = ToolUseAgent(SlowAsyncLLM(), tool_registry=reg, max_turns=2)
+            task = asyncio.create_task(slow_agent.arun([{"role": "user", "content": "wait"}]))
+            await asyncio.sleep(0.01)
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+
+        asyncio.run(_exercise())
+
+    def test_tool_result_classifier_defaults_and_agent_override(self):
+        classifier = ToolResultClassifier()
+        self.assertEqual(classifier.classify(_ToolResult("x", "timeout"), "lookup"), "timeout")
+        self.assertEqual(classifier.classify("错误：失败", "lookup"), "error")
+        self.assertEqual(classifier.classify("error: bad input", "lookup"), "error")
+        self.assertEqual(classifier.classify('{"ok": false}', "lookup"), "error")
+        self.assertEqual(classifier.classify("无连接", "get_balance"), "error")
+        self.assertEqual(classifier.classify("[sol]: 未获取到余额", "get_balance"), "error")
+        self.assertEqual(classifier.classify("10 SOL", "get_balance"), "success")
+
+        reg = ToolRegistry()
+        reg.register_function("get_balance", "Get balance", lambda _x: "RETRY_LATER")
+
+        llm = MagicMock()
+        first = MagicMock()
+        first.content = None
+        first.reasoning_content = ""
+        first.tool_calls = [_make_tool_call("c1", "get_balance", '{"input":"sol"}')]
+        second = MagicMock()
+        second.content = "Recovered"
+        second.reasoning_content = ""
+        second.tool_calls = []
+        llm.invoke_with_tools = MagicMock(side_effect=[first, second])
+
+        # Default classifier treats "RETRY_LATER" as success; custom rule treats it as error.
+        default_agent = ToolUseAgent(llm, tool_registry=reg, required_tools={"get_balance"})
+        self.assertEqual(default_agent.run([{"role": "user", "content": "bal"}]), "Recovered")
+
+        llm.invoke_with_tools = MagicMock(side_effect=[first, second, second])
+        strict_classifier = ToolResultClassifier(
+            tool_rules={"get_balance": lambda out: "error" if "RETRY_LATER" in out else None}
+        )
+        strict_agent = ToolUseAgent(
+            llm,
+            tool_registry=reg,
+            required_tools={"get_balance"},
+            max_turns=2,
+            result_classifier=strict_classifier,
+        )
+        out = strict_agent.run([{"role": "user", "content": "bal"}])
+        self.assertEqual(strict_agent.last_protocol_error, "TOOL_EVIDENCE_UNAVAILABLE")
+        self.assertNotEqual(out, "Recovered")
+
+        # Empty tool_rules overrides get_balance special-casing cleanly
+        no_rules = ToolResultClassifier(tool_rules={})
+        self.assertEqual(no_rules.classify("无连接", "get_balance"), "success")
 
 
 if __name__ == "__main__":

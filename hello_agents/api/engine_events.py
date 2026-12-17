@@ -7,6 +7,8 @@ import math
 import re
 from typing import Any
 
+from .i18n import get_locale, normalize_locale, t
+
 
 TOOL_LABELS = {
     "get_balance": "钱包余额工具",
@@ -23,6 +25,25 @@ TERMINAL_TYPES = frozenset({"run_completed", "run_cancelled", "run_failed"})
 STATUS_LABELS = {
     "success": "查询完成", "error": "查询失败", "timeout": "查询超时",
     "cancelled": "已取消", "denied": "未获准执行",
+}
+
+
+def tool_label(tool_name: str | None, *, locale: str | None = None) -> str:
+    """Return localized display label for an allowlisted tool name."""
+    key = f"tool.{tool_name}" if tool_name in TOOL_LABELS else "tool.unknown"
+    return t(key, locale=locale)
+
+
+def status_label(status: str | None, *, locale: str | None = None) -> str:
+    """Return localized display label for a tool completion status."""
+    key = f"tool_status.{status}" if status in STATUS_LABELS else "tool_status.unconfirmed"
+    return t(key, locale=locale)
+
+
+_ALL_TOOL_PREFIXES: dict[str, str] = {
+    t(f"tool.{name}", locale=loc): name
+    for name in (*TOOL_LABELS.keys(), "unknown")
+    for loc in ("zh", "en")
 }
 
 
@@ -69,7 +90,12 @@ class PublicEngineTrace:
                     return None
                 clean["status"] = status
         elapsed = event.get("elapsed_ms")
-        if type(elapsed) in (int, float) and 0 <= elapsed <= 86400000 and math.isfinite(elapsed):
+        if (
+            isinstance(elapsed, (int, float))
+            and not isinstance(elapsed, bool)
+            and 0 <= elapsed <= 86400000
+            and math.isfinite(elapsed)
+        ):
             clean["elapsed_ms"] = round(elapsed)
         if len(self.events) >= self.limit:
             # Reserve the terminal outcome even if an adapter floods progress.
@@ -82,35 +108,48 @@ class PublicEngineTrace:
         self.events.append(clean)
         return clean
 
-    def summary_lines(self) -> list[str]:
+    def summary_lines(self, locale: str | None = None) -> list[str]:
+        loc = normalize_locale(locale) if locale is not None else get_locale()
         latest: dict[str, dict[str, Any]] = {}
         for event in self.events:
             if event["type"].startswith("tool_"):
                 latest[event["call_id"]] = event
         lines: list[str] = []
         for event in latest.values():
-            label = TOOL_LABELS.get(event["tool_name"], "受限工具")
-            status = STATUS_LABELS.get(event.get("status"), "结果尚未确认")
+            label = tool_label(event.get("tool_name"), locale=loc)
+            status = status_label(event.get("status"), locale=loc)
             elapsed = event.get("elapsed_ms")
-            suffix = f"（{elapsed / 1000:.1f} 秒）" if elapsed is not None else ""
+            if elapsed is not None:
+                suffix = (
+                    f" ({elapsed / 1000:.1f}s)"
+                    if loc == "en"
+                    else f"（{elapsed / 1000:.1f} 秒）"
+                )
+            else:
+                suffix = ""
             lines.append(f"{label} · {status}{suffix}")
         return lines
 
-    def merge_steps(self, steps: list[str]) -> list[str]:
+    def merge_steps(self, steps: list[str], locale: str | None = None) -> list[str]:
         """Replace legacy tool progress with outcomes, retain business stages."""
-        lines = self.summary_lines()
+        lines = self.summary_lines(locale=locale)
         if not lines:
             return list(steps)
-        prefixes = {line.split(" · ", 1)[0] for line in lines}
+
+        def _canonical_key(text: str) -> str:
+            prefix = text.split(" · ", 1)[0]
+            return _ALL_TOOL_PREFIXES.get(prefix, prefix)
+
+        keys = {_canonical_key(line) for line in lines}
         output: list[str] = []
         inserted: set[str] = set()
         for step in steps:
-            prefix = step.split(" · ", 1)[0]
-            if prefix in prefixes:
-                if prefix not in inserted:
-                    output.extend(line for line in lines if line.startswith(prefix + " · "))
-                    inserted.add(prefix)
+            key = _canonical_key(step)
+            if key in keys:
+                if key not in inserted:
+                    output.extend(line for line in lines if _canonical_key(line) == key)
+                    inserted.add(key)
             else:
                 output.append(step)
-        output.extend(line for line in lines if line.split(" · ", 1)[0] not in inserted)
+        output.extend(line for line in lines if _canonical_key(line) not in inserted)
         return output

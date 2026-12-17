@@ -444,6 +444,37 @@ def resolve_follow_up_actions(
     return text, suggestions, source
 
 
+async def aresolve_follow_up_actions(
+    *,
+    user_message: str,
+    assistant_reply_raw: str,
+    history: Optional[List[Dict[str, Any]]] = None,
+    use_llm: bool = True,
+) -> Tuple[str, List[Dict[str, Any]], str]:
+    """Native async variant of resolve_follow_up_actions."""
+    from ..follow_up_suggestions import plan_contextual_follow_up_actions
+
+    text = (assistant_reply_raw or "").strip()
+    text, embedded = extract_follow_up_actions_from_assistant_reply(
+        text, user_message=user_message, ensure=False
+    )
+
+    llm_result = await plan_contextual_follow_up_actions(
+        user_message=user_message,
+        assistant_reply=text,
+        history=history,
+        use_llm=use_llm,
+    )
+    suggestions = _filter_actionable(list(llm_result.get("suggestions") or []))
+    source = str(llm_result.get("source") or "empty")
+
+    if len(suggestions) < 2 and embedded:
+        suggestions = embedded
+        source = "embedded"
+
+    return text, suggestions, source
+
+
 def compute_trading_chat_ui(
     profile: Any,
     user_message: str,

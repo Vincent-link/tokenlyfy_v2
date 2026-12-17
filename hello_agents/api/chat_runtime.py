@@ -16,6 +16,8 @@ import uuid
 from dataclasses import dataclass
 from typing import Any, Dict, Optional
 
+from hello_agents.api.i18n import t
+
 
 def _bounded_env_int(name: str, default: int, minimum: int, maximum: int) -> int:
     try:
@@ -214,17 +216,17 @@ async def read_limited_json(request: Any, config: ChatRuntimeConfig) -> Dict[str
             declared_size = int(content_length)
         except ValueError as exc:
             raise ChatRequestProblem(
-                400, "INVALID_CONTENT_LENGTH", "请求长度信息无效"
+                400, "INVALID_CONTENT_LENGTH", t("error.invalid_content_length")
             ) from exc
         if declared_size < 0:
             raise ChatRequestProblem(
-                400, "INVALID_CONTENT_LENGTH", "请求长度信息无效"
+                400, "INVALID_CONTENT_LENGTH", t("error.invalid_content_length")
             )
         if declared_size > config.max_body_bytes:
             raise ChatRequestProblem(
                 413,
                 "CHAT_BODY_TOO_LARGE",
-                f"请求内容过长，最大允许 {config.max_body_bytes} 字节",
+                t("error.chat_body_too_large", max_bytes=config.max_body_bytes),
             )
 
     payload = bytearray()
@@ -236,33 +238,35 @@ async def read_limited_json(request: Any, config: ChatRuntimeConfig) -> Dict[str
                 raise ChatRequestProblem(
                     413,
                     "CHAT_BODY_TOO_LARGE",
-                    f"请求内容过长，最大允许 {config.max_body_bytes} 字节",
+                    t("error.chat_body_too_large", max_bytes=config.max_body_bytes),
                 )
             payload.extend(chunk)
     except ChatRequestProblem:
         raise
     except Exception as exc:
-        raise ChatRequestProblem(400, "INVALID_JSON", "请求正文无法读取") from exc
+        raise ChatRequestProblem(
+            400, "INVALID_JSON", t("error.invalid_json_unreadable")
+        ) from exc
 
     try:
         decoded = json.loads(bytes(payload))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise ChatRequestProblem(400, "INVALID_JSON", "请求正文必须是有效 JSON") from exc
+        raise ChatRequestProblem(400, "INVALID_JSON", t("error.invalid_json")) from exc
     if not isinstance(decoded, dict):
-        raise ChatRequestProblem(400, "INVALID_JSON", "请求正文必须是 JSON 对象")
+        raise ChatRequestProblem(400, "INVALID_JSON", t("error.invalid_json_object"))
     return decoded
 
 
 def required_message(body: Dict[str, Any], config: ChatRuntimeConfig) -> str:
     raw = body.get("message")
     if not isinstance(raw, str) or not raw.strip():
-        raise ChatRequestProblem(400, "MESSAGE_REQUIRED", "缺少 message")
+        raise ChatRequestProblem(400, "MESSAGE_REQUIRED", t("error.message_required"))
     message = raw.strip()
     if len(message.encode("utf-8")) > config.max_message_bytes:
         raise ChatRequestProblem(
             413,
             "CHAT_MESSAGE_TOO_LONG",
-            f"消息过长，最大允许 {config.max_message_bytes} 字节",
+            t("error.chat_message_too_long", max_bytes=config.max_message_bytes),
         )
     return message
 
@@ -272,11 +276,19 @@ def optional_text(body: Dict[str, Any], field: str, *, max_bytes: int = 512) -> 
     if raw is None or raw == "":
         return ""
     if not isinstance(raw, str):
-        raise ChatRequestProblem(400, "INVALID_FIELD", f"{field} 必须是字符串")
+        raise ChatRequestProblem(
+            400, "INVALID_FIELD", t("error.field_must_be_string", field=field)
+        )
     value = raw.strip()
     if len(value.encode("utf-8")) > max_bytes:
-        raise ChatRequestProblem(400, "INVALID_FIELD", f"{field} 过长")
+        raise ChatRequestProblem(
+            400, "INVALID_FIELD", t("error.field_too_long", field=field)
+        )
     return value
+
+
+class TurnLockUnavailableError(RuntimeError):
+    """Raised when the distributed session turn lock backend fails."""
 
 
 class SessionTurnRegistry:
@@ -303,6 +315,12 @@ class SessionTurnRegistry:
         with self._lock:
             if self._active.get(session_id) == token:
                 self._active.pop(session_id, None)
+
+    async def acquire_async(self, session_id: str) -> Optional[str]:
+        return self.acquire(session_id)
+
+    async def release_async(self, session_id: str, token: str) -> None:
+        self.release(session_id, token)
 
     async def aclose(self) -> None:
         return None
@@ -331,10 +349,30 @@ return 0
         )
         self._release_script = self._redis.register_script(self._RELEASE_SCRIPT)
         self._redis.ping()
+        self._async_loop: asyncio.AbstractEventLoop | None = None
+        self._async_redis: Any = None
+        self._async_release_script: Any = None
 
     @staticmethod
     def _key(session_id: str) -> str:
         return f"noa:chat-turn:{session_id}"
+
+    def _get_async_clients(self) -> tuple[Any, Any]:
+        import redis.asyncio as redis_async
+
+        loop = asyncio.get_running_loop()
+        if self._async_redis is None or self._async_loop is not loop:
+            self._async_redis = redis_async.Redis.from_url(
+                self._redis_url,
+                decode_responses=True,
+                socket_connect_timeout=1,
+                socket_timeout=1,
+            )
+            self._async_release_script = self._async_redis.register_script(
+                self._RELEASE_SCRIPT
+            )
+            self._async_loop = loop
+        return self._async_redis, self._async_release_script
 
     def acquire(self, session_id: str) -> Optional[str]:
         token = uuid.uuid4().hex
@@ -346,8 +384,8 @@ return 0
                 ex=self._ttl_seconds,
             )
             return token if acquired else None
-        except Exception:
-            return None
+        except Exception as exc:
+            raise TurnLockUnavailableError("chat turn lock backend unavailable") from exc
 
     def release(self, session_id: str, token: str) -> None:
         try:
@@ -355,11 +393,65 @@ return 0
         except Exception:
             pass
 
-    async def aclose(self) -> None:
+    async def acquire_async(self, session_id: str) -> Optional[str]:
+        if not getattr(self, "_redis_url", None):
+            return await asyncio.to_thread(self.acquire, session_id)
+        token = uuid.uuid4().hex
         try:
-            self._redis.close()
+            client, _ = self._get_async_clients()
+            acquired = await client.set(
+                self._key(session_id),
+                token,
+                nx=True,
+                ex=self._ttl_seconds,
+            )
+            return token if acquired else None
+        except Exception as exc:
+            raise TurnLockUnavailableError("chat turn lock backend unavailable") from exc
+
+    async def release_async(self, session_id: str, token: str) -> None:
+        if not getattr(self, "_redis_url", None):
+            await asyncio.to_thread(self.release, session_id, token)
+            return
+        try:
+            _, script = self._get_async_clients()
+            await script(keys=[self._key(session_id)], args=[token])
         except Exception:
             pass
+
+    async def aclose(self) -> None:
+        async_client = getattr(self, "_async_redis", None)
+        if async_client is not None:
+            try:
+                await async_client.aclose()
+            except Exception:
+                pass
+            self._async_redis = None
+            self._async_release_script = None
+            self._async_loop = None
+        sync_client = getattr(self, "_redis", None)
+        if sync_client is not None:
+            try:
+                sync_client.close()
+            except Exception:
+                pass
+
+
+async def acquire_turn_lock(registry: Any, session_id: str) -> Optional[str]:
+    """Acquire a session turn lock without blocking the event loop when async is supported."""
+    acquire_async = getattr(registry, "acquire_async", None)
+    if callable(acquire_async):
+        return await acquire_async(session_id)
+    return await asyncio.to_thread(registry.acquire, session_id)
+
+
+async def release_turn_lock(registry: Any, session_id: str, token: str) -> None:
+    """Release a session turn lock without blocking the event loop when async is supported."""
+    release_async = getattr(registry, "release_async", None)
+    if callable(release_async):
+        await release_async(session_id, token)
+        return
+    await asyncio.to_thread(registry.release, session_id, token)
 
 
 def create_session_turn_registry(
@@ -419,10 +511,10 @@ def public_chat_error(exc: BaseException) -> Dict[str, Any]:
         return {
             "type": "error",
             "code": "CHAT_TIMEOUT",
-            "error": "请求处理超时，请稍后重试",
+            "error": t("error.chat_timeout"),
         }
     return {
         "type": "error",
         "code": "CHAT_SERVICE_UNAVAILABLE",
-        "error": "对话服务暂时不可用，请稍后重试",
+        "error": t("error.chat_service_unavailable"),
     }

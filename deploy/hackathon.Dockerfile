@@ -9,6 +9,7 @@ COPY frontend/ ./
 # Same-origin API calls; land directly on the CoinGecko Long-Tail Execution Guard.
 ENV VITE_API_URL=""
 ENV VITE_DEFAULT_ROUTE="execution-guard"
+ENV VITE_ENABLE_EXECUTION_AUDIT="1"
 RUN npm run build
 
 FROM python:3.12-slim AS runtime
@@ -23,6 +24,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     SOLANA_SUBMIT_ENABLED=0 \
     SOLANA_RECONCILE_ENABLED=0 \
     PRICE_ALERT_MONITOR_ENABLED=0 \
+    EXECUTION_AUDIT_ENABLED=1 \
     TRADING_DEV_AUTH_BYPASS_SIGNATURE=0 \
     SERVE_STATIC_FRONTEND_DIR=/app/static_frontend \
     USER_PROFILE_DB_PATH=/tmp/noa_demo_profiles.db \

@@ -25,6 +25,8 @@ def isolate_selector_environment(monkeypatch):
         "FOLLOW_UP_LLM_TIMEOUT_SECONDS",
         "DASHSCOPE_API_KEY",
         "DEEPSEEK_API_KEY",
+        "GOOGLE_API_KEY",
+        "GEMINI_API_KEY",
     ):
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setenv("FOLLOW_UP_LLM_ENABLED", "1")
@@ -1047,3 +1049,378 @@ def test_foreground_budget_limits_optional_selector_without_losing_contextual_ac
     assert result["suggestions"]
     assert calls["client"]["timeout"] == 0.01
     assert calls["closed"]
+
+
+def test_gemini_selector_inherits_url_keys_handles_empty_env_and_omits_temperature(monkeypatch):
+    monkeypatch.setenv("LLM_BASE_URL", "https://generativelanguage.googleapis.com/v1beta/openai/")
+    monkeypatch.setenv("LLM_API_KEY", "main-gemini-key")
+    # Compose injects empty string when FOLLOW_UP_LLM_BASE_URL is unset in .env.
+    monkeypatch.setenv("FOLLOW_UP_LLM_BASE_URL", "")
+    monkeypatch.delenv("FOLLOW_UP_LLM_MODEL_ID", raising=False)
+
+    cfg = module._selector_config()
+    assert cfg is not None
+    assert cfg["base_url"] == "https://generativelanguage.googleapis.com/v1beta/openai/"
+    assert cfg["api_key"] == "main-gemini-key"
+    assert cfg["model"] == "gemini-3.5-flash-lite"
+
+    monkeypatch.setenv("GEMINI_API_KEY", "gemini-key")
+    assert module._selector_config()["api_key"] == "gemini-key"
+    monkeypatch.setenv("GOOGLE_API_KEY", "google-key")
+    assert module._selector_config()["api_key"] == "google-key"
+
+    calls = mock_provider(monkeypatch)
+    result = asyncio.run(module.plan_contextual_follow_up_actions(**scenario()))
+    assert result["reason"] == "selected"
+    assert "temperature" not in calls["request"]
+    assert "extra_body" not in calls["request"]
+
+
+def test_selector_client_pool_reuses_and_closes_clients():
+    async def _exercise():
+        await module.aclose_selector_clients()
+        c1 = module._get_pooled_selector_client("k1", "https://generativelanguage.googleapis.com/v1beta/openai/")
+        c2 = module._get_pooled_selector_client("k1", "https://generativelanguage.googleapis.com/v1beta/openai/")
+        assert c1 is c2
+        await module.aclose_selector_clients()
+        c3 = module._get_pooled_selector_client("k1", "https://generativelanguage.googleapis.com/v1beta/openai/")
+        assert c3 is not c1
+        await module.aclose_selector_clients()
+
+    asyncio.run(_exercise())
+
+
+def test_gemini_selector_json_schema_reasoning_effort_fences_and_async_bridge(monkeypatch):
+    from hello_agents.api.chat_ui.action_parser import aresolve_follow_up_actions
+    from hello_agents.observability.metrics import METRICS
+
+    monkeypatch.setenv("LLM_BASE_URL", "https://generativelanguage.googleapis.com/v1beta/openai/")
+    monkeypatch.setenv("LLM_API_KEY", "main-gemini-key")
+    monkeypatch.setenv("FOLLOW_UP_LLM_MODEL_ID", "gemini-3.8-flash")
+
+    calls = mock_provider(
+        monkeypatch,
+        build_response=lambda prompt: "```json\n"
+        + json.dumps({"action_ids": [prompt["candidates"][0]["id"]]})
+        + "\n```",
+    )
+    # Also verify aresolve_follow_up_actions and generate_contextual_follow_up_actions inside running loop.
+    async def _inside_loop():
+        res = await module.plan_contextual_follow_up_actions(**scenario())
+        assert res["reason"] == "selected"
+        req = calls["request"]
+        assert req["response_format"]["type"] == "json_schema"
+        assert req["response_format"]["json_schema"]["strict"] is True
+        assert req["reasoning_effort"] == "low"
+        assert req["max_tokens"] >= 1024
+        assert "temperature" not in req
+
+        _txt, actions, src = await aresolve_follow_up_actions(
+            user_message=scenario()["user_message"],
+            assistant_reply_raw=scenario()["assistant_reply"],
+        )
+        assert actions and src == "gemini_flash"
+
+        sync_res = module.generate_contextual_follow_up_actions(**scenario())
+        assert sync_res["reason"] == "selected"
+
+    asyncio.run(_inside_loop())
+    assert 'noa_llm_calls_total{provider="gemini",model="gemini-3.8-flash",status="ok",finish_reason="stop"}' in METRICS.render_prometheus()
+
+
+@pytest.mark.parametrize("snapshot", [
+    None,
+    {},
+    {"solana:9UWXtest": [{"kind": "native", "symbol": "SOL", "amount_human": "0", "decimals": 9, "mint": None}]},
+])
+def test_empty_wallet_portfolio_followups_guide_deposit_fees_and_discovery(snapshot):
+    empty_profile = None if snapshot is None else SimpleNamespace(wallet_tokens_snapshot=snapshot)
+    args = semantic_scenario(show_portfolio=True, focus_symbols=[], focus_mints=[], follow_up_topics=["balance"])
+    args.update(intent_name="balance_query", profile=empty_profile)
+    pool = semantic_pool(args)
+    assert [a["id"] for a in pool] == [
+        "deposit_sol",
+        "wallet_first_deposit_fees",
+        "wallet_deposit_guide",
+        "open_discover",
+    ]
+    assert pool[0]["kind"] == "deposit"
+    assert "SOL / USDC" in pool[0]["label"]
+    assert "Solana 首次充值建议准备多少 SOL 付网络费？" in pool[1]["label"]
+    assert "Solana 首次充值建议准备多少 SOL 付网络费？" in pool[1]["message"]
+    assert pool[3]["kind"] == "navigate" and pool[3]["target"] == "discover"
+    assert not any(
+        a["id"] in {"wallet_concentration", "wallet_pnl_coverage", "wallet_fee_reserve", "wallet_unpriced"}
+        for a in pool
+    )
+    result = asyncio.run(module.plan_contextual_follow_up_actions(**args, use_llm=False))
+    assert [a["id"] for a in result["suggestions"]] == [
+        "deposit_sol",
+        "wallet_first_deposit_fees",
+        "wallet_deposit_guide",
+        "open_discover",
+    ]
+
+
+def test_empty_wallet_non_card_portfolio_query_still_offers_onboarding_without_holdings_assumptions():
+    empty_profile = SimpleNamespace(wallet_tokens_snapshot={})
+    args = semantic_scenario(
+        show_portfolio=False, focus_symbols=[], focus_mints=[], follow_up_topics=["pnl", "concentration"],
+    )
+    args.update(intent_name="portfolio_analysis", profile=empty_profile)
+    pool = semantic_pool(args)
+    ids = [a["id"] for a in pool]
+    assert "deposit_sol" in ids
+    assert "wallet_first_deposit_fees" in ids
+    assert "open_discover" in ids
+    assert "portfolio" in ids
+    assert not any(a["id"].startswith(("wallet_concentration", "concentration_method", "pnl_")) for a in pool)
+
+
+@pytest.mark.parametrize("holding,expected_third,expected_target", [
+    (
+        {"kind": "native", "symbol": "SOL", "amount_human": "0.5", "usd_estimate": "75.0"},
+        "wallet_staking_check",
+        "USDC",
+    ),
+    (
+        {"kind": "token", "symbol": "USDC", "mint": CORE_MINT_BY_SYMBOL["USDC"], "amount_human": "50"},
+        "wallet_recent_activity",
+        "SOL",
+    ),
+    (
+        {"kind": "token", "symbol": "PUMP", "mint": PUMP, "amount_human": "1200"},
+        "wallet_recent_activity",
+        "USDC",
+    ),
+])
+def test_single_token_wallet_portfolio_avoids_concentration_and_suggests_quote_fee_discovery(
+    holding, expected_third, expected_target,
+):
+    single_profile = SimpleNamespace(wallet_tokens_snapshot={"solana:9UWXtest": [holding]})
+    args = semantic_scenario(
+        show_portfolio=True,
+        focus_symbols=[],
+        focus_mints=[],
+        follow_up_topics=["balance", "concentration", "pnl"],
+    )
+    args.update(intent_name="balance_query", profile=single_profile)
+    pool = semantic_pool(args)
+    expected_mint = holding.get("mint") or SOL
+    assert [a["id"] for a in pool] == [
+        f"wallet_swap_quote_preview:{expected_mint}",
+        "wallet_fee_reserve",
+        expected_third,
+        "open_discover",
+    ]
+    assert expected_target in pool[0]["label"]
+    assert pool[0]["selected_assets"] == [{"chain": "solana", "symbol": holding["symbol"], "mint": expected_mint}]
+    assert not any("concentration" in a["id"] or "过于集中" in a["label"] for a in pool)
+    result = asyncio.run(module.plan_contextual_follow_up_actions(**args, use_llm=False))
+    assert [a["id"] for a in result["suggestions"]] == [a["id"] for a in pool]
+
+
+@pytest.mark.parametrize("holdings,expected_tier,expected_count,expected_sol", [
+    ([], "empty", 0, False),
+    ([{"kind": "native", "symbol": "SOL", "amount_human": "0"}], "empty", 0, False),
+    ([{"kind": "native", "symbol": "SOL", "amount_human": "0.25", "usd_estimate": "40"}], "single_token", 1, True),
+    ([{"kind": "token", "symbol": "PUMP", "mint": PUMP, "amount_human": "282.277038"}], "single_token", 1, False),
+    (
+        [
+            {"kind": "native", "symbol": "SOL", "amount_human": "0.25", "usd_estimate": "40"},
+            {"kind": "token", "symbol": "PUMP", "mint": PUMP, "amount_human": "282.277038", "usd_estimate": "1.24"},
+        ],
+        "multi_token",
+        2,
+        True,
+    ),
+])
+def test_selector_prompt_context_includes_sanitized_wallet_state_only(
+    monkeypatch, holdings, expected_tier, expected_count, expected_sol,
+):
+    calls = mock_provider(monkeypatch, lambda p: {"action_ids": [p["candidates"][0]["id"]], "dismissed_ids": []})
+    prof = SimpleNamespace(
+        user_id="addr_sol_9UWXsecretAddressForTest",
+        notes="secret-note-must-not-leak",
+        wallet_connections=[{"chain_id": "solana", "address": "9UWXsecretAddressForTest"}],
+        wallet_tokens_snapshot={"solana:9UWXsecretAddressForTest": holdings},
+    )
+    args = semantic_scenario(show_portfolio=True, focus_symbols=[], focus_mints=[], follow_up_topics=["balance"])
+    args.update(intent_name="balance_query", profile=prof, history=[])
+    asyncio.run(module.plan_contextual_follow_up_actions(**args))
+    context = calls["context"]
+    assert context["wallet_state"] == {
+        "holding_count": expected_count,
+        "wallet_tier": expected_tier,
+        "has_sol": expected_sol,
+    }
+    raw_prompt = calls["request"]["messages"][-1]["content"]
+    assert "9UWXsecretAddressForTest" not in raw_prompt
+    assert "secret-note-must-not-leak" not in raw_prompt
+    assert "0.25" not in raw_prompt
+    assert "282.277038" not in raw_prompt
+    assert "wallet_tier" in calls["request"]["messages"][0]["content"]
+    assert "single_token" in calls["request"]["messages"][0]["content"]
+
+
+def test_unverified_truncated_symbol_holdings_preserve_accurate_tier_and_avoid_crash():
+    nameless_only = SimpleNamespace(
+        wallet_tokens_snapshot={
+            "solana:9UWXtest": [
+                {"kind": "token", "symbol": "7xKXtg2C…", "mint": PUMP, "amount_human": "1000"},
+            ]
+        }
+    )
+    assert module._sanitized_wallet_state(nameless_only) == {
+        "holding_count": 1,
+        "wallet_tier": "single_token",
+        "has_sol": False,
+    }
+    single_args = semantic_scenario(show_portfolio=True, focus_symbols=[], focus_mints=[], follow_up_topics=["balance"])
+    single_args.update(intent_name="balance_query", profile=nameless_only)
+    single_pool = semantic_pool(single_args)
+    assert [a["id"] for a in single_pool] == [
+        "wallet_fee_reserve",
+        "wallet_recent_activity",
+        "wallet_unpriced",
+        "open_discover",
+    ]
+    assert not any(a["id"] == "deposit_sol" for a in single_pool)
+
+    sol_plus_nameless = SimpleNamespace(
+        wallet_tokens_snapshot={
+            "solana:9UWXtest": [
+                {"kind": "native", "symbol": "SOL", "amount_human": "0.5", "usd_estimate": "75"},
+                {"kind": "token", "symbol": "7xKXtg2C…", "mint": PUMP, "amount_human": "1000"},
+            ]
+        }
+    )
+    assert module._sanitized_wallet_state(sol_plus_nameless) == {
+        "holding_count": 2,
+        "wallet_tier": "multi_token",
+        "has_sol": True,
+    }
+    multi_args = semantic_scenario(show_portfolio=True, focus_symbols=[], focus_mints=[], follow_up_topics=["balance"])
+    multi_args.update(intent_name="balance_query", profile=sol_plus_nameless)
+    multi_pool = semantic_pool(multi_args)
+    assert [a["id"] for a in multi_pool] == [
+        "wallet_concentration",
+        "wallet_pnl_coverage",
+        "wallet_recent_activity",
+        "wallet_fee_reserve",
+        "wallet_unpriced",
+    ]
+
+
+def test_empty_wallet_core_balance_query_offers_onboarding_while_unknown_symbol_does_not():
+    empty_profile = SimpleNamespace(wallet_tokens_snapshot={})
+    sol_balance_args = semantic_scenario(
+        show_portfolio=False, focus_symbols=["SOL"], focus_mints=[], follow_up_topics=["balance"],
+    )
+    sol_balance_args.update(intent_name="balance_query", profile=empty_profile)
+    sol_ids = [a["id"] for a in semantic_pool(sol_balance_args)]
+    assert sol_ids == [
+        "deposit_sol",
+        "wallet_first_deposit_fees",
+        "wallet_deposit_guide",
+        "open_discover",
+        "portfolio",
+    ]
+
+    unknown_args = semantic_scenario(
+        show_portfolio=False, focus_symbols=["UNKNOWN"], focus_mints=[], follow_up_topics=["balance"],
+    )
+    unknown_args.update(intent_name="balance_query", profile=empty_profile)
+    assert [a["id"] for a in semantic_pool(unknown_args)] == ["portfolio"]
+
+
+def test_multi_token_portfolio_card_with_pnl_and_concentration_topics_does_not_leak_token_methods():
+    args = semantic_scenario(
+        show_portfolio=True,
+        focus_symbols=[],
+        focus_mints=[],
+        follow_up_topics=["pnl", "concentration"],
+    )
+    args["intent_name"] = "portfolio_analysis"
+    pool = semantic_pool(args)
+    assert [a["id"] for a in pool] == [
+        "wallet_concentration",
+        "wallet_pnl_coverage",
+        "wallet_recent_activity",
+        "wallet_fee_reserve",
+        "wallet_unpriced",
+    ]
+
+
+def test_single_token_non_card_portfolio_analysis_avoids_concentration_and_keeps_quote_preview():
+    single_sol = SimpleNamespace(
+        wallet_tokens_snapshot={
+            "solana:9UWXtest": [{"kind": "native", "symbol": "SOL", "amount_human": "0.5", "usd_estimate": "75"}],
+        }
+    )
+    args = semantic_scenario(
+        show_portfolio=False,
+        focus_symbols=[],
+        focus_mints=[],
+        follow_up_topics=["concentration", "pnl"],
+    )
+    args.update(intent_name="portfolio_analysis", profile=single_sol)
+    pool = semantic_pool(args)
+    assert [a["id"] for a in pool] == [
+        f"wallet_swap_quote_preview:{SOL}",
+        "wallet_fee_reserve",
+        "wallet_staking_check",
+        "open_discover",
+        "portfolio",
+    ]
+    assert not any("concentration" in a["id"] for a in pool)
+
+
+def test_selector_source_reports_gemini_flash_for_gemini_provider(monkeypatch):
+    monkeypatch.setenv("LLM_BASE_URL", "https://generativelanguage.googleapis.com/v1beta/openai/")
+    monkeypatch.setenv("GEMINI_API_KEY", "AQ.Ab8_synthetic_gemini_key_value_123456")
+
+    class _FakeResp:
+        def __init__(self, content: str):
+            self.choices = [
+                SimpleNamespace(
+                    finish_reason="stop",
+                    message=SimpleNamespace(content=content),
+                )
+            ]
+            self.usage = SimpleNamespace(prompt_tokens=10, completion_tokens=5, total_tokens=15)
+
+    class _FakeClient:
+        def __init__(self):
+            class _Completions:
+                @staticmethod
+                async def create(**kwargs):
+                    payload = json.loads(kwargs["messages"][-1]["content"])
+                    return _FakeResp(
+                        json.dumps({"action_ids": [payload["candidates"][0]["id"]]})
+                    )
+
+            self.chat = SimpleNamespace(completions=_Completions())
+
+        async def close(self):
+            return None
+
+    monkeypatch.setattr(module, "_get_pooled_selector_client", lambda *_a, **_k: _FakeClient())
+    result = asyncio.run(
+        module.plan_contextual_follow_up_actions(
+            **{
+                "user_message": "看看我钱包里 SOL 够不够网络费",
+                "assistant_reply": "SOL 余额可以覆盖单次基础网络费。",
+                "intent_name": "balance_query",
+                "profile": SimpleNamespace(
+                    wallet_tokens_snapshot={
+                        "solana": [{"symbol": "SOL", "mint": SOL, "amount_human": "1.2", "usd_estimate": 150}]
+                    }
+                ),
+                "asset_refs": [],
+                "history": [],
+            }
+        )
+    )
+    assert result["source"] == "gemini_flash"
+    assert result["model"] == "gemini-3.5-flash-lite"

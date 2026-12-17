@@ -1,4 +1,9 @@
 import { apiGet, apiPost } from './client';
+import type {
+  CostBasisSaveRequest,
+  PortfolioResponse as GeneratedPortfolioResponse,
+  WalletActivitiesResponse as GeneratedWalletActivitiesResponse,
+} from '../types/api.generated';
 
 export type WalletSyncStatus = 'fresh' | 'cached' | 'partial' | 'error' | 'empty';
 
@@ -35,21 +40,19 @@ export interface PortfolioPositionRow {
   can_withdraw?: boolean;
 }
 
-export interface WalletPortfolioResponse {
+export interface WalletPortfolioResponse
+  extends Partial<
+    Omit<
+      GeneratedPortfolioResponse,
+      'ok' | 'connections' | 'by_chain_tokens' | 'by_chain_positions' | 'sync_status' | 'coverage'
+    >
+  > {
   ok: boolean;
-  user_id?: string;
   connections?: { chain_id: string; address: string }[];
-  summary?: string;
-  by_chain?: Record<string, string>;
   /** 与 by_chain 同 key，代币行（名称、logo 等） */
   by_chain_tokens?: Record<string, PortfolioTokenRow[]>;
   /** 与 by_chain 同 key，值为仓位列表 */
   by_chain_positions?: Record<string, PortfolioPositionRow[]>;
-  errors?: string[];
-  synced_at?: string | null;
-  /** Snapshot timestamp. Unlike request time, this tells users how old the displayed data is. */
-  as_of?: string | null;
-  from_cache?: boolean;
   sync_status?: WalletSyncStatus;
   coverage?: {
     connection_count: number;
@@ -165,10 +168,11 @@ export interface PortfolioAnalytics {
   tokens: PortfolioTokenAnalytics[];
 }
 
-export interface WalletActivitiesResponse {
+export interface WalletActivitiesResponse
+  extends Partial<
+    Omit<GeneratedWalletActivitiesResponse, 'ok' | 'activities' | 'analytics' | 'sync_status'>
+  > {
   ok: boolean;
-  user_id?: string;
-  address?: string | null;
   activities?: WalletActivityRow[];
   analytics?: PortfolioAnalytics;
   sync?: {
@@ -181,8 +185,6 @@ export interface WalletActivitiesResponse {
     last_error?: string | null;
   };
   sync_warning?: string;
-  from_cache?: boolean;
-  as_of?: string | null;
   sync_status?: WalletSyncStatus;
   error?: string;
 }
@@ -215,10 +217,16 @@ export interface CostBasisItem {
   note: string;
 }
 
-export function getCostBasisItems() {
-  return apiGet<{ ok: boolean; items: CostBasisItem[] }>('/wallet/cost-basis');
+export function getCostBasisItems(signal?: AbortSignal) {
+  return apiGet<{ ok: boolean; items: CostBasisItem[] }>(
+    '/wallet/cost-basis',
+    undefined,
+    undefined,
+    { signal },
+  );
 }
 
 export function saveCostBasis(item: { signature: string; mint: string; cost_usd: string | null; note: string }) {
-  return apiPost<{ ok: boolean }>('/wallet/cost-basis', item);
+  const payload: CostBasisSaveRequest = item;
+  return apiPost<{ ok: boolean }>('/wallet/cost-basis', payload);
 }

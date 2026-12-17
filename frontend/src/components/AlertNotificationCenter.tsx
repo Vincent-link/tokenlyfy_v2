@@ -11,9 +11,12 @@ import {
   useMarkAllNotificationsReadMutation,
   useMarkNotificationReadMutation,
 } from '../hooks/queries/usePriceAlertsQuery';
+import { formatNumberLocale } from '../i18n';
+import { useI18n } from '../i18n/I18nContext';
 import styles from './AlertNotificationCenter.module.css';
 
 export function AlertNotificationCenter() {
+  const { locale, pick } = useI18n();
   const { isLoggedIn } = useAuthContext();
   const navigate = useNavigate();
   const [open, setOpen] = useState(false);
@@ -65,7 +68,10 @@ export function AlertNotificationCenter() {
       <button
         type="button"
         className={styles.trigger}
-        aria-label={`价格提醒${unread ? `，${unread} 条未读` : ''}`}
+        aria-label={pick(
+          `价格提醒${unread ? `，${unread} 条未读` : ''}`,
+          `Price alerts${unread ? `, ${unread} unread` : ''}`,
+        )}
         onClick={() => {
           setOpen((value) => !value);
           void refetch();
@@ -77,41 +83,58 @@ export function AlertNotificationCenter() {
         {unread > 0 && <span className={styles.badge}>{unread > 9 ? '9+' : unread}</span>}
       </button>
       {open && (
-        <section className={styles.panel} aria-label="价格提醒通知">
+        <section className={styles.panel} aria-label={pick('价格提醒通知', 'Price alert notifications')}>
           <header>
-            <div><strong>站内通知</strong><span>{unread} 条未读</span></div>
-            {unread > 0 && <button type="button" onClick={() => void markAllRead()}>全部已读</button>}
+            <div>
+              <strong>{pick('站内通知', 'Notifications')}</strong>
+              <span>{pick(`${unread} 条未读`, `${unread} unread`)}</span>
+            </div>
+            {unread > 0 && (
+              <button type="button" onClick={() => void markAllRead()}>
+                {pick('全部已读', 'Mark all read')}
+              </button>
+            )}
           </header>
           <button
             type="button"
             className={styles.pushBtn}
-            onClick={() => void enablePriceAlertPush()
-              .then(() => setFeedback('浏览器后台通知已开启'))
-              .catch((error) => setFeedback(String(error)))}
+            onClick={() =>
+              void enablePriceAlertPush()
+                .then(() =>
+                  setFeedback(
+                    pick('浏览器后台通知已开启', 'Browser push notifications enabled'),
+                  ),
+                )
+                .catch((error) => setFeedback(String(error)))
+            }
           >
-            开启浏览器通知
+            {pick('开启浏览器通知', 'Enable browser notifications')}
           </button>
           {feedback && <small className={styles.feedback}>{feedback}</small>}
           <div className={styles.list}>
-            {items.length === 0 ? <p>还没有触发的提醒。</p> : items.map((item) => (
-              <button
-                type="button"
-                key={item.id}
-                className={`${styles.item}${item.read_at ? '' : ` ${styles.unread}`}`}
-                onClick={() => void openItem(item)}
-              >
-                <strong>{item.title}</strong>
-                <span>{item.body}</span>
-                <time>{new Date(item.created_at).toLocaleString()}</time>
-              </button>
-            ))}
+            {items.length === 0 ? (
+              <p>{pick('还没有触发的提醒。', 'No triggered alerts yet.')}</p>
+            ) : (
+              items.map((item) => (
+                <button
+                  type="button"
+                  key={item.id}
+                  className={`${styles.item}${item.read_at ? '' : ` ${styles.unread}`}`}
+                  onClick={() => void openItem(item)}
+                >
+                  <strong>{item.title}</strong>
+                  <span>{item.body}</span>
+                  <time>{new Date(item.created_at).toLocaleString(formatNumberLocale(locale))}</time>
+                </button>
+              ))
+            )}
           </div>
           <button
             type="button"
             className={styles.viewAllBtn}
             onClick={() => { setOpen(false); navigate('/alerts'); }}
           >
-            查看全部提醒与策略
+            {pick('查看全部提醒与策略', 'View all alerts & rules')}
           </button>
         </section>
       )}

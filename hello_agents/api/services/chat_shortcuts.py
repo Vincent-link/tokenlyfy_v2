@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 import asyncio
+import json
+import re
 from .chat_types import CancelCheck, ChatResult, EmitEvent, StatusSink
 from hello_agents.api.trading_storage import TradingStorage
 from hello_agents.models.profile import UserProfile
 from hello_agents.trading.intent import IntentResult
+from hello_agents.api.i18n import t
 from hello_agents.api.memory_service import MemoryService
-import json
 from typing import Any, Dict, List, Optional
 import hello_agents.api.chat_semantics as chat_semantics_module
 import hello_agents.api.follow_up_suggestions as follow_up_suggestions_module
@@ -40,8 +42,8 @@ async def handle_memory_command(
         session_id=session_id,
     )
     if memory_command.get("handled"):
-        await status("正在安全更新你的长期记忆")
-        reply = str(memory_command.get("reply") or "记忆操作已完成。")
+        await status(t("status.memory_updating"))
+        reply = str(memory_command.get("reply") or t("chat.memory_done_fallback"))
         if cancel_check and cancel_check():
             raise asyncio.CancelledError()
         await emit("answer_delta", delta=reply)
@@ -82,6 +84,53 @@ async def handle_memory_command(
         }
 
 
+def resolve_concept_intent_fallback(message: str, intent: IntentResult) -> IntentResult:
+    """Re-route misclassified non-protocol questions out of closed-book concept mode."""
+
+    if intent.intent != trading_intent_module.INTENT_CONCEPT:
+        return intent
+    if trading_intent_module._is_multi_asset_comparison(message):
+        return IntentResult(
+            intent=trading_intent_module.INTENT_RISK,
+            complexity="complex",
+            use_reasoning=True,
+            confidence=intent.confidence,
+            reason="代币对比与风险分析",
+            source=intent.source,
+            semantics=intent.semantics,
+        )
+    if (
+        trading_intent_module.is_read_only_request(message)
+        and re.search(
+            r"双向|往返|round[ -]?trip|执行成本|比较|对比|compare|候选|热门|筛选|discover",
+            message or "",
+            re.I,
+        )
+    ):
+        return IntentResult(
+            intent=trading_intent_module.INTENT_GENERAL,
+            complexity="simple",
+            use_reasoning=False,
+            confidence=intent.confidence,
+            reason="通用交易与资产比较咨询（非底层协议闭集）",
+            source=intent.source,
+            semantics=intent.semantics,
+        )
+    if concepts_service.has_verified_concept_facts(
+        message
+    ) or trading_intent_module.is_conceptual_question(message):
+        return intent
+    return IntentResult(
+        intent=trading_intent_module.INTENT_GENERAL,
+        complexity="simple",
+        use_reasoning=False,
+        confidence=intent.confidence,
+        reason="通用交易与产品问答（非底层协议闭集）",
+        source=intent.source,
+        semantics=intent.semantics,
+    )
+
+
 async def handle_reviewed_answer(
     *,
     _storage: TradingStorage,
@@ -117,12 +166,12 @@ async def handle_reviewed_answer(
         or intent.intent == trading_intent_module.INTENT_CONCEPT
     ):
         await status(
-            "意图识别 · 产品能力与安全边界"
+            t("status.intent_product_safety")
             if safety_reply and safety_reply.policy == "product_capability_and_safety"
             else (
-                "意图识别 · 协议机制与安全边界"
+                t("status.intent_protocol_safety")
                 if safety_reply
-                else "意图识别 · 协议机制说明"
+                else t("status.intent_protocol_concept")
             )
         )
         if safety_reply is not None:
@@ -132,12 +181,12 @@ async def handle_reviewed_answer(
                 message
             )
         await status(
-            "安全校验 · 核对非托管能力边界与说明"
+            t("status.safety_non_custodial")
             if safety_reply and safety_reply.policy == "product_capability_and_safety"
             else (
-                "安全校验 · 区分用户假设、已知机制与实时状态"
+                t("status.safety_assumptions")
                 if safety_reply
-                else "官方事实库 · 核对适用范围与来源"
+                else t("status.fact_registry")
             )
         )
         intent_payload = (
@@ -160,7 +209,6 @@ async def handle_reviewed_answer(
             {"suggestions": [], "source": "deterministic", "reason": "safety_boundary"}
             if safety_reply
             else await follow_up_suggestions_module.plan_contextual_follow_up_actions(
-                max_wait_seconds=0.5,
                 user_message=message,
                 assistant_reply=reply,
                 intent_name=trading_intent_module.INTENT_CONCEPT,
@@ -247,11 +295,10 @@ async def handle_portfolio_card(
     if intent.intent == "balance_query" and semantics.get("show_portfolio") is True:
         # Render a wallet-bound view, never model-generated balances. The
         # client loads the authenticated portfolio endpoint and its timestamp.
-        await status("持仓概览 · 准备钱包资产卡片")
-        reply = "你的持仓会显示在下方卡片中，可刷新余额或展开查看全部资产。"
+        await status(t("status.portfolio_card"))
+        reply = t("chat.portfolio_card_reply")
         action_plan = (
             await follow_up_suggestions_module.plan_contextual_follow_up_actions(
-                max_wait_seconds=0.5,
                 user_message=message,
                 assistant_reply=reply,
                 history=history_rows,
@@ -311,7 +358,7 @@ async def handle_price_alert(
     user_meta: str | None,
 ) -> ChatResult | None:
     if resolved_price_alert:
-        await status("价格提醒工具 · 准备确认卡片")
+        await status(t("status.price_alert_card"))
         symbol = str(resolved_price_alert.get("symbol") or "代币")
         threshold = float(resolved_price_alert.get("threshold_usd") or 0)
         direction_label = (
@@ -364,15 +411,13 @@ async def handle_price_alert(
             "assistant_message_id": inserted_ids[-1] if inserted_ids else None,
         }
     if price_alert_clarification:
-        await status("价格提醒工具 · 读取当前价格并准备选项")
+        await status(t("status.price_alert_options"))
         symbol = str(price_alert_clarification.get("symbol") or "代币")
         mint = str(price_alert_clarification.get("mint") or "")
         direction = price_alert_clarification.get("direction")
         try:
             current_price = (
-                await asyncio.to_thread(
-                    price_alerts_module.fetch_jupiter_prices_usd, [mint]
-                )
+                await price_alerts_module.fetch_jupiter_prices_usd_async([mint])
             ).get(mint)
         except Exception:
             current_price = None
@@ -496,9 +541,9 @@ async def handle_swap_control(
     # 真正的 order / sign / execute 仍只会在前端 Review 卡片的固定按钮中发生。
     if deterministic_swap_control:
         await status(
-            "交易信息 · 补充兑换参数"
+            t("status.swap_clarify")
             if swap_clarification
-            else "交易草稿 · 准备可核对的交易卡片"
+            else t("status.swap_draft")
         )
         swap_payload: Optional[Dict[str, Any]] = None
         if swap_clarification:
@@ -555,7 +600,6 @@ async def handle_swap_control(
         else:
             action_plan = (
                 await follow_up_suggestions_module.plan_contextual_follow_up_actions(
-                    max_wait_seconds=0.5,
                     user_message=message,
                     assistant_reply=reply,
                     profile=profile,

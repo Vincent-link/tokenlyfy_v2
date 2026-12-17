@@ -1,12 +1,15 @@
-"""PostgreSQL connection pool and SQLite-compatible DB-API adapter for Noa."""
+"""PostgreSQL connection pool and explicit-dialect DB-API adapter for Noa."""
 
 from __future__ import annotations
 
 from contextlib import contextmanager
 import os
-import re
-from typing import Any, Dict, Iterator, Sequence
+from typing import Any, Dict, Iterator, Mapping, Sequence
 import weakref
+
+from sqlalchemy.sql import ClauseElement
+
+from .database import _PG_DIALECT, compile_statement
 
 
 class _HybridRow(dict[str, Any]):
@@ -33,99 +36,7 @@ def _hybrid_row_factory(cursor: Any) -> Any:
     return make_row
 
 
-_PRAGMA_TABLE_INFO_RE = re.compile(
-    r"^\s*PRAGMA\s+table_info\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*\)\s*;?\s*$",
-    re.IGNORECASE,
-)
-_SQLITE_MASTER_TABLE_RE = re.compile(
-    r"FROM\s+sqlite_master\s+WHERE\s+type\s*=\s*'table'\s+AND\s+name\s*=",
-    re.IGNORECASE,
-)
-_INSERT_OR_IGNORE_RE = re.compile(r"\bINSERT\s+OR\s+IGNORE\s+INTO\b", re.IGNORECASE)
-_INSERT_CHAT_MESSAGES_RE = re.compile(
-    r"^\s*INSERT\s+INTO\s+chat_messages\b", re.IGNORECASE
-)
-
-
-def _replace_qmark_placeholders(sql: str, *, escape_percent: bool) -> str:
-    """Convert SQLite '?' placeholders to psycopg '%s' while skipping quoted literals."""
-    out: list[str] = []
-    in_single = False
-    in_double = False
-    i = 0
-    length = len(sql)
-    while i < length:
-        ch = sql[i]
-        if ch == "'" and not in_double:
-            if in_single and i + 1 < length and sql[i + 1] == "'":
-                out.append("''")
-                i += 2
-                continue
-            in_single = not in_single
-            out.append(ch)
-        elif ch == '"' and not in_single:
-            in_double = not in_double
-            out.append(ch)
-        elif ch == "?" and not in_single and not in_double:
-            out.append("%s")
-        elif ch == "%" and escape_percent:
-            out.append("%%")
-        else:
-            out.append(ch)
-        i += 1
-    return "".join(out)
-
-
-def translate_sql_for_postgres(
-    sql: str,
-    *,
-    has_params: bool = False,
-) -> tuple[str | None, bool]:
-    """Translate repository SQL into PostgreSQL SQL.
-
-    Returns ``(sql_or_none_if_noop, capture_returning_id)``.
-    """
-    stripped = sql.strip().rstrip(";")
-    upper = stripped.upper()
-    if upper in {"BEGIN IMMEDIATE", "BEGIN DEFERRED", "BEGIN EXCLUSIVE", "BEGIN"}:
-        return None, False
-    if upper.startswith("PRAGMA "):
-        match = _PRAGMA_TABLE_INFO_RE.match(stripped)
-        if match:
-            table_name = match.group(1)
-            return (
-                "SELECT column_name AS name FROM information_schema.columns "
-                f"WHERE table_schema = current_schema() AND table_name = '{table_name}' "
-                "ORDER BY ordinal_position",
-                False,
-            )
-        return None, False
-
-    translated = _SQLITE_MASTER_TABLE_RE.sub(
-        "FROM information_schema.tables WHERE table_schema = current_schema() AND table_name =",
-        stripped,
-    )
-    translated = re.sub(
-        r"\bINTEGER\s+PRIMARY\s+KEY\s+AUTOINCREMENT\b",
-        "BIGSERIAL PRIMARY KEY",
-        translated,
-        flags=re.IGNORECASE,
-    )
-    if _INSERT_OR_IGNORE_RE.search(translated):
-        translated = _INSERT_OR_IGNORE_RE.sub("INSERT INTO", translated, count=1)
-        if "ON CONFLICT" not in translated.upper():
-            translated = f"{translated} ON CONFLICT DO NOTHING"
-
-    capture_id = False
-    if _INSERT_CHAT_MESSAGES_RE.match(translated) and "RETURNING" not in translated.upper():
-        translated = f"{translated} RETURNING id"
-        capture_id = True
-
-    translated = _replace_qmark_placeholders(translated, escape_percent=has_params)
-    return translated, capture_id
-
-
-class _NoOpCursor:
+class _EmptyCursor:
     rowcount = 0
     lastrowid = None
 
@@ -161,37 +72,8 @@ class _PostgresCursorAdapter:
         self._cursor.close()
 
 
-def _split_sql_statements(script: str) -> list[str]:
-    statements: list[str] = []
-    current: list[str] = []
-    in_single = False
-    i = 0
-    length = len(script)
-    while i < length:
-        ch = script[i]
-        if ch == "'":
-            if in_single and i + 1 < length and script[i + 1] == "'":
-                current.append("''")
-                i += 2
-                continue
-            in_single = not in_single
-            current.append(ch)
-        elif ch == ";" and not in_single:
-            stmt = "".join(current).strip()
-            if stmt:
-                statements.append(stmt)
-            current = []
-        else:
-            current.append(ch)
-        i += 1
-    tail = "".join(current).strip()
-    if tail:
-        statements.append(tail)
-    return statements
-
-
 class _PostgresConnectionProxy:
-    """Short-lived pooled psycopg connection proxy matching SQLiteDatabase's contract."""
+    """Short-lived pooled psycopg connection proxy compiled via PostgreSQL SQLAlchemy dialect."""
 
     dialect = "postgresql"
     __slots__ = ("_conn", "_closed", "_owns_connection")
@@ -206,45 +88,50 @@ class _PostgresConnectionProxy:
             raise RuntimeError("Cannot operate on a closed database connection.")
         return self._conn
 
-    def execute(self, sql: str, params: Any = None) -> Any:
+    def execute(self, sql: ClauseElement | str, params: Any = None) -> Any:
         conn = self._require_open()
-        has_params = params is not None and len(params) > 0
-        translated, capture_id = translate_sql_for_postgres(sql, has_params=has_params)
-        if translated is None:
-            return _NoOpCursor()
-        cursor = conn.cursor(row_factory=_hybrid_row_factory)
-        if has_params:
-            cursor.execute(translated, tuple(params))
-        else:
-            cursor.execute(translated)
-        lastrowid = None
-        if capture_id:
-            row = cursor.fetchone()
-            if row is not None:
-                lastrowid = int(row["id"])
-        return _PostgresCursorAdapter(cursor, lastrowid=lastrowid)
+        if isinstance(sql, ClauseElement):
+            mapping = params if isinstance(params, Mapping) else None
+            sql_text, bound_params = compile_statement(
+                sql, "postgresql", params=mapping
+            )
+            cursor = conn.cursor(row_factory=_hybrid_row_factory)
+            if bound_params:
+                cursor.execute(sql_text, bound_params)
+            else:
+                cursor.execute(sql_text)
+            return _PostgresCursorAdapter(cursor)
 
-    def executemany(self, sql: str, seq_of_params: Sequence[Any]) -> Any:
-        conn = self._require_open()
-        params_list = [tuple(item) for item in seq_of_params]
-        if not params_list:
-            return _NoOpCursor()
-        translated, _ = translate_sql_for_postgres(sql, has_params=True)
-        if translated is None:
-            return _NoOpCursor()
         cursor = conn.cursor(row_factory=_hybrid_row_factory)
-        cursor.executemany(translated, params_list)
+        has_params = params is not None and len(params) > 0
+        if has_params:
+            bound = params if isinstance(params, Mapping) else tuple(params)
+            cursor.execute(sql, bound)
+        else:
+            cursor.execute(sql)
         return _PostgresCursorAdapter(cursor)
 
-    def executescript(self, sql_script: str) -> Any:
+    def executemany(
+        self, sql: ClauseElement | str, seq_of_params: Sequence[Any]
+    ) -> Any:
         conn = self._require_open()
-        for statement in _split_sql_statements(sql_script):
-            translated, _ = translate_sql_for_postgres(statement, has_params=False)
-            if translated is None:
-                continue
-            with conn.cursor() as cursor:
-                cursor.execute(translated)
-        return _NoOpCursor()
+        raw_seq = list(seq_of_params)
+        if not raw_seq:
+            return _EmptyCursor()
+        cursor = conn.cursor(row_factory=_hybrid_row_factory)
+        if isinstance(sql, ClauseElement):
+            compiled = sql.compile(dialect=_PG_DIALECT)
+            rows = [
+                dict(compiled.construct_params(dict(item)) or {}) for item in raw_seq
+            ]
+            cursor.executemany(str(compiled), rows)
+            return _PostgresCursorAdapter(cursor)
+
+        params_list = [
+            dict(item) if isinstance(item, Mapping) else tuple(item) for item in raw_seq
+        ]
+        cursor.executemany(sql, params_list)
+        return _PostgresCursorAdapter(cursor)
 
     def commit(self) -> None:
         self._require_open().commit()
@@ -337,7 +224,7 @@ class PostgresDatabase:
             finally:
                 proxy._mark_closed()
 
-    def open_connection(self) -> Any:
+    def open_connection(self) -> _PostgresConnectionProxy:
         import psycopg
 
         return _PostgresConnectionProxy(

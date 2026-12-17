@@ -208,12 +208,16 @@ def test_master_kill_switch_rejects_enabled_execution_stages() -> None:
         "SOLANA_TRADE_PIPELINE_V2",
         "SOLANA_PREPARE_ENABLED",
         "SOLANA_SUBMIT_ENABLED",
-        "SOLANA_RECONCILE_ENABLED",
     ):
         config = _safe_config()
         config[flag] = "1"
         errors, _ = validate(config, "controlled-beta", semantic_validation_available=True)
         assert any("阶段开关" in error and flag in error for error in errors)
+
+    ro_reconcile = _safe_config()
+    ro_reconcile["SOLANA_RECONCILE_ENABLED"] = "1"
+    errors, _ = validate(ro_reconcile, "controlled-beta", semantic_validation_available=True)
+    assert errors == []
 
 
 def test_submit_is_blocked_without_semantic_validation_in_every_profile() -> None:
@@ -227,3 +231,117 @@ def test_submit_is_blocked_without_semantic_validation_in_every_profile() -> Non
     )
     errors, _ = validate(config, "controlled-beta", semantic_validation_available=False)
     assert errors == ["交易提交暂不可用：独立交易指令语义校验尚未完成"]
+
+
+def test_preflight_accepts_gemini_and_google_api_keys() -> None:
+    for env_name in ("GEMINI_API_KEY", "GOOGLE_API_KEY"):
+        config = _safe_config()
+        config.pop("LLM_API_KEY")
+        config["LLM_BASE_URL"] = "https://generativelanguage.googleapis.com/v1beta/openai/"
+        config[env_name] = "AQ.Ab8_synthetic_gemini_key_value_123456"
+        errors, warnings = validate(config, "controlled-beta")
+        assert errors == []
+        assert warnings == []
+
+
+def test_preflight_rejects_mismatched_provider_key_for_gemini_url() -> None:
+    config = _safe_config()
+    config.pop("LLM_API_KEY")
+    config["LLM_BASE_URL"] = "https://generativelanguage.googleapis.com/v1beta/openai/"
+    config["DEEPSEEK_API_KEY"] = "sk-deepseek-key-not-gemini-123456"
+
+    errors, _ = validate(config, "controlled-beta")
+    assert any("GEMINI_API_KEY" in error and "Google Gemini" in error for error in errors)
+
+
+def test_preflight_validates_postgres_pool_budget_and_turn_redis_url() -> None:
+    within_budget = _safe_config()
+    within_budget.update(
+        {
+            "DATABASE_URL": "postgresql://noa:secret@postgres:5432/noa",
+            "UVICORN_WORKERS": "4",
+            "PG_POOL_MAX_SIZE": "12",
+            "WORKER_PG_POOL_MAX_SIZE": "6",
+            "CHAT_TURN_REDIS_URL": "redis://redis-locks:6379/0",
+        }
+    )
+    errors, warnings = validate(within_budget, "controlled-beta")
+    assert errors == []
+    assert warnings == []
+
+    over_budget = dict(within_budget)
+    over_budget["UVICORN_WORKERS"] = "6"
+    over_budget["PG_POOL_MAX_SIZE"] = "16"
+    over_errors, _ = validate(over_budget, "controlled-beta")
+    assert any("PostgreSQL 连接池总配额超限" in err for err in over_errors)
+
+    bad_int = dict(within_budget)
+    bad_int["PG_POOL_MAX_SIZE"] = "not-a-number"
+    bad_int_errors, _ = validate(bad_int, "controlled-beta")
+    assert any("PG_POOL_MAX_SIZE 必须是正整数" in err for err in bad_int_errors)
+
+    bad_turn_redis = dict(within_budget)
+    bad_turn_redis["CHAT_TURN_REDIS_URL"] = "http://redis-locks:6379/0"
+    bad_redis_errors, _ = validate(bad_turn_redis, "controlled-beta")
+    assert any("CHAT_TURN_REDIS_URL" in err for err in bad_redis_errors)
+
+
+def test_preflight_enforces_native_rust_and_checks_runtime_flag() -> None:
+    cfg = _safe_config()
+    errors, warnings = validate(cfg, "controlled-beta", native_rust_available=False)
+    assert any("noa_tx_verifier" in err for err in errors)
+    assert warnings == []
+
+    # Explicit opt-out warns under read-only controlled-beta, but errors on submit / public-trading.
+    opt_out = {**cfg, "REQUIRE_NATIVE_RUST": "0"}
+    err_beta, warn_beta = validate(opt_out, "controlled-beta", native_rust_available=False)
+    assert err_beta == []
+    assert any("REQUIRE_NATIVE_RUST" in w for w in warn_beta)
+
+    submit_opt_out = {**opt_out, "SOLANA_TRADING_ENABLED": "1", "SOLANA_SUBMIT_ENABLED": "1", "JUPITER_API_KEY": "valid-jupiter-key-1234"}
+    err_submit, _ = validate(submit_opt_out, "controlled-beta", native_rust_available=False)
+    assert any("REQUIRE_NATIVE_RUST=1" in err for err in err_submit)
+
+    public_opt_out = {
+        **opt_out,
+        "SOLANA_TRADING_ENABLED": "1",
+        "SOLANA_TRADE_PIPELINE_V2": "1",
+        "SOLANA_PREPARE_ENABLED": "1",
+        "SOLANA_SUBMIT_ENABLED": "1",
+        "SOLANA_RECONCILE_ENABLED": "1",
+        "JUPITER_API_KEY": "valid-jupiter-key-1234",
+        "PRODUCTION_LICENSE_APPROVED": "1",
+    }
+    err_public, _ = validate(public_opt_out, "public-trading", native_rust_available=False)
+    assert any("REQUIRE_NATIVE_RUST=1" in err for err in err_public)
+
+    ok_errors, ok_warnings = validate(cfg, "controlled-beta", native_rust_available=True)
+    assert ok_errors == [] and ok_warnings == []
+
+
+def test_preflight_blocks_leaked_or_public_vite_solana_rpc_url() -> None:
+    base = _safe_config()
+
+    empty_errors, empty_warnings = validate(base, "controlled-beta")
+    assert empty_errors == [] and empty_warnings == []
+
+    with_api_key = {**base, "VITE_SOLANA_RPC_URL": "https://frontend-rpc.example/?api-key=secret123"}
+    err1, _ = validate(with_api_key, "controlled-beta")
+    assert any("VITE_SOLANA_RPC_URL" in err and "查询参数" in err for err in err1)
+
+    with_userinfo = {**base, "VITE_SOLANA_RPC_URL": "https://user:pass@frontend-rpc.example/rpc"}
+    err2, _ = validate(with_userinfo, "controlled-beta")
+    assert any("VITE_SOLANA_RPC_URL" in err and "凭证" in err for err in err2)
+
+    with_public = {**base, "VITE_SOLANA_RPC_URL": "https://api.mainnet-beta.solana.com"}
+    err3, _ = validate(with_public, "controlled-beta")
+    assert any("VITE_SOLANA_RPC_URL" in err and "公共 RPC" in err for err in err3)
+
+    reused_backend = {**base, "VITE_SOLANA_RPC_URL": base["SOLANA_RPC_URL"]}
+    err4, _ = validate(reused_backend, "controlled-beta")
+    assert any("SOLANA_RPC_URL" in err for err in err4)
+
+    clean_dedicated = {**base, "VITE_SOLANA_RPC_URL": "https://browser-rpc.example.org/solana"}
+    ok_err, warn = validate(clean_dedicated, "controlled-beta")
+    assert ok_err == []
+    assert any("VITE_SOLANA_RPC_URL" in w for w in warn)

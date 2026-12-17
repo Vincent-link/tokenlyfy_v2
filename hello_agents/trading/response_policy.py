@@ -382,9 +382,10 @@ def build_hypothetical_return_reply(message: str) -> str | None:
             return None
         return Decimal(matches[0][0]), matches[0][1].upper()
 
-    inputs = [money(label) for label in ("本金", "平台费", "网络费", "滑点损耗")]
+    raw_inputs = [money(label) for label in ("本金", "平台费", "网络费", "滑点损耗")]
     rates = re.findall(rf"涨幅\s*(?:假设)?\s*(?:为|是|[:：=])?\s*({_NUMBER})\s*[%％]", message)
-    if any(value is None for value in inputs) or len(rates) != 1 or message.count("涨幅") != 1:
+    inputs = [value for value in raw_inputs if value is not None]
+    if len(inputs) != len(raw_inputs) or len(rates) != 1 or message.count("涨幅") != 1:
         return None
     if len({value[1] for value in inputs}) != 1:
         return None

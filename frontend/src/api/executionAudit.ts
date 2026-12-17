@@ -1,4 +1,8 @@
 import { apiGet } from './client.ts';
+import type {
+  ExecutionAuditPresetsResponse as GeneratedExecutionAuditPresetsResponse,
+  ExecutionAuditResponse as GeneratedExecutionAuditResponse,
+} from '../types/api.generated';
 
 export interface ExecutionAuditPreset {
   id: string;
@@ -85,19 +89,24 @@ export interface ExecutionQualityMetrics {
   recommended_slippage_bps: number;
 }
 
-export interface ExecutionQualityAuditResponse {
+export interface ExecutionQualityAuditResponse
+  extends Omit<
+    GeneratedExecutionAuditResponse,
+    | 'ok'
+    | 'token'
+    | 'top_pool'
+    | 'pools'
+    | 'security'
+    | 'metrics'
+    | 'jupiter_quote_summary'
+    | 'reasons'
+    | 'warnings'
+    | 'blockers'
+    | 'ohlcv_24h'
+  > {
   ok: boolean;
   error?: string;
   code?: string;
-  mode: 'live_coingecko' | 'live_geckoterminal' | 'offline_replay';
-  attribution: string;
-  input_mint: string;
-  output_mint: string;
-  amount_ui: string;
-  amount_atomic: string;
-  verdict: 'pass' | 'caution' | 'block';
-  score: number;
-  risk_level: 'low' | 'medium' | 'high' | 'critical';
   token: CoinGeckoTokenSnapshot;
   top_pool?: CoinGeckoPoolSnapshot | null;
   pools: CoinGeckoPoolSnapshot[];
@@ -116,12 +125,10 @@ export interface ExecutionQualityAuditResponse {
   warnings: string[];
   blockers: string[];
   ohlcv_24h: OhlcvCandle[];
-  audited_at: string;
 }
 
-export interface ExecutionAuditPresetsResponse {
-  ok: boolean;
-  attribution: string;
+export interface ExecutionAuditPresetsResponse
+  extends Omit<GeneratedExecutionAuditPresetsResponse, 'presets'> {
   presets: ExecutionAuditPreset[];
 }
 

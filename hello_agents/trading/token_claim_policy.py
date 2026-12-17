@@ -99,7 +99,7 @@ def _payload(row: Any) -> tuple[str, dict] | None:
         return None
     if name == "inspect_solana_token_risk":
         token, resolution = data.get("token"), data.get("resolution")
-        if data.get("ok") is not True or not _token_valid(token):
+        if data.get("ok") is not True or not isinstance(token, dict) or not _token_valid(token):
             return None
         if any(data.get(field) for field in ("tokens", "candidates")):
             return None
@@ -138,9 +138,10 @@ def _evidence(tool_results: Iterable[dict[str, Any]]) -> tuple[dict[str, dict], 
     if not rows:
         return None
     parsed = [_payload(row) for row in rows]
-    if any(item is None for item in parsed) or any(item != parsed[0] for item in parsed[1:]):
+    first = parsed[0]
+    if first is None or any(item != first for item in parsed[1:]):
         return None
-    name, data = parsed[0]
+    name, data = first
     tokens = [data["token"]] if name == "inspect_solana_token_risk" else data["tokens"]
     return {token["mint"]: token for token in tokens}, data
 

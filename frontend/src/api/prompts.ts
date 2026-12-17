@@ -1,4 +1,8 @@
 import { apiGet } from './client';
+import type { Locale } from '../i18n';
+import type {
+  RecommendedPromptsResponse as GeneratedRecommendedPromptsResponse,
+} from '../types/api.generated';
 
 export interface RecommendedPrompt {
   id: string;
@@ -10,9 +14,8 @@ export interface RecommendedPrompt {
   reason?: string;
 }
 
-export interface RecommendedPromptsResponse {
-  ok: boolean;
-  user_id?: string | null;
+export interface RecommendedPromptsResponse
+  extends Omit<GeneratedRecommendedPromptsResponse, 'prompts' | 'source' | 'cache_hit'> {
   prompts: RecommendedPrompt[];
   source?: 'llm' | 'rules' | 'static' | 'cache';
   cache_hit?: boolean;
@@ -23,11 +26,14 @@ export interface RecommendedPromptsResponse {
 
 export function getRecommendedPrompts(
   userId?: string,
-  options?: { signal?: AbortSignal },
+  options?: { signal?: AbortSignal; locale?: Locale },
 ): Promise<RecommendedPromptsResponse> {
+  const params: Record<string, string> = {};
+  if (userId) params.user_id = userId;
+  if (options?.locale) params.locale = options.locale;
   return apiGet<RecommendedPromptsResponse>(
     '/prompts/recommended',
-    userId ? { user_id: userId } : undefined,
+    Object.keys(params).length > 0 ? params : undefined,
     userId ? { 'x-user-id': userId } : undefined,
     options,
   );

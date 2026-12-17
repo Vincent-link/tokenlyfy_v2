@@ -6,9 +6,12 @@ import { SolanaProviders } from './config/solana';
 import { AppSidebar } from './components/AppSidebar';
 import { UnifiedWalletBar } from './components/UnifiedWalletBar';
 import { AlertNotificationCenter } from './components/AlertNotificationCenter';
+import { LanguageToggle } from './components/LanguageToggle';
 import { RequireAuth } from './components/RequireAuth';
 import { useAuthContext } from './context/TradingContext';
 import { TradingProvider } from './context/TradingProvider';
+import { getLocale, pickText } from './i18n';
+import { I18nProvider, useI18n } from './i18n/I18nContext';
 import { buildErrorPresentation } from './lib/errorPresentation';
 import './App.css';
 
@@ -31,6 +34,7 @@ const AlertsPage = lazy(() =>
 const ExecutionGuardPage = lazy(() =>
   import('./pages/ExecutionGuardPage').then((module) => ({ default: module.ExecutionGuardPage })),
 );
+const SHOW_EXECUTION_AUDIT = import.meta.env.VITE_ENABLE_EXECUTION_AUDIT === '1';
 
 class ErrorBoundary extends Component<{ children: React.ReactNode }, { hasError: boolean; error?: Error }> {
   state = { hasError: false, error: undefined as Error | undefined };
@@ -44,12 +48,13 @@ class ErrorBoundary extends Component<{ children: React.ReactNode }, { hasError:
       console.error('[Noa] ErrorBoundary caught:', error, info);
       return;
     }
-    console.error('[Noa] 页面渲染失败');
+    console.error('[Noa] Page render failed');
   }
 
   render() {
     if (this.state.hasError && this.state.error) {
-      const presentation = buildErrorPresentation(this.state.error, import.meta.env.DEV);
+      const locale = getLocale();
+      const presentation = buildErrorPresentation(this.state.error, import.meta.env.DEV, locale);
       return (
         <div className="error-boundary-dark" role="alert" aria-live="assertive">
           <div className="error-boundary-icon" aria-hidden>!</div>
@@ -58,16 +63,16 @@ class ErrorBoundary extends Component<{ children: React.ReactNode }, { hasError:
           <p>{presentation.message}</p>
           {presentation.diagnostics ? (
             <details>
-              <summary>开发诊断信息</summary>
+              <summary>{pickText('开发诊断信息', 'Developer diagnostics', locale)}</summary>
               <pre>{presentation.diagnostics}</pre>
             </details>
           ) : null}
           <div className="error-boundary-actions">
             <button type="button" className="primary" onClick={() => window.location.reload()}>
-              重新加载
+              {pickText('重新加载', 'Reload', locale)}
             </button>
             <button type="button" onClick={() => window.location.assign('/chat')}>
-              返回对话
+              {pickText('返回对话', 'Back to Chat', locale)}
             </button>
           </div>
         </div>
@@ -78,6 +83,7 @@ class ErrorBoundary extends Component<{ children: React.ReactNode }, { hasError:
 }
 
 function MainLayout() {
+  const { pick } = useI18n();
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const location = useLocation();
 
@@ -113,7 +119,11 @@ function MainLayout() {
             <button
               type="button"
               className="mobile-menu-btn"
-              aria-label={mobileNavOpen ? '关闭导航菜单' : '打开导航菜单'}
+              aria-label={
+                mobileNavOpen
+                  ? pick('关闭导航菜单', 'Close navigation menu')
+                  : pick('打开导航菜单', 'Open navigation menu')
+              }
               aria-expanded={mobileNavOpen}
               aria-controls="app-sidebar-nav"
               onClick={() => setMobileNavOpen((open) => !open)}
@@ -126,6 +136,7 @@ function MainLayout() {
             </span>
           </div>
           <div className="topbar-right">
+            <LanguageToggle />
             <AlertNotificationCenter />
             <UnifiedWalletBar />
           </div>
@@ -139,9 +150,10 @@ function MainLayout() {
 }
 
 function AppRoutes() {
+  const { pick } = useI18n();
   const defaultRoute = (import.meta.env.VITE_DEFAULT_ROUTE || 'chat').replace(/^\/+/, '');
   return (
-    <Suspense fallback={<div className="route-loading">正在加载…</div>}>
+    <Suspense fallback={<div className="route-loading">{pick('正在加载…', 'Loading…')}</div>}>
       <Routes>
         <Route path="/login" element={<LoginPage />} />
         <Route path="/register" element={<Navigate to="/login" replace />} />
@@ -174,7 +186,10 @@ function AppRoutes() {
           />
           <Route path="arena" element={<Navigate to="/chat" replace />} />
           <Route path="discover" element={<AssetDiscoveryPage />} />
-          <Route path="execution-guard" element={<ExecutionGuardPage />} />
+          <Route
+            path="execution-guard"
+            element={SHOW_EXECUTION_AUDIT ? <ExecutionGuardPage /> : <Navigate to="/chat" replace />}
+          />
           <Route path="points" element={<Navigate to="/chat" replace />} />
           <Route path="referral" element={<Navigate to="/chat" replace />} />
           <Route path="settings" element={<Navigate to="/chat" replace />} />
@@ -198,7 +213,8 @@ function QueryCacheSync() {
     // public queries already fetched on mount (e.g. /discover).
     if (previous && previous !== userId) {
       queryClient.removeQueries({
-        predicate: (query) => query.queryKey[0] !== 'asset-discovery',
+        predicate: (query) =>
+          query.queryKey[0] !== 'asset-discovery' && query.queryKey[0] !== 'execution-audit',
       });
     }
   }, [queryClient, userId]);
@@ -208,18 +224,20 @@ function QueryCacheSync() {
 
 function App() {
   return (
-    <ErrorBoundary>
-      <QueryClientProvider client={appQueryClient}>
-        <SolanaProviders>
-          <BrowserRouter>
-            <TradingProvider>
-              <QueryCacheSync />
-              <AppRoutes />
-            </TradingProvider>
-          </BrowserRouter>
-        </SolanaProviders>
-      </QueryClientProvider>
-    </ErrorBoundary>
+    <I18nProvider>
+      <ErrorBoundary>
+        <QueryClientProvider client={appQueryClient}>
+          <SolanaProviders>
+            <BrowserRouter>
+              <TradingProvider>
+                <QueryCacheSync />
+                <AppRoutes />
+              </TradingProvider>
+            </BrowserRouter>
+          </SolanaProviders>
+        </QueryClientProvider>
+      </ErrorBoundary>
+    </I18nProvider>
   );
 }
 

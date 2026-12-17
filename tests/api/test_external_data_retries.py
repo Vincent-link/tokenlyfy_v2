@@ -4,7 +4,10 @@ import httpx
 import pytest
 
 from hello_agents.trading.prompts import TRADING_SYSTEM_PROMPT
-from hello_agents.trading.tools.solana_assets import DiscoverSolanaAssetsTool
+from hello_agents.trading.tools.solana_assets import (
+    DiscoverSolanaAssetsTool,
+    clear_solana_asset_cache,
+)
 from hello_agents.wallet.solana_fetcher import SolanaBalanceFetcher
 
 
@@ -65,6 +68,8 @@ def test_solana_rpc_error_does_not_expose_endpoint_secret(monkeypatch):
 
 
 def test_jupiter_read_retries_and_keeps_provider_identity(monkeypatch):
+    clear_solana_asset_cache()
+    monkeypatch.delenv("JUPITER_READ_429_RETRIES", raising=False)
     monkeypatch.setenv("JUPITER_READ_RETRIES", "2")
     monkeypatch.setattr("hello_agents.trading.tools.solana_assets.time.sleep", lambda _value: None)
     calls = 0

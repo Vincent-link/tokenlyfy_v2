@@ -12,10 +12,17 @@ export interface ThinkingStep extends ExecutionTraceStep {
 
 const STEP_SEPARATOR = ' · ';
 const TRAILING_DURATION_RE = /^(.*?)\s*[（(]\s*(\d+(?:\.\d+)?)\s*(秒|ms|s)\s*[）)]$/i;
-const WARNING_STEP_RE = /失败|超时|不可用|已取消|未获准|错误|中断/;
-const ACTIVE_STEP_RE = /正在|查询中|解析中|处理中|加载中|校验中|生成中/;
-const DONE_STEP_RE = /完成|已确认|已识别|已确定|已就绪|已同步/;
-const BOILERPLATE_TITLES = new Set(['回答生成', '后续建议', '会话上下文']);
+const WARNING_STEP_RE = /失败|超时|不可用|已取消|未获准|错误|中断|failed|timed?\s*out|unavailable|cancell?ed|denied|error|interrupted/i;
+const ACTIVE_STEP_RE = /正在|查询中|解析中|处理中|加载中|校验中|生成中|fetching|querying|parsing|analyzing|identifying|processing|loading|checking|verifying|generating|organizing|preparing|finding|comparing|estimating|reading|still|in progress/i;
+const DONE_STEP_RE = /完成|已确认|已识别|已确定|已就绪|已同步|completed|done|confirmed|identified|determined|ready|synced/i;
+const BOILERPLATE_TITLES = new Set([
+  '回答生成',
+  '后续建议',
+  '会话上下文',
+  'Answer Generation',
+  'Follow-up Suggestions',
+  'Session Context',
+]);
 
 export function parseExecutionTraceSteps(text?: string | null): ExecutionTraceStep[] {
   if (!text) return [];

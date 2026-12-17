@@ -17,6 +17,11 @@ from fastapi.responses import JSONResponse
 
 import hello_agents.api.chat_runtime as chat_runtime_module
 from hello_agents.api.dependencies import ApplicationServices
+from hello_agents.api.rate_limit import allow_rate_limit
+from hello_agents.api.schemas import (
+    ExecutionAuditPresetsResponse,
+    ExecutionAuditResponse,
+)
 from hello_agents.coingecko import (
     ATTRIBUTION_TEXT,
     CoinGeckoError,
@@ -43,7 +48,10 @@ def build(services: ApplicationServices) -> APIRouter:
         services.coingecko_client = created
         return created
 
-    @router.get("/presets")
+    @router.get(
+        "/presets",
+        responses={200: {"model": ExecutionAuditPresetsResponse}},
+    )
     async def list_execution_audit_presets() -> JSONResponse:
         return JSONResponse(
             content={
@@ -53,7 +61,10 @@ def build(services: ApplicationServices) -> APIRouter:
             }
         )
 
-    @router.get("")
+    @router.get(
+        "",
+        responses={200: {"model": ExecutionAuditResponse}},
+    )
     async def run_execution_audit(
         request: Request,
         output_mint: str = Query(..., min_length=32, max_length=44),
@@ -63,8 +74,11 @@ def build(services: ApplicationServices) -> APIRouter:
         include_jupiter: bool = Query(True),
     ) -> JSONResponse:
         ip = chat_runtime_module.client_ip_for_rate_limit(request, services.chat_runtime)
-        allowed = services.rate_limiter.allow(
-            f"execution-audit:ip:{ip}", limit=30, window_seconds=60
+        allowed = await allow_rate_limit(
+            services.rate_limiter,
+            f"execution-audit:ip:{ip}",
+            limit=30,
+            window_seconds=60,
         )
         if not allowed:
             return JSONResponse(
@@ -151,7 +165,7 @@ def build(services: ApplicationServices) -> APIRouter:
         if include_jupiter and getattr(services, "solana_trading", None) is not None:
             try:
                 jupiter_quote = await asyncio.wait_for(
-                    services.solana_trading.jupiter.order(
+                    services.solana_trading.client.order(
                         input_mint=in_mint,
                         output_mint=out_mint,
                         amount=amount_atomic,

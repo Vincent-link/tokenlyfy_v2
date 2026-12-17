@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+from typing import Any
 from fastapi import APIRouter, BackgroundTasks as FastAPIBackgroundTasks, Request
 from fastapi.responses import JSONResponse
 from hello_agents.infrastructure.database import db_operational_errors
@@ -13,6 +14,7 @@ import hello_agents.api.services.wallet as wallet_service
 import hello_agents.api.wallet_auth as wallet_auth_module
 import hello_agents.wallet as wallet_module
 from hello_agents.api.dependencies import ApplicationServices
+from hello_agents.api.executors import run_in_critical_db, run_in_external_io
 from hello_agents.api.rate_limit import allow_rate_limit
 from hello_agents.api.schemas import (
     WalletLinkRequest,
@@ -24,6 +26,34 @@ from hello_agents.api.schemas import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _should_use_secure_cookie(req: Request, chat_runtime: Any) -> bool:
+    cookie_secure_mode = (
+        os.getenv("WALLET_AUTH_COOKIE_SECURE", "auto").strip().lower()
+    )
+    forwarded_proto = (
+        str(req.headers.get("x-forwarded-proto") or "")
+        .split(",", 1)[0]
+        .strip()
+        .lower()
+    )
+    if cookie_secure_mode in ("1", "true", "yes"):
+        return True
+    if cookie_secure_mode in ("0", "false", "no"):
+        return False
+    if (
+        (os.getenv("APP_ENV") or os.getenv("ENVIRONMENT") or "development")
+        .strip()
+        .lower()
+        in {"production", "prod"}
+    ):
+        return True
+    trusted_forwarded_https = (
+        forwarded_proto == "https"
+        and chat_runtime_module.is_trusted_proxy_request(req, chat_runtime)
+    )
+    return trusted_forwarded_https or str(getattr(req.url, "scheme", "")).lower() == "https"
 
 
 def build(services: ApplicationServices):
@@ -77,7 +107,7 @@ def build(services: ApplicationServices):
             )
         request_origin = str(req.headers.get("origin") or origin or "").strip()
         try:
-            payload = await asyncio.to_thread(
+            payload = await run_in_critical_db(
                 auth_store.create_nonce,
                 addr,
                 origin=request_origin,
@@ -114,8 +144,13 @@ def build(services: ApplicationServices):
         # Only this explicit session heartbeat refreshes idle activity. Other
         # authenticated requests may be automatic polling and must not keep a
         # genuinely idle browser session alive forever.
+        _auth_db_errors: tuple[type[BaseException], ...] = (
+            TimeoutError,
+            OSError,
+            *db_operational_errors(),
+        )
         try:
-            from hello_agents.solana_trading.api import lookup_auth_session
+            from hello_agents.api.services.auth import lookup_auth_session
 
             session = await lookup_auth_session(
                 auth_store,
@@ -123,7 +158,7 @@ def build(services: ApplicationServices):
                 timeout_seconds=auth_lookup_timeout_seconds,
                 touch=True,
             )
-        except (TimeoutError, OSError, *db_operational_errors()) as exc:
+        except _auth_db_errors as exc:
             logger.warning(
                 "wallet_auth_session_unavailable exception_type=%s trace_id=%s",
                 type(exc).__name__,
@@ -165,9 +200,16 @@ def build(services: ApplicationServices):
             )
         token = wallet_auth_module.extract_bearer_token(req.headers)
         if token:
-            await asyncio.to_thread(auth_store.revoke_token, token)
+            await run_in_critical_db(auth_store.revoke_token, token)
         response = JSONResponse(content={"ok": True})
-        response.delete_cookie("tokenlyfy_session", path="/", samesite="lax")
+        secure_cookie = _should_use_secure_cookie(req, chat_runtime)
+        response.delete_cookie(
+            "tokenlyfy_session",
+            path="/",
+            httponly=True,
+            secure=secure_cookie,
+            samesite="lax",
+        )
         return response
 
     @app.post(
@@ -258,7 +300,7 @@ def build(services: ApplicationServices):
                         "error": "缺少登录来源 Origin，请重新获取登录请求",
                     },
                 )
-            if not await asyncio.to_thread(
+            if not await run_in_critical_db(
                 auth_store.validate_signed_message,
                 address,
                 message,
@@ -282,7 +324,7 @@ def build(services: ApplicationServices):
                         "error": "签名验证失败，请确认钱包已解锁并使用正确账户",
                     },
                 )
-            if not await asyncio.to_thread(
+            if not await run_in_critical_db(
                 auth_store.consume_signed_challenge,
                 address,
                 message,
@@ -302,18 +344,22 @@ def build(services: ApplicationServices):
             return JSONResponse(status_code=400, content={"ok": False, "error": str(e)})
         verified_connections = [primary]
         conns_dict = [{"chain_id": primary.chain_id.value, "address": primary.address}]
-        await asyncio.to_thread(
+        await run_in_critical_db(
             profile_store.update,
             user_id,
             wallet_connections=conns_dict,
         )
-        session = await asyncio.to_thread(auth_store.create_session, user_id, address)
-        background_tasks.add_task(
-            wallet_service._sync_wallet_profile,
-            profile_store,
-            user_id,
-            verified_connections,
-        )
+        session = await run_in_critical_db(auth_store.create_session, user_id, address)
+
+        async def _run_wallet_sync() -> None:
+            await run_in_external_io(
+                wallet_service._sync_wallet_profile,
+                profile_store,
+                user_id,
+                verified_connections,
+            )
+
+        background_tasks.add_task(_run_wallet_sync)
         response = JSONResponse(
             content={
                 "ok": True,
@@ -327,41 +373,14 @@ def build(services: ApplicationServices):
                 "sync_status": "scheduled",
             },
         )
-        cookie_secure_mode = (
-            os.getenv("WALLET_AUTH_COOKIE_SECURE", "auto").strip().lower()
+        secure_cookie = _should_use_secure_cookie(req, services.chat_runtime)
+        ttl_days = wallet_auth_module.get_session_ttl_days(
+            getattr(services, "settings", None)
         )
-        forwarded_proto = (
-            str(req.headers.get("x-forwarded-proto") or "")
-            .split(",", 1)[0]
-            .strip()
-            .lower()
-        )
-        if cookie_secure_mode in ("1", "true", "yes"):
-            secure_cookie = True
-        elif cookie_secure_mode in ("0", "false", "no"):
-            secure_cookie = False
-        elif (
-            (os.getenv("APP_ENV") or os.getenv("ENVIRONMENT") or "development")
-            .strip()
-            .lower()
-            in {"production", "prod"}
-        ):
-            secure_cookie = True
-        else:
-            trusted_forwarded_https = (
-                forwarded_proto == "https"
-                and chat_runtime_module.is_trusted_proxy_request(
-                    req, services.chat_runtime
-                )
-            )
-            secure_cookie = (
-                trusted_forwarded_https
-                or str(getattr(req.url, "scheme", "")).lower() == "https"
-            )
         response.set_cookie(
             "tokenlyfy_session",
             session["auth_token"],
-            max_age=wallet_auth_module.SESSION_TTL_DAYS * 24 * 60 * 60,
+            max_age=ttl_days * 24 * 60 * 60,
             httponly=True,
             secure=secure_cookie,
             samesite="lax",

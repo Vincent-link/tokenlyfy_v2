@@ -18,6 +18,7 @@ import hello_agents.api.chat_assets as chat_assets_module
 import hello_agents.api.chat_runtime as chat_runtime_module
 import hello_agents.api.diagnostics as diagnostics_module
 from hello_agents.api.dependencies import ApplicationServices
+from hello_agents.api.i18n import get_locale, t
 from hello_agents.api.schemas import (
     ChatTurnRequest,
     ChatTurnResponse,
@@ -59,7 +60,7 @@ def build(services: ApplicationServices):
                 content={
                     "ok": False,
                     "code": "CHAT_SERVICE_UNAVAILABLE",
-                    "error": "对话服务暂时不可用，请稍后重试",
+                    "error": t("error.chat_service_unavailable"),
                 },
             )
         try:
@@ -78,7 +79,7 @@ def build(services: ApplicationServices):
             auth_store,
             services.auth_lookup_timeout_seconds,
         )
-        if error is not None:
+        if error is not None or auth_session is None:
             return None, error
         user_id = auth_session["user_id"]
         if body_uid and body_uid != user_id:
@@ -87,7 +88,7 @@ def build(services: ApplicationServices):
                 content={
                     "ok": False,
                     "code": "USER_ID_MISMATCH",
-                    "error": "user_id 与登录凭证不一致",
+                    "error": t("error.user_id_mismatch"),
                 },
             )
 
@@ -103,7 +104,7 @@ def build(services: ApplicationServices):
                     content={
                         "ok": False,
                         "code": "WALLET_REQUIRED",
-                        "error": "请先连接钱包后再提问",
+                        "error": t("error.wallet_required"),
                     },
                 )
 
@@ -116,7 +117,7 @@ def build(services: ApplicationServices):
                     content={
                         "ok": False,
                         "code": "SESSION_NOT_FOUND",
-                        "error": "会话不存在",
+                        "error": t("error.session_not_found"),
                     },
                 )
             if owner != user_id:
@@ -125,7 +126,7 @@ def build(services: ApplicationServices):
                     content={
                         "ok": False,
                         "code": "SESSION_FORBIDDEN",
-                        "error": "无权访问该会话",
+                        "error": t("error.session_forbidden"),
                     },
                 )
             session_id = session_id_in
@@ -136,7 +137,22 @@ def build(services: ApplicationServices):
             )
             created_session = True
 
-        turn_token = await asyncio.to_thread(chat_turns.acquire, session_id)
+        try:
+            turn_token = await chat_runtime_module.acquire_turn_lock(chat_turns, session_id)
+        except chat_runtime_module.TurnLockUnavailableError:
+            if created_session:
+                await asyncio.to_thread(
+                    _storage.delete_session_if_empty, session_id, user_id
+                )
+            return None, JSONResponse(
+                status_code=503,
+                content={
+                    "ok": False,
+                    "code": "TURN_LOCK_UNAVAILABLE",
+                    "error": t("error.turn_lock_unavailable"),
+                    "retryable": True,
+                },
+            )
         if turn_token is None:
             if created_session:
                 await asyncio.to_thread(
@@ -147,7 +163,7 @@ def build(services: ApplicationServices):
                 content={
                     "ok": False,
                     "code": "CHAT_TURN_IN_PROGRESS",
-                    "error": "该会话已有请求正在处理，请等待完成后再试",
+                    "error": t("error.chat_turn_in_progress"),
                 },
             )
 
@@ -178,8 +194,8 @@ def build(services: ApplicationServices):
 
         async def _release_turn_safe() -> None:
             try:
-                await asyncio.to_thread(
-                    chat_turns.release, prepared.session_id, prepared.turn_token
+                await chat_runtime_module.release_turn_lock(
+                    chat_turns, prepared.session_id, prepared.turn_token
                 )
             except Exception as exc:
                 diagnostics_module._log_safe_failure("chat_turn_release_failed", exc)
@@ -270,8 +286,8 @@ def build(services: ApplicationServices):
 
         async def _release_turn_safe() -> None:
             try:
-                await asyncio.to_thread(
-                    chat_turns.release, prepared.session_id, prepared.turn_token
+                await chat_runtime_module.release_turn_lock(
+                    chat_turns, prepared.session_id, prepared.turn_token
                 )
             except Exception as exc:
                 diagnostics_module._log_safe_failure("chat_turn_release_failed", exc)
@@ -335,6 +351,8 @@ def build(services: ApplicationServices):
                     except asyncio.CancelledError:
                         pass
 
+        locale = get_locale()
+
         # Start the turn task immediately so even if the client disconnects
         # before ASGI starts iterating `event_stream()`, `run_turn()` still
         # executes its `finally:` block and releases `chat_turns`.
@@ -354,7 +372,7 @@ def build(services: ApplicationServices):
                         # by the frontend and are not persisted as analysis steps.
                         event = {
                             "type": "status",
-                            "message": "仍在查询链上数据并生成回答，请稍候",
+                            "message": t("status.heartbeat", locale=locale),
                         }
                     yield json.dumps(event, ensure_ascii=False) + "\n"
                     if event.get("type") in {"done", "error"}:

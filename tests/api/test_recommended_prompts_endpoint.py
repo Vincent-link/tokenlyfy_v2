@@ -6,6 +6,7 @@ import hello_agents.api.services.wallet as _noa_api_services_wallet
 from datetime import datetime, timedelta, timezone
 import importlib
 import json
+import re
 import sqlite3
 
 import base58
@@ -236,3 +237,63 @@ def test_copy_version_refreshes_an_unexpired_legacy_pool(monkeypatch, tmp_path):
     assert payload["cache_hit"] is False
     assert len(payload["prompts"]) == 10
     assert all("旧版冗长推荐" not in row["text"] for row in payload["prompts"])
+
+
+def test_locale_parameter_returns_localized_prompts_and_isolates_cache(monkeypatch, tmp_path):
+    _module, app, _db_path = _create_app(monkeypatch, tmp_path)
+    client = TestClient(app, base_url=ORIGIN)
+    has_cjk = re.compile(r"[\u4e00-\u9fff]")
+
+    guest_zh = client.get("/prompts/recommended", params={"locale": "zh"})
+    assert guest_zh.status_code == 200, guest_zh.text
+    guest_zh_payload = guest_zh.json()
+    assert any(has_cjk.search(row["text"]) for row in guest_zh_payload["prompts"])
+
+    guest_en = client.get("/prompts/recommended", params={"locale": "en"})
+    assert guest_en.status_code == 200, guest_en.text
+    guest_en_payload = guest_en.json()
+    assert guest_en_payload["cache_hit"] is False
+    assert len(guest_en_payload["prompts"]) == 10
+    assert all(not has_cjk.search(row["text"]) for row in guest_en_payload["prompts"])
+
+    user_id = _login(client)
+    zh_first = client.get(
+        "/prompts/recommended",
+        params={"user_id": user_id, "locale": "zh"},
+        headers={"x-user-id": user_id},
+    )
+    assert zh_first.status_code == 200, zh_first.text
+    zh_first_payload = zh_first.json()
+    assert zh_first_payload["cache_hit"] is False
+    assert any(has_cjk.search(row["text"]) for row in zh_first_payload["prompts"])
+
+    zh_cached = client.get(
+        "/prompts/recommended",
+        params={"user_id": user_id, "locale": "zh"},
+        headers={"x-user-id": user_id},
+    )
+    assert zh_cached.status_code == 200, zh_cached.text
+    zh_cached_payload = zh_cached.json()
+    assert zh_cached_payload["cache_hit"] is True
+    assert any(has_cjk.search(row["text"]) for row in zh_cached_payload["prompts"])
+
+    en_first = client.get(
+        "/prompts/recommended",
+        params={"user_id": user_id, "locale": "en"},
+        headers={"x-user-id": user_id},
+    )
+    assert en_first.status_code == 200, en_first.text
+    en_first_payload = en_first.json()
+    assert en_first_payload["cache_hit"] is False
+    assert len(en_first_payload["prompts"]) == 10
+    assert all(not has_cjk.search(row["text"]) for row in en_first_payload["prompts"])
+
+    en_cached = client.get(
+        "/prompts/recommended",
+        params={"user_id": user_id, "locale": "en"},
+        headers={"x-user-id": user_id},
+    )
+    assert en_cached.status_code == 200, en_cached.text
+    en_cached_payload = en_cached.json()
+    assert en_cached_payload["cache_hit"] is True
+    assert all(not has_cjk.search(row["text"]) for row in en_cached_payload["prompts"])

@@ -4,11 +4,20 @@
  * Do not hand-edit; run `.venv/bin/python scripts/generate_api_types.py` to refresh.
  */
 
+export interface ChatSelectedAssetPayload {
+  symbol: string;
+  mint: string;
+  name?: string | null;
+  logo_uri?: string | null;
+}
+
 export interface ChatSessionDetailResponse {
   ok: boolean;
   session_id: string;
   user_id: string;
   messages: Array<Record<string, unknown>>;
+  has_more?: boolean;
+  next_before_id?: number | null;
 }
 
 export interface ChatSessionListResponse {
@@ -17,19 +26,77 @@ export interface ChatSessionListResponse {
   sessions: Array<Record<string, unknown>>;
 }
 
+export interface ChatTurnRequest {
+  message: string;
+  user_id?: string | null;
+  session_id?: string | null;
+  selected_assets?: Array<ChatSelectedAssetPayload> | null;
+}
+
 export interface ChatTurnResponse {
   ok: boolean;
+  reply_state?: "complete" | "recoverable_error" | null;
+  error_code?: string | null;
+  retryable?: boolean | null;
   reply: string;
   session_id: string;
   user_id?: string | null;
   quick_actions?: Array<Record<string, unknown>>;
+  actions_source?: string | null;
+  actions_model?: string | null;
+  actions_reason?: string | null;
   swap_intent?: Record<string, unknown> | null;
+  trade_draft?: Record<string, unknown> | null;
   portfolio_card?: Record<string, unknown> | null;
   deposit_card?: Record<string, unknown> | null;
   price_alert_draft?: Record<string, unknown> | null;
   memory_update?: Record<string, unknown> | null;
-  stream_mode?: string | null;
-  delivery_mode?: string | null;
+  intent?: Record<string, unknown> | null;
+  analysis_steps?: Array<string>;
+  execution_events?: Array<Record<string, unknown>>;
+  context_usage?: Record<string, unknown> | null;
+  assistant_message_id?: number | null;
+  stream_mode?: "provider_native" | "deterministic_shortcut" | "compatibility_fallback" | "non_stream" | null;
+  delivery_mode?: "live_stream" | "live_stream_reconciled" | "buffered_verified" | "deterministic_shortcut" | "non_stream" | null;
+}
+
+export interface CostBasisSaveRequest {
+  signature: string;
+  mint: string;
+  cost_usd?: unknown | null;
+  note?: string;
+  user_id?: string | null;
+}
+
+export interface ExecutionAuditPresetsResponse {
+  ok: boolean;
+  attribution: string;
+  presets: Array<Record<string, unknown>>;
+}
+
+export interface ExecutionAuditResponse {
+  ok?: boolean;
+  mode: "live_coingecko" | "live_geckoterminal" | "offline_replay";
+  attribution: string;
+  input_mint: string;
+  output_mint: string;
+  amount_ui: string;
+  amount_atomic: string;
+  verdict: "pass" | "caution" | "block";
+  score: number;
+  risk_level: "low" | "medium" | "high" | "critical";
+  token: Record<string, unknown>;
+  top_pool?: Record<string, unknown> | null;
+  pools?: Array<Record<string, unknown>>;
+  security?: Record<string, unknown> | null;
+  metrics: Record<string, unknown>;
+  jupiter_quote_summary?: Record<string, unknown> | null;
+  reasons?: Array<string>;
+  warnings?: Array<string>;
+  blockers?: Array<string>;
+  ohlcv_24h?: Array<Record<string, unknown>>;
+  audited_at: string;
+  risk_assessment?: Record<string, unknown> | null;
 }
 
 export interface HTTPValidationError {
@@ -45,9 +112,37 @@ export interface HealthResponse {
   llm_error?: string | null;
 }
 
+export interface MemoryCreateRequest {
+  candidate?: Record<string, unknown> | null;
+  candidates?: Array<Record<string, unknown>> | null;
+  session_id?: string | null;
+  source_message_id?: number | null;
+}
+
+export interface MemoryForgetRequest {
+  namespace?: string | null;
+  query?: string | null;
+  memory_ids?: Array<string> | null;
+  all?: boolean | null;
+  session_id?: string | null;
+  source_message_id?: number | null;
+}
+
 export interface MemoryListResponse {
   ok: boolean;
   memories: Array<Record<string, unknown>>;
+}
+
+export interface MemoryProposalDismissRequest {
+  session_id: string;
+  source_message_id: number;
+}
+
+export interface MemoryUpdateRequest {
+  content?: string | null;
+  structured_value?: Record<string, unknown> | null;
+  importance?: number | null;
+  expires_at?: string | null;
 }
 
 export interface PortfolioResponse {
@@ -66,9 +161,36 @@ export interface PortfolioResponse {
   coverage: Record<string, number>;
 }
 
+export interface PostSwapSuggestionsRequest {
+  session_id: string;
+  request_id: string;
+}
+
+export interface PriceAlertCreateRequest {
+  mint: string;
+  symbol: string;
+  direction: "below" | "above";
+  threshold_usd: number;
+  chain?: string;
+}
+
 export interface PriceAlertListResponse {
   ok: boolean;
   alerts: Array<Record<string, unknown>>;
+}
+
+export interface PriceAlertUpdateRequest {
+  status: "active" | "paused" | "cancelled";
+}
+
+export interface PushSubscriptionKeys {
+  p256dh: string;
+  auth: string;
+}
+
+export interface PushSubscriptionRequest {
+  endpoint: string;
+  keys?: PushSubscriptionKeys | null;
 }
 
 export interface ReadinessResponse {
@@ -82,6 +204,29 @@ export interface RecommendedPromptsResponse {
   prompts: Array<Record<string, unknown>>;
   source: string;
   cache_hit: boolean;
+}
+
+export interface SwapExecutionRequest {
+  request_id: string;
+  signed_transaction: string;
+}
+
+export interface SwapOrderRequest {
+  input_mint: string;
+  output_mint: string;
+  amount: string;
+  slippage_bps?: number | null;
+}
+
+export interface TradeStatusRequest {
+  session_id: string;
+  status: "pending" | "success" | "failed";
+  request_id?: string | null;
+  amount?: string | null;
+  input_symbol?: string | null;
+  output_symbol?: string | null;
+  stage?: string | null;
+  error_code?: string | null;
 }
 
 export interface UserContextResponse {
@@ -117,6 +262,13 @@ export interface WalletConnectionPayload {
   address: string;
 }
 
+export interface WalletLinkRequest {
+  connections: Array<WalletConnectionPayload>;
+  message: string;
+  signature: string;
+  challenge_id?: string | null;
+}
+
 export interface WalletLinkResponse {
   ok: boolean;
   user_id: string;
@@ -125,6 +277,11 @@ export interface WalletLinkResponse {
   connections: Array<WalletConnectionPayload>;
   summary: string;
   sync_status: string;
+}
+
+export interface WalletNonceRequest {
+  address: string;
+  origin?: string | null;
 }
 
 export interface WalletNonceResponse {
@@ -169,6 +326,7 @@ export type ApiPath =
   | "/trading/chat/stream"
   | "/trading/chat/trade-status"
   | "/trading/solana/discover"
+  | "/trading/solana/rpc"
   | "/trading/solana/swap/execute"
   | "/trading/solana/swap/intents"
   | "/trading/solana/swap/intents/{request_id}"

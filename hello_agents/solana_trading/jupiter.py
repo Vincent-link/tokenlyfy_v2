@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import logging
 import os
 import time
 from typing import Any, Dict, List, Optional
@@ -14,6 +15,7 @@ from hello_agents.infrastructure.http_client import get_http_limits
 
 
 SOL_MINT = "So11111111111111111111111111111111111111112"
+_logger = logging.getLogger(__name__)
 
 
 class JupiterError(RuntimeError):
@@ -63,10 +65,14 @@ class JupiterClient:
             self.referral_fee_bps = int(os.getenv("TOKENLYFY_REFERRAL_FEE_BPS", "0") or "0")
         except ValueError:
             self.referral_fee_bps = 0
+        if self.referral_account or self.referral_fee_bps != 0:
+            _logger.warning(
+                "jupiter_referral_disabled reason=semantic_policy_unsupported"
+            )
 
     @property
     def referral_enabled(self) -> bool:
-        return bool(self.referral_account and 50 <= self.referral_fee_bps <= 255)
+        return False
 
     @property
     def headers(self) -> Dict[str, str]:
@@ -260,6 +266,11 @@ class JupiterClient:
             except (KeyError, TypeError, ValueError):
                 continue
         return max(0, total)
+
+    async def rpc_call(self, method: str, params: Optional[List[Any]] = None) -> Any:
+        """Forward a single validated Solana JSON-RPC call and return its result field."""
+        payload = await self._rpc(method, list(params or []))
+        return payload.get("result")
 
     async def _rpc(self, method: str, params: List[Any]) -> Dict[str, Any]:
         client = self._client

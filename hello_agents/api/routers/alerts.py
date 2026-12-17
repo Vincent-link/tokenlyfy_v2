@@ -7,12 +7,11 @@ import logging
 import math
 import uuid
 from typing import Any
-from fastapi import APIRouter, Query, Request
+from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import JSONResponse
 import hello_agents.api.diagnostics as diagnostics_module
 import hello_agents.api.price_alerts as price_alerts_module
 import hello_agents.api.trading_storage as trading_storage_module
-import hello_agents.api.wallet_auth as wallet_auth_module
 from hello_agents.api.dependencies import ApplicationServices
 from hello_agents.api.rate_limit import allow_rate_limit
 from hello_agents.api.schemas import (
@@ -21,7 +20,9 @@ from hello_agents.api.schemas import (
     PriceAlertUpdateRequest,
     PushSubscriptionRequest,
     json_body_openapi,
+    read_json_dict,
 )
+from hello_agents.api.services.auth import require_auth_user
 
 logger = logging.getLogger(__name__)
 
@@ -29,7 +30,6 @@ logger = logging.getLogger(__name__)
 def build(services: ApplicationServices):
     app = APIRouter()
     _storage = services.storage
-    auth_store = services.auth_store
     push_service = services.push_service
     rate_limiter = services.rate_limiter
 
@@ -37,12 +37,7 @@ def build(services: ApplicationServices):
         "/alerts",
         responses={200: {"model": PriceAlertListResponse}},
     )
-    async def list_price_alerts(req: Request):
-        user_id, err = await wallet_auth_module.require_auth_user_async(
-            req.headers if req else None, auth_store
-        )
-        if err:
-            return JSONResponse(status_code=401, content={"ok": False, "error": err})
+    async def list_price_alerts(user_id: str = Depends(require_auth_user)):
         alerts = await asyncio.to_thread(_storage.list_price_alerts, user_id)
         return JSONResponse(content={"ok": True, "alerts": alerts})
 
@@ -50,12 +45,10 @@ def build(services: ApplicationServices):
         "/alerts",
         openapi_extra=json_body_openapi(PriceAlertCreateRequest),
     )
-    async def create_price_alert(req: Request):
-        user_id, err = await wallet_auth_module.require_auth_user_async(
-            req.headers if req else None, auth_store
-        )
-        if err:
-            return JSONResponse(status_code=401, content={"ok": False, "error": err})
+    async def create_price_alert(
+        req: Request,
+        user_id: str = Depends(require_auth_user),
+    ):
         if not await allow_rate_limit(
             rate_limiter, f"price-alert-create:{user_id}", limit=20, window_seconds=60
         ):
@@ -68,12 +61,10 @@ def build(services: ApplicationServices):
                     "retryable": True,
                 },
             )
-        try:
-            body = await req.json() if req is not None else {}
-        except Exception:
-            body = {}
-        if not isinstance(body, dict):
-            body = {}
+        body, body_error = await read_json_dict(req, empty_on_invalid_json=True)
+        if body_error is not None:
+            return body_error
+        assert body is not None
         mint = str(body.get("mint") or "").strip()
         symbol = str(body.get("symbol") or "").strip().upper()[:20]
         chain = str(body.get("chain") or "solana").strip().lower()
@@ -128,9 +119,7 @@ def build(services: ApplicationServices):
                 },
             )
         try:
-            prices = await asyncio.to_thread(
-                price_alerts_module.fetch_jupiter_prices_usd, [mint]
-            )
+            prices = await price_alerts_module.fetch_jupiter_prices_usd_async([mint])
             price = prices.get(mint)
         except Exception as exc:
             diagnostics_module._log_safe_failure("price_alert_validation_failed", exc)
@@ -166,12 +155,11 @@ def build(services: ApplicationServices):
         "/alerts/{alert_id}",
         openapi_extra=json_body_openapi(PriceAlertUpdateRequest),
     )
-    async def update_price_alert(req: Request, alert_id: str):
-        user_id, err = await wallet_auth_module.require_auth_user_async(
-            req.headers if req else None, auth_store
-        )
-        if err:
-            return JSONResponse(status_code=401, content={"ok": False, "error": err})
+    async def update_price_alert(
+        req: Request,
+        alert_id: str,
+        user_id: str = Depends(require_auth_user),
+    ):
         if not await allow_rate_limit(
             rate_limiter, f"price-alert-update:{user_id}", limit=20, window_seconds=60
         ):
@@ -184,12 +172,10 @@ def build(services: ApplicationServices):
                     "retryable": True,
                 },
             )
-        try:
-            body = await req.json() if req is not None else {}
-        except Exception:
-            body = {}
-        if not isinstance(body, dict):
-            body = {}
+        body, body_error = await read_json_dict(req, empty_on_invalid_json=True)
+        if body_error is not None:
+            return body_error
+        assert body is not None
         status_value = str(body.get("status") or "").strip().lower()
         alert = await asyncio.to_thread(
             _storage.set_price_alert_status, user_id, alert_id, status_value
@@ -201,12 +187,10 @@ def build(services: ApplicationServices):
         return JSONResponse(content={"ok": True, "alert": alert})
 
     @app.delete("/alerts/{alert_id}")
-    async def delete_price_alert(req: Request, alert_id: str):
-        user_id, err = await wallet_auth_module.require_auth_user_async(
-            req.headers if req else None, auth_store
-        )
-        if err:
-            return JSONResponse(status_code=401, content={"ok": False, "error": err})
+    async def delete_price_alert(
+        alert_id: str,
+        user_id: str = Depends(require_auth_user),
+    ):
         alert = await asyncio.to_thread(
             _storage.set_price_alert_status, user_id, alert_id, "cancelled"
         )
@@ -218,15 +202,10 @@ def build(services: ApplicationServices):
 
     @app.get("/alerts/notifications")
     async def list_price_alert_notifications(
-        req: Request,
         unread_only: bool = Query(False),
         limit: int = Query(50, ge=1, le=100),
+        user_id: str = Depends(require_auth_user),
     ):
-        user_id, err = await wallet_auth_module.require_auth_user_async(
-            req.headers if req else None, auth_store
-        )
-        if err:
-            return JSONResponse(status_code=401, content={"ok": False, "error": err})
         notifications = await asyncio.to_thread(
             _storage.list_alert_notifications,
             user_id,
@@ -236,12 +215,10 @@ def build(services: ApplicationServices):
         return JSONResponse(content={"ok": True, "notifications": notifications})
 
     @app.post("/alerts/notifications/{notification_id}/read")
-    async def read_price_alert_notification(req: Request, notification_id: str):
-        user_id, err = await wallet_auth_module.require_auth_user_async(
-            req.headers if req else None, auth_store
-        )
-        if err:
-            return JSONResponse(status_code=401, content={"ok": False, "error": err})
+    async def read_price_alert_notification(
+        notification_id: str,
+        user_id: str = Depends(require_auth_user),
+    ):
         ok = await asyncio.to_thread(
             _storage.mark_alert_notification_read, user_id, notification_id
         )
@@ -252,24 +229,19 @@ def build(services: ApplicationServices):
         return JSONResponse(content={"ok": True})
 
     @app.post("/alerts/notifications/read-all")
-    async def read_all_price_alert_notifications(req: Request):
-        user_id, err = await wallet_auth_module.require_auth_user_async(
-            req.headers if req else None, auth_store
-        )
-        if err:
-            return JSONResponse(status_code=401, content={"ok": False, "error": err})
+    async def read_all_price_alert_notifications(
+        user_id: str = Depends(require_auth_user),
+    ):
         updated = await asyncio.to_thread(
             _storage.mark_all_alert_notifications_read, user_id
         )
         return JSONResponse(content={"ok": True, "updated": updated})
 
     @app.get("/alerts/push/config")
-    async def price_alert_push_config(req: Request):
-        user_id, err = await wallet_auth_module.require_auth_user_async(
-            req.headers if req else None, auth_store
-        )
-        if err:
-            return JSONResponse(status_code=401, content={"ok": False, "error": err})
+    async def price_alert_push_config(
+        user_id: str = Depends(require_auth_user),
+    ):
+        _ = user_id
         return JSONResponse(
             content={
                 "ok": True,
@@ -321,12 +293,10 @@ def build(services: ApplicationServices):
         "/alerts/push/subscriptions",
         openapi_extra=json_body_openapi(PushSubscriptionRequest),
     )
-    async def add_price_alert_push_subscription(req: Request):
-        user_id, err = await wallet_auth_module.require_auth_user_async(
-            req.headers if req else None, auth_store
-        )
-        if err:
-            return JSONResponse(status_code=401, content={"ok": False, "error": err})
+    async def add_price_alert_push_subscription(
+        req: Request,
+        user_id: str = Depends(require_auth_user),
+    ):
         if not push_service.available:
             return push_error(503, "PUSH_UNAVAILABLE", "浏览器通知暂不可用")
         body, body_error = await read_push_body(req)
@@ -367,12 +337,10 @@ def build(services: ApplicationServices):
         "/alerts/push/subscriptions",
         openapi_extra=json_body_openapi(PushSubscriptionRequest),
     )
-    async def remove_price_alert_push_subscription(req: Request):
-        user_id, err = await wallet_auth_module.require_auth_user_async(
-            req.headers if req else None, auth_store
-        )
-        if err:
-            return JSONResponse(status_code=401, content={"ok": False, "error": err})
+    async def remove_price_alert_push_subscription(
+        req: Request,
+        user_id: str = Depends(require_auth_user),
+    ):
         body, body_error = await read_push_body(req)
         if body_error:
             return body_error

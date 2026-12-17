@@ -15,12 +15,16 @@ import os
 import re
 import sys
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import parse_qsl, urlparse
 
 from dotenv import dotenv_values
 
+from hello_agents.api.configuration import configured_llm_provider_for_url
 from hello_agents.solana_trading.capabilities import (
     SEMANTIC_TRANSACTION_VALIDATION_AVAILABLE,
+)
+from hello_agents.solana_trading.rust_accelerator import (
+    NATIVE_RUST_AVAILABLE,
 )
 
 
@@ -28,6 +32,9 @@ TRUE_VALUES = {"1", "true", "yes", "on"}
 FALSE_VALUES = {"0", "false", "no", "off", ""}
 PLACEHOLDER_MARKERS = ("replace-me", "your-", "example", "changeme", "todo")
 PUBLIC_SOLANA_HOSTS = {"api.mainnet-beta.solana.com", "api.devnet.solana.com"}
+_RPC_SECRET_QUERY_KEYS = frozenset(
+    {"api-key", "apikey", "api_key", "key", "token", "access_token", "secret", "auth"}
+)
 EXECUTION_STAGE_FLAGS = (
     "SOLANA_TRADE_PIPELINE_V2",
     "SOLANA_PREPARE_ENABLED",
@@ -55,7 +62,7 @@ def _https_origin(value: str) -> bool:
         return False
     try:
         parsed = urlparse(value)
-        parsed.port
+        _ = parsed.port
     except ValueError:
         return False
     return bool(
@@ -76,7 +83,7 @@ def _vapid_subject(value: str) -> bool:
         return False
     try:
         parsed = urlparse(value)
-        parsed.port
+        _ = parsed.port
     except ValueError:
         return False
     if parsed.scheme == "mailto":
@@ -186,6 +193,7 @@ def validate(
     profile: str,
     *,
     semantic_validation_available: bool = SEMANTIC_TRANSACTION_VALIDATION_AVAILABLE,
+    native_rust_available: bool | None = None,
 ) -> tuple[list[str], list[str]]:
     errors: list[str] = []
     warnings: list[str] = []
@@ -240,26 +248,94 @@ def validate(
     redis_url = config.get("RATE_LIMIT_REDIS_URL", "").strip()
     if not redis_url.startswith(("redis://", "rediss://")):
         errors.append("RATE_LIMIT_REDIS_URL 必须配置 Redis")
-    llm_url = urlparse(config.get("LLM_BASE_URL", ""))
+    turn_redis_url = config.get("CHAT_TURN_REDIS_URL", "").strip()
+    if turn_redis_url and not turn_redis_url.startswith(("redis://", "rediss://")):
+        errors.append("CHAT_TURN_REDIS_URL 若配置必须使用 redis:// 或 rediss://")
+
+    db_url = config.get("DATABASE_URL", "").strip().lower()
+    uses_pg = (
+        db_url.startswith(("postgresql://", "postgres://", "postgresql+psycopg://"))
+        or bool(config.get("POSTGRES_PASSWORD", "").strip())
+        or bool(config.get("PG_POOL_MAX_SIZE", "").strip())
+        or bool(config.get("WORKER_PG_POOL_MAX_SIZE", "").strip())
+    )
+    if uses_pg:
+        pool_specs = (
+            ("UVICORN_WORKERS", 1),
+            ("PG_POOL_MAX_SIZE", 12),
+            ("WORKER_PG_POOL_MAX_SIZE", 6),
+            ("PG_MAX_CONNECTIONS_BUDGET", 90),
+        )
+        parsed_pool: dict[str, int] = {}
+        for var_name, default_val in pool_specs:
+            raw_val = config.get(var_name, "").strip()
+            if not raw_val:
+                parsed_pool[var_name] = default_val
+                continue
+            try:
+                int_val = int(raw_val)
+            except ValueError:
+                errors.append(f"{var_name} 必须是正整数")
+                continue
+            if int_val <= 0:
+                errors.append(f"{var_name} 必须是正整数")
+                continue
+            parsed_pool[var_name] = int_val
+        if len(parsed_pool) == len(pool_specs):
+            required_conns = (
+                parsed_pool["UVICORN_WORKERS"] * parsed_pool["PG_POOL_MAX_SIZE"]
+                + parsed_pool["WORKER_PG_POOL_MAX_SIZE"]
+            )
+            budget = parsed_pool["PG_MAX_CONNECTIONS_BUDGET"]
+            if required_conns > budget:
+                errors.append(
+                    f"PostgreSQL 连接池总配额超限：{required_conns} > {budget} "
+                    f"(UVICORN_WORKERS={parsed_pool['UVICORN_WORKERS']} * "
+                    f"PG_POOL_MAX_SIZE={parsed_pool['PG_POOL_MAX_SIZE']} + "
+                    f"WORKER_PG_POOL_MAX_SIZE={parsed_pool['WORKER_PG_POOL_MAX_SIZE']})"
+                )
+    llm_url_raw = config.get("LLM_BASE_URL", "")
+    llm_url = urlparse(llm_url_raw)
     if llm_url.scheme != "https" or not llm_url.hostname:
         errors.append("LLM_BASE_URL 必须是 HTTPS 地址")
-    llm_key_names = (
-        "LLM_API_KEY",
-        "DASHSCOPE_API_KEY",
-        "DEEPSEEK_API_KEY",
-        "OPENAI_API_KEY",
-        "MODELSCOPE_API_KEY",
-        "MOONSHOT_API_KEY",
-        "ZHIPU_API_KEY",
+    provider_label, preferred_key, llm_key_names = configured_llm_provider_for_url(
+        llm_url_raw
     )
     if not any(_present_secret(config, name) for name in llm_key_names):
-        errors.append("必须配置一个非占位的 LLM API key")
+        errors.append(
+            f"必须配置一个非占位的 LLM API key（{preferred_key}，{provider_label}）"
+        )
 
     rpc = urlparse(config.get("SOLANA_RPC_URL", ""))
     if rpc.scheme != "https" or not rpc.hostname:
         errors.append("SOLANA_RPC_URL 必须是 HTTPS 地址")
     elif rpc.hostname in PUBLIC_SOLANA_HOSTS:
         errors.append("生产环境必须使用有配额的专用 Solana RPC，不能使用公共节点")
+
+    frontend_rpc_raw = config.get("VITE_SOLANA_RPC_URL", "").strip()
+    if frontend_rpc_raw:
+        frontend_rpc = urlparse(frontend_rpc_raw)
+        frontend_rpc_err = False
+        if frontend_rpc.scheme != "https" or not frontend_rpc.hostname:
+            errors.append("VITE_SOLANA_RPC_URL 必须是 HTTPS 地址（推荐留空以走后端 /api/trading/solana/rpc 代理）")
+            frontend_rpc_err = True
+        if frontend_rpc.hostname in PUBLIC_SOLANA_HOSTS:
+            errors.append("VITE_SOLANA_RPC_URL 禁止使用 Solana 公共 RPC（请留空走后端代理）")
+            frontend_rpc_err = True
+        if (
+            frontend_rpc.username
+            or frontend_rpc.password
+            or any(k.lower() in _RPC_SECRET_QUERY_KEYS for k, _v in parse_qsl(frontend_rpc.query, keep_blank_values=True))
+        ):
+            errors.append("VITE_SOLANA_RPC_URL 不得包含凭证或 API Key 查询参数（会被打包进前端静态产物）")
+            frontend_rpc_err = True
+        if frontend_rpc_raw == config.get("SOLANA_RPC_URL", "").strip():
+            errors.append("VITE_SOLANA_RPC_URL 不得直接复用后端 SOLANA_RPC_URL，请留空以使用后端受限 RPC 代理")
+            frontend_rpc_err = True
+        if not frontend_rpc_err:
+            warnings.append(
+                "已配置独立 VITE_SOLANA_RPC_URL；请确认该端点已启用严格的 Origin/Referer 白名单与前端配额限制，或留空改用后端 /api/trading/solana/rpc 代理"
+            )
 
     if not _positive_finite(config, "SOLANA_MAX_ORDER_USD", 1000):
         errors.append("SOLANA_MAX_ORDER_USD 必须是 0 到 1000 的有限数")
@@ -280,7 +356,11 @@ def validate(
             errors.append(str(exc))
             execution_stages[flag] = False
 
-    enabled_stages = [flag for flag, enabled in execution_stages.items() if enabled]
+    enabled_stages = [
+        flag
+        for flag, enabled in execution_stages.items()
+        if enabled and flag != "SOLANA_RECONCILE_ENABLED"
+    ]
     if not trading_enabled and enabled_stages:
         errors.append(
             "SOLANA_TRADING_ENABLED 关闭时不得开启阶段开关: " + ", ".join(enabled_stages)
@@ -290,6 +370,44 @@ def validate(
     semantic_error = "交易提交暂不可用：独立交易指令语义校验尚未完成"
     if execution_stages.get("SOLANA_SUBMIT_ENABLED") and not semantic_validation_available:
         errors.append(semantic_error)
+
+    try:
+        require_rust = _enabled(config, "REQUIRE_NATIVE_RUST", True)
+    except ValueError as exc:
+        errors.append(str(exc))
+        require_rust = True
+    if not require_rust:
+        if profile == "public-trading" or execution_stages.get("SOLANA_SUBMIT_ENABLED"):
+            errors.append("生产交易必须启用 REQUIRE_NATIVE_RUST=1，禁止静默退回纯 Python 校验器")
+        else:
+            warnings.append("REQUIRE_NATIVE_RUST 未开启；建议在生产容器启用 REQUIRE_NATIVE_RUST=1 以强制原生 Rust 校验器")
+    elif native_rust_available is False:
+        errors.append("REQUIRE_NATIVE_RUST=1 已启用，但当前环境未安装原生 Rust 校验器 noa_tx_verifier")
+
+    referral_account = config.get("TOKENLYFY_REFERRAL_ACCOUNT", "").strip()
+    raw_referral_bps = config.get("TOKENLYFY_REFERRAL_FEE_BPS", "").strip()
+    try:
+        referral_bps = int(raw_referral_bps) if raw_referral_bps else 0
+    except ValueError:
+        referral_bps = -1
+    if referral_account or referral_bps != 0:
+        errors.append(
+            "已配置 TOKENLYFY_REFERRAL_ACCOUNT 或 TOKENLYFY_REFERRAL_FEE_BPS，但当前交易策略尚不支持 referral_fee 订单"
+        )
+
+    try:
+        from hello_agents.trading.fact_registry import load_fact_registry
+
+        registry = load_fact_registry()
+        if any(
+            registry.validate_reference(fact.id).status == "stale"
+            for fact in registry.facts
+        ):
+            warnings.append(
+                "官方协议事实库存在已超过复核截止日的条目，请尽快核验更新（solana_facts.v1.json）"
+            )
+    except Exception as exc:
+        warnings.append(f"无法校验官方协议事实库有效期（{type(exc).__name__}）")
 
     if profile == "controlled-beta":
         if trading_enabled:
@@ -333,9 +451,21 @@ def main() -> int:
         choices=("controlled-beta", "public-trading"),
         default="controlled-beta",
     )
+    parser.add_argument(
+        "--check-runtime-rust",
+        action="store_true",
+        help="Verify the compiled noa_tx_verifier extension in the current Python runtime.",
+    )
     args = parser.parse_args()
+    check_runtime_rust = args.check_runtime_rust or (
+        os.getenv("REQUIRE_NATIVE_RUST", "").strip().lower() in TRUE_VALUES
+    )
     try:
-        errors, warnings = validate(_load_config(args.env_file), args.profile)
+        errors, warnings = validate(
+            _load_config(args.env_file),
+            args.profile,
+            native_rust_available=NATIVE_RUST_AVAILABLE if check_runtime_rust else None,
+        )
     except OSError as exc:
         print(f"[FAIL] 无法读取配置文件: {exc}", file=sys.stderr)
         return 1

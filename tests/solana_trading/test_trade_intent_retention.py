@@ -219,3 +219,28 @@ def test_store_initialization_scrubs_legacy_terminal_rows(intent_store):
     assert row["state"] == "confirmed"
     assert row["signed_transaction"] is None
     assert row["wallet_signature"] is None
+
+
+def test_deferred_startup_scrub_and_explicit_maintenance_scrub(intent_store):
+    storage, store = intent_store
+    _create_submitting(store, request_id="request-deferred-scrub")
+    with storage._connect() as conn:
+        conn.execute(
+            """
+            UPDATE solana_trade_intents
+            SET state = 'confirmed', signed_transaction = ?, wallet_signature = ?
+            WHERE request_id = ?
+            """,
+            (SIGNED_TRANSACTION, WALLET_SIGNATURE, "request-deferred-scrub"),
+        )
+        conn.commit()
+
+    deferred_store = TradeIntentStore(storage, run_startup_scrub=False)
+    row_before = _raw_sensitive_material(storage, "request-deferred-scrub")
+    assert row_before["signed_transaction"] == SIGNED_TRANSACTION
+    assert row_before["wallet_signature"] == WALLET_SIGNATURE
+
+    deferred_store.run_maintenance_scrub()
+    row_after = _raw_sensitive_material(storage, "request-deferred-scrub")
+    assert row_after["signed_transaction"] is None
+    assert row_after["wallet_signature"] is None

@@ -202,6 +202,17 @@ def check_proof_record(
     return proof
 
 
+def _normalize_loaded_addresses(value: Any) -> Dict[str, list[Any]]:
+    if not isinstance(value, dict):
+        return {"writable": [], "readonly": []}
+    writable = value.get("writable")
+    readonly = value.get("readonly")
+    return {
+        "writable": list(writable) if isinstance(writable, list) else [],
+        "readonly": list(readonly) if isinstance(readonly, list) else [],
+    }
+
+
 async def verify_confirmed_transaction(
     *,
     client: Any,
@@ -227,9 +238,11 @@ async def verify_confirmed_transaction(
     if result is None:
         return False
     require_fn(message_hash_fn(result["transaction"][0]) == proof["messageHash"])
+    meta = result["meta"]
     require_fn(
-        result["meta"]["err"] is None
-        and result["meta"].get("loadedAddresses") == proof["loadedAddresses"]
+        meta["err"] is None
+        and _normalize_loaded_addresses(meta.get("loadedAddresses"))
+        == _normalize_loaded_addresses(proof.get("loadedAddresses"))
     )
-    check_effects_fn(proof, result["meta"])
+    check_effects_fn(proof, meta)
     return True

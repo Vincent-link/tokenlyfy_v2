@@ -106,7 +106,7 @@ def _evidence(tool_results: Iterable[dict[str, Any]], mint: str) -> tuple[dict, 
         return None
     token, resolution = payload.get("token"), payload.get("resolution")
     technical = payload.get("technical_check", {})
-    if not all(isinstance(item, dict) for item in (token, resolution, technical)):
+    if not isinstance(token, dict) or not isinstance(resolution, dict) or not isinstance(technical, dict):
         return None
     for item in (token, technical, resolution):
         if _unsupported_evidence(item):

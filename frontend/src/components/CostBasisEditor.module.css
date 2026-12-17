@@ -1,0 +1,43 @@
+.triggerButton {
+  border: 1px solid #47698e;
+  border-radius: 8px;
+  background: #18222e;
+  color: #b5d7ff;
+  padding: 9px 14px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.modal {
+  width: min(620px, 90vw);
+  max-height: 85vh;
+  overflow: auto;
+}
+
+.modal label {
+  display: block;
+  margin: 18px 0;
+}
+
+.modal input,
+.modal select {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  margin-top: 8px;
+  padding: 10px;
+  background: #15171c;
+  color: #eee;
+  border: 1px solid #454852;
+  border-radius: 6px;
+}
+
+.modal p {
+  color: #a5aab5;
+  font-size: 0.86rem;
+  line-height: 1.6;
+}
+
+.modal a {
+  color: #91bcf3;
+}

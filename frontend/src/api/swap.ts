@@ -31,6 +31,8 @@ export interface TokenInfo {
   name: string;
   decimals: number;
   logo_uri?: string;
+  token_program?: string;
+  tags?: string[];
   verified?: boolean;
   liquidity_usd?: number;
   holder_count?: number;
@@ -384,12 +386,19 @@ export interface DiscoveryResponse {
   category?: string;
   interval?: string;
   disclaimer?: string;
+  stale?: boolean;
+  cached?: boolean;
+  cached_at?: string | null;
   candidates?: DiscoveryCandidate[];
   error?: string;
 }
 
-export function searchTokens(q: string, limit = 20): Promise<TokenSearchResponse> {
-  return apiGet<TokenSearchResponse>('/trading/solana/tokens/search', { q, limit });
+export function searchTokens(
+  q: string,
+  limit = 20,
+  options?: { signal?: AbortSignal },
+): Promise<TokenSearchResponse> {
+  return apiGet<TokenSearchResponse>('/trading/solana/tokens/search', { q, limit }, undefined, options);
 }
 
 export function discoverTokens(
@@ -499,8 +508,19 @@ async function recoverJupiterIntent(requestId: string): Promise<string | null> {
   }
 }
 
-/** Map raw wallet / API errors to short Chinese UI copy. */
-export function friendlySwapError(err: unknown): string {
+function activeUiLocale(): 'zh' | 'en' {
+  return typeof document !== 'undefined' &&
+    document.documentElement?.lang?.toLowerCase().startsWith('en')
+    ? 'en'
+    : 'zh';
+}
+
+/** Map raw wallet / API errors to short localized UI copy. */
+export function friendlySwapError(
+  err: unknown,
+  locale: 'zh' | 'en' = activeUiLocale(),
+): string {
+  const isEn = locale === 'en';
   if (err instanceof SwapOrderExpiredError && err.code === 'TRANSACTION_EXPIRED') return err.message;
   const raw = err instanceof Error ? err.message : String(err ?? '');
   const lower = raw.toLowerCase();
@@ -514,28 +534,44 @@ export function friendlySwapError(err: unknown): string {
   if (providerFallback) return providerFallback;
 
   if (raw === 'WALLET_SIGNATURE_TIMEOUT') {
-    return '钱包在 30 秒内没有响应。请解锁钱包并检查浏览器工具栏中的钱包窗口，然后重新准备交易。';
+    return isEn
+      ? 'Wallet did not respond within 30 seconds. Unlock your wallet, check the extension window, and prepare the trade again.'
+      : '钱包在 30 秒内没有响应。请解锁钱包并检查浏览器工具栏中的钱包窗口，然后重新准备交易。';
   }
   if (raw === 'SWAP_QUOTE_TIMEOUT') {
-    return '报价服务响应超时，已停止等待。请检查网络后重新获取报价。';
+    return isEn
+      ? 'Quote request timed out. Check your network and fetch a new quote.'
+      : '报价服务响应超时，已停止等待。请检查网络后重新获取报价。';
   }
   if (err instanceof SwapRequestError) {
     if (err.operation === 'prepare' && err.code === 'TIMEOUT') {
-      return '准备交易超时，已结束等待。请检查网络并重新准备交易。';
+      return isEn
+        ? 'Preparing the transaction timed out. Check your network and try preparing again.'
+        : '准备交易超时，已结束等待。请检查网络并重新准备交易。';
     }
     if (err.operation === 'prepare' && err.code === 'ABORTED') {
-      return '已停止准备交易。你可以核对报价后重新尝试。';
+      return isEn
+        ? 'Stopped preparing the transaction. Review the quote and retry when ready.'
+        : '已停止准备交易。你可以核对报价后重新尝试。';
     }
     if (err.code === 'TIMEOUT') {
-      return '报价服务响应超时，已停止等待。请检查网络后重新获取报价。';
+      return isEn
+        ? 'Quote request timed out. Check your network and fetch a new quote.'
+        : '报价服务响应超时，已停止等待。请检查网络后重新获取报价。';
     }
-    return '已停止等待报价。你可以检查网络后重新获取。';
+    return isEn
+      ? 'Stopped waiting for the quote. Check your network and request a new quote.'
+      : '已停止等待报价。你可以检查网络后重新获取。';
   }
   if (/prepared swap order expired|订单已过期|order expired/i.test(raw)) {
-    return '待签名交易已过期，请重新准备并核对最新报价。';
+    return isEn
+      ? 'The prepared transaction expired. Prepare again and verify the latest quote.'
+      : '待签名交易已过期，请重新准备并核对最新报价。';
   }
   if (/交易状态待确认|结果暂时未知|transaction status unknown/i.test(raw)) {
-    return '钱包已完成签名，但链上结果暂时无法确认。请勿重复提交，可稍后刷新交易状态。';
+    return isEn
+      ? 'Wallet signature completed, but on-chain confirmation is still pending. Do not resubmit; refresh status shortly.'
+      : '钱包已完成签名，但链上结果暂时无法确认。请勿重复提交，可稍后刷新交易状态。';
   }
 
   // 滑点 / 模拟失败优先于「用户取消」。
@@ -545,31 +581,48 @@ export function friendlySwapError(err: unknown): string {
     ) ||
     lower.includes('slippage')
   ) {
-    return '报价已过期或价格波动超过滑点。请点「刷新报价」后立即 Confirm。';
+    return isEn
+      ? 'Quote expired or price moved beyond slippage. Click Refresh Quote and Confirm promptly.'
+      : '报价已过期或价格波动超过滑点。请点「刷新报价」后立即 Confirm。';
   }
   if (
     /unable to simulate|simulation failed|failed to simulate|无法模拟|simulate.*result/i.test(raw)
   ) {
-    return '钱包无法模拟该交易（报价可能已过期）。请点「刷新报价」后立即 Confirm。';
+    return isEn
+      ? 'Wallet could not simulate this transaction (the quote may have expired). Refresh Quote and Confirm promptly.'
+      : '钱包无法模拟该交易（报价可能已过期）。请点「刷新报价」后立即 Confirm。';
   }
   if (
     /user rejected|rejected the request|denied|取消|拒绝|user cancelled/i.test(raw) ||
     lower.includes('4001') ||
     lower.includes('user_rejected')
   ) {
-    return '你已在钱包中取消签名。若刚才出现滑点/模拟失败，请刷新报价后再试。';
+    return isEn
+      ? 'Signature was cancelled in your wallet. If simulation or slippage failed, refresh the quote and retry.'
+      : '你已在钱包中取消签名。若刚才出现滑点/模拟失败，请刷新报价后再试。';
   }
   if (/insufficient.*(?:gas|fee|lamports)|(?:gas|fee).*insufficient/i.test(raw)) {
-    return 'SOL 不足以支付本次网络费，请充值 SOL 后重新检测余额。';
+    return isEn
+      ? 'Insufficient SOL for network fees. Deposit SOL and recheck balances.'
+      : 'SOL 不足以支付本次网络费，请充值 SOL 后重新检测余额。';
   }
   if (/insufficient|not enough|余额不足|funds/i.test(raw)) {
-    return '输入资产余额不足，请降低数量或充值该资产；网络费需另备少量 SOL，以钱包确认页为准。';
+    return isEn
+      ? 'Insufficient input token balance. Reduce the amount or top up the asset, and keep a small amount of SOL for fees.'
+      : '输入资产余额不足，请降低数量或充值该资产；网络费需另备少量 SOL，以钱包确认页为准。';
   }
   if (/wallet.*locked|locked wallet|wallet is locked|钱包.*锁定/i.test(raw)) {
-    return '钱包当前处于锁定状态，请先解锁 Phantom 或 Backpack 后重试。';
+    return isEn
+      ? 'Your wallet is locked. Unlock Phantom or Backpack and try again.'
+      : '钱包当前处于锁定状态，请先解锁 Phantom 或 Backpack 后重试。';
   }
   if (/phantom|backpack|wallet not found|请连接.*钱包|signtransaction|no provider/i.test(raw)) {
-    return '未检测到可用的 Solana 钱包，请安装并解锁 Phantom 或 Backpack 后重试。';
+    return isEn
+      ? 'No active Solana wallet detected. Install and unlock Phantom or Backpack, then retry.'
+      : '未检测到可用的 Solana 钱包，请安装并解锁 Phantom 或 Backpack 后重试。';
+  }
+  if (isEn) {
+    return 'Unable to complete the swap right now. Check your wallet and network, refresh the quote, and retry.';
   }
   return '交易暂时无法完成。请检查钱包与网络状态，刷新报价后重试。';
 }
@@ -705,6 +758,22 @@ export async function prepareSignedSwap(
   }
 }
 
+const NON_AMBIGUOUS_PRE_SUBMIT_CODES = new Set([
+  'SUBMIT_DISABLED',
+  'TRADING_DISABLED',
+  'SEMANTIC_VALIDATION_UNAVAILABLE',
+  'WALLET_TRADING_HALTED',
+  'WALLET_HALTED',
+]);
+
+function isDeterministicPreSubmitError(error: unknown): boolean {
+  if (!(error instanceof ApiError)) return false;
+  if (typeof error.status === 'number' && error.status >= 400 && error.status < 500) {
+    return error.status !== 408 && error.status !== 429;
+  }
+  return Boolean(error.code && NON_AMBIGUOUS_PRE_SUBMIT_CODES.has(error.code));
+}
+
 export async function signAndExecutePreparedSwap(
   prepared: PreparedSwapOrder,
   wallet: WalletContextState,
@@ -742,7 +811,10 @@ export async function signAndExecutePreparedSwap(
     result = await executeJupiterOrder(prepared.requestId, serialized, {
       signal: controller.signal,
     });
-  } catch {
+  } catch (error) {
+    if (isDeterministicPreSubmitError(error)) {
+      throw error;
+    }
     try {
       const recoveredSignature = await recoverJupiterIntent(prepared.requestId);
       if (recoveredSignature) return recoveredSignature;

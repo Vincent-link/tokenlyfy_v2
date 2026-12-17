@@ -1,4 +1,4 @@
-import { useWallet } from '@solana/wallet-adapter-react';
+import { type WalletContextState } from '@solana/wallet-adapter-react';
 import { useEffect, useReducer, useRef, useState } from 'react';
 import { postTradeStatus, type ChatTradeStatusPayload } from '../api/chat';
 import { ApiError } from '../api/client';
@@ -21,6 +21,7 @@ import {
   type TokenInfo,
 } from '../api/swap';
 import { useAuthContext } from '../context/TradingContext';
+import { useActiveSigningWallet } from '../hooks/useActiveSigningWallet';
 import { useSolanaWalletConnect } from '../hooks/useSolanaWalletConnect';
 import {
   createAsyncRequestLifecycle,
@@ -56,11 +57,7 @@ import {
 import { swapSubmissionBlockCode } from '../lib/swapSubmissionPolicy';
 import { deadlineState } from '../lib/timedAbortController';
 import { classifyTradeStatusFailure } from '../lib/tradeStatusFailure';
-import {
-  addressFromTradingUserId,
-  getStoredTradingUserId,
-  getWalletSessionConnectionState,
-} from '../lib/walletAuthStorage';
+import { addressFromTradingUserId, getStoredTradingUserId } from '../lib/walletAuthStorage';
 
 import type { SwapReviewProps } from '../components/swap/types';
 
@@ -88,9 +85,11 @@ export function useSwapController({
   onTradeStatus,
   onSwapSuccess,
 }: SwapReviewProps) {
-  const wallet = useWallet();
+  const { session: activeWallet, signingWallet } = useActiveSigningWallet();
   const { userId } = useAuthContext();
   const walletConnect = useSolanaWalletConnect();
+  const _unusedWalletContextCheck: WalletContextState = signingWallet;
+  void _unusedWalletContextCheck;
   const draftStorageKey = swapDraftStorageKey({
     sessionId,
     inputMint: inputMint || inputSymbol.toUpperCase(),
@@ -157,7 +156,7 @@ export function useSwapController({
   const requestScopeKey = [
     sessionId || '',
     userId || '',
-    wallet.publicKey?.toBase58() || '',
+    activeWallet.address || '',
     inputMint || inputSymbol.toUpperCase(),
     outputMint || outputSymbol.toUpperCase(),
     readOnly ? 'read-only' : 'interactive',
@@ -166,6 +165,8 @@ export function useSwapController({
   const requestScopeRef = useRef(requestScopeKey);
   const renderedScopeRef = useRef(requestScopeKey);
   const statusReportChainRef = useRef<Promise<void>>(Promise.resolve());
+  const preparingInFlightRef = useRef(false);
+  const signingInFlightRef = useRef(false);
   renderedScopeRef.current = requestScopeKey;
   const loading = draft.phase === 'quoting';
   const preparing = draft.phase === 'preparing';
@@ -253,13 +254,9 @@ export function useSwapController({
 
   const inSym = (preview?.input?.symbol || inputSymbol).toUpperCase();
   const outSym = (preview?.output?.symbol || outputSymbol).toUpperCase();
-  const walletAddress = wallet.publicKey?.toBase58();
+  const walletAddress = activeWallet.address;
   const sessionAddress = addressFromTradingUserId(userId);
-  const walletConnectionState = getWalletSessionConnectionState(
-    userId,
-    walletAddress,
-    wallet.connected,
-  );
+  const walletConnectionState = activeWallet.connectionState;
 
   useEffect(() => {
     let cancelled = false;
@@ -322,6 +319,9 @@ export function useSwapController({
   const quoteAgeSec = Math.max(0, Math.floor(quoteAgeMs / 1000));
   const priceImpactValue = Math.abs(Number(preview?.priceImpactPct ?? 0));
   const highPriceImpact = Number.isFinite(priceImpactValue) && priceImpactValue >= 3;
+  const lowTokenCheckScore =
+    preview?.risk != null && Number.isFinite(preview.risk.score) && preview.risk.score < 60;
+  const severeSwapRisk = highPriceImpact || lowTokenCheckScore;
 
   useEffect(() => {
     if (!quotedAt || done) return;
@@ -534,7 +534,8 @@ export function useSwapController({
   };
 
   const prepareForSignature = async () => {
-    if (!input || !output || done || interactionBlocked) return;
+    if (!input || !output || done || interactionBlocked || preparingInFlightRef.current) return;
+    preparingInFlightRef.current = true;
     const revision = draftRef.current.revision;
     const requestScope = requestScopeRef.current;
     const expiredNow = quotedAt == null || Date.now() - quotedAt >= SWAP_QUOTE_TTL_MS;
@@ -544,6 +545,7 @@ export function useSwapController({
       Boolean(error) ||
       expiredNow
     ) {
+      preparingInFlightRef.current = false;
       invalidateCurrentQuote();
       setError(expiredNow ? '当前报价已过期，请重新获取报价。' : '当前报价已失效，请重新获取报价。');
       setErrorCode('QUOTE_INVALID');
@@ -561,6 +563,7 @@ export function useSwapController({
       setErrorDetails(null);
       dispatchDraft({ type: 'failed', revision });
     });
+    draftRef.current = swapDraftReducer(draftRef.current, { type: 'prepare_started', revision });
     dispatchDraft({ type: 'prepare_started', revision });
     setPreparedOrder(null);
     setError(null);
@@ -569,7 +572,7 @@ export function useSwapController({
     try {
       // /swap/prepare 返回同一次 Jupiter Order 的条款和待签名交易。
       // 不在异步请求完成后自动唤起钱包。
-      const prepared = await prepareSignedSwap(reviewToPrepare, wallet, {
+      const prepared = await prepareSignedSwap(reviewToPrepare, signingWallet, {
         signal: request.signal,
         // The component lifecycle owns the only visible deadline and outcome.
         timeoutMs: null,
@@ -584,6 +587,7 @@ export function useSwapController({
       setQuotedAt(Date.now());
       setNow(Date.now());
       setPreparedOrder(prepared);
+      draftRef.current = swapDraftReducer(draftRef.current, { type: 'prepare_succeeded', revision });
       dispatchDraft({ type: 'prepare_succeeded', revision });
     } catch (e) {
       if (draftRef.current.revision !== revision || requestScopeRef.current !== requestScope) {
@@ -600,23 +604,28 @@ export function useSwapController({
           : e instanceof ApiError ? e.code || null : null,
       );
       setErrorDetails(e instanceof ApiError ? e.details || null : null);
+      draftRef.current = swapDraftReducer(draftRef.current, { type: 'failed', revision });
       dispatchDraft({ type: 'failed', revision });
+    } finally {
+      preparingInFlightRef.current = false;
     }
   };
 
   const signPreparedSwap = async () => {
-    if (!preparedOrder || signing || done || interactionBlocked) return;
+    if (!preparedOrder || signing || signingInFlightRef.current || done || interactionBlocked) return;
+    signingInFlightRef.current = true;
     const signingScope = renderedScopeRef.current;
     const preparedOutputAmount = preview?.output?.amount;
     const revision = draftRef.current.revision;
     setWalletSigned(false);
+    draftRef.current = swapDraftReducer(draftRef.current, { type: 'sign_started', revision });
     dispatchDraft({ type: 'sign_started', revision });
     setError(null);
     setErrorCode(null);
     setErrorDetails(null);
     const isStillCurrent = () => mountedRef.current && !invalidatedRef.current && renderedScopeRef.current === signingScope;
     // 必须先在当前 click 调用栈内触发 signTransaction，再做任何 await/状态上报。
-    const signatureRequest = signAndExecutePreparedSwap(preparedOrder, wallet, {
+    const signatureRequest = signAndExecutePreparedSwap(preparedOrder, signingWallet, {
       isCurrent: isStillCurrent,
       onSigned: () => {
         if (!isStillCurrent()) return;
@@ -670,6 +679,7 @@ export function useSwapController({
       });
       dispatchDraft({ type: 'failed', revision });
     } finally {
+      signingInFlightRef.current = false;
       if (mountedRef.current) setPreparedOrder(null);
     }
   };
@@ -766,7 +776,7 @@ export function useSwapController({
     done ||
     walletConnectionState !== 'connected' ||
     (!quoteCanBePrepared && !preparedCanBeSigned);
-  const signingWalletName = wallet.wallet?.adapter.name || '钱包';
+  const signingWalletName = activeWallet.walletName || '钱包';
   // A slower portfolio refresh must not overwrite the balance checked with
   // this exact quote (especially when calculating the native SOL maximum).
   const displayedBalance = preview?.inputBalance?.available ?? inputBalance;
@@ -822,6 +832,7 @@ export function useSwapController({
     isNativeInput,
     loadPreview,
     loading,
+    lowTokenCheckScore,
     maxAmount,
     nativeMaxAmount,
     now,
@@ -849,6 +860,7 @@ export function useSwapController({
     reviewedCosts,
     rootRef,
     sessionAddress,
+    severeSwapRisk,
     showLatestQuote,
     signPreparedSwap,
     signing,

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+
 from .agent import TradingAgent
 from .config import (
     build_intent_llm,
@@ -14,6 +16,7 @@ from .config import (
     get_max_turns,
     get_reasoning_max_turns,
     get_reasoning_model_id,
+    is_gemini_endpoint,
 )
 from .intent import (
     INTENT_ALLOCATION,
@@ -25,6 +28,7 @@ from .intent import (
     INTENT_STRATEGY,
     INTENT_TOKEN_DETAIL,
     IntentResult,
+    aclassify_trading_intent,
     classify_trading_intent,
 )
 from .prompts import TRADING_REASONING_PROMPT_EXTRA, TRADING_SYSTEM_PROMPT
@@ -82,18 +86,25 @@ def get_intent_tool_policy(intent_name: str | None) -> tuple[frozenset[str] | No
         return None, None
     if intent_name == INTENT_CONCEPT:
         return frozenset(), 0
-    return _INTENT_TOOL_POLICY.get(intent_name, (frozenset(), 0))
+    allowed, budget = _INTENT_TOOL_POLICY.get(intent_name, (frozenset(), 0))
+    if (
+        os.getenv("EXECUTION_AUDIT_ENABLED", "").strip().lower() in {"1", "true", "yes"}
+        and intent_name in {INTENT_TOKEN_DETAIL, INTENT_RISK}
+    ):
+        allowed = allowed | {"audit_solana_execution_quality"}
+    return allowed, budget
 
 
 def build_trading_llm(*, use_reasoning: bool = False):
     """按意图选择快速模型或推理模型。"""
     from hello_agents.core.llm import HelloAgentsLLM
 
+    model = get_reasoning_model_id() if use_reasoning else get_fast_model_id()
+    if is_gemini_endpoint(os.getenv("LLM_BASE_URL"), model):
+        return HelloAgentsLLM(model=model)
     if use_reasoning:
-        model = get_reasoning_model_id()
         # 推理模型温度略低，利于稳妥分析
         return HelloAgentsLLM(model=model, temperature=0.4)
-    model = get_fast_model_id()
     return HelloAgentsLLM(model=model, temperature=0.7)
 
 
@@ -160,6 +171,7 @@ __all__ = [
     "create_trading_assistant",
     "build_trading_llm",
     "build_intent_llm",
+    "aclassify_trading_intent",
     "classify_trading_intent",
     "IntentResult",
     "TRADING_SYSTEM_PROMPT",

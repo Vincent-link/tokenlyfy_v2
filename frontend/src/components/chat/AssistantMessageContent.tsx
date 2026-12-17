@@ -1,12 +1,10 @@
 import { memo, useMemo, type ReactNode } from 'react';
-import ReactMarkdown from 'react-markdown';
-import remarkGfm from 'remark-gfm';
-import {
-  type ChatQuickAction
-} from '../../api/chat';
+import { SafeMarkdown } from './SafeMarkdown';
+import { type ChatQuickAction } from '../../api/chat';
+import { useI18n } from '../../i18n/I18nContext';
 import {
   resolveAssistantNextSteps,
-  type InlineNextStepAction
+  type InlineNextStepAction,
 } from '../../lib/inlineNextSteps';
 import {
   formatThinkingDuration,
@@ -37,14 +35,14 @@ export const AssistantMessageContent = memo(function AssistantMessageContent({
     const cleanContent = [resolved.beforeMarkdown, resolved.afterMarkdown]
       .filter(Boolean)
       .join('\n\n');
-    return <><ReactMarkdown remarkPlugins={[remarkGfm]}>{cleanContent}</ReactMarkdown>{children}</>;
+    return <><SafeMarkdown>{cleanContent}</SafeMarkdown>{children}</>;
   }
   return (
     <>
       {resolved.beforeMarkdown && (
-        <ReactMarkdown remarkPlugins={[remarkGfm]}>
+        <SafeMarkdown>
           {resolved.beforeMarkdown}
-        </ReactMarkdown>
+        </SafeMarkdown>
       )}
       {children}
       <section className="chat-inline-actions" aria-label={resolved.heading}>
@@ -68,7 +66,7 @@ export const AssistantMessageContent = memo(function AssistantMessageContent({
         </div>
       </section>
       {resolved.afterMarkdown && (
-        <ReactMarkdown remarkPlugins={[remarkGfm]}>{resolved.afterMarkdown}</ReactMarkdown>
+        <SafeMarkdown>{resolved.afterMarkdown}</SafeMarkdown>
       )}
     </>
   );
@@ -124,6 +122,7 @@ export const ChatExecutionTrace = memo(function ChatExecutionTrace({
   text?: string | null;
   durationMs?: number;
 }) {
+  const { pick } = useI18n();
   const steps = useMemo(() => parseThinkingSteps(text, { isStreaming: false }), [text]);
   if (!steps.length) return null;
   const durationLabel = formatThinkingDuration(durationMs);
@@ -134,9 +133,13 @@ export const ChatExecutionTrace = memo(function ChatExecutionTrace({
         <span className="chat-execution-trace-lead">
           <span className="chat-execution-trace-dot" aria-hidden="true" />
           <span className="chat-execution-trace-label">
-            {durationLabel ? `已思考 ${durationLabel}` : '思考过程'}
+            {durationLabel
+              ? pick(`已思考 ${durationLabel}`, `Thought for ${durationLabel}`)
+              : pick('思考过程', 'Thinking process')}
           </span>
-          <span className="chat-execution-trace-count">{steps.length} 步</span>
+          <span className="chat-execution-trace-count">
+            {pick(`${steps.length} 步`, `${steps.length} steps`)}
+          </span>
         </span>
         {summaryPreview && (
           <span className="chat-execution-trace-preview" title={summaryPreview}>

@@ -7,6 +7,7 @@ variable. Observability is deliberately separate from model/tool transcripts.
 from __future__ import annotations
 
 import hashlib
+import os
 import queue
 import threading
 import time
@@ -53,8 +54,49 @@ def create_native_engine(**kwargs: Any) -> AgentEngine:
 
 # An observer is untrusted application code: a broken/hung callback must not
 # stall the loop or create an unbounded number of notification threads.
-_OBSERVER_SLOTS = threading.BoundedSemaphore(8)
+_OBSERVER_SLOTS: Optional[threading.BoundedSemaphore] = None
+_OBSERVER_SLOTS_LOCK = threading.Lock()
 _STOP = object()
+
+
+def _default_observer_limit() -> int:
+    raw_explicit = (os.getenv("TRADING_OBSERVER_MAX_CONCURRENCY") or "").strip()
+    if raw_explicit:
+        try:
+            return max(4, min(int(raw_explicit), 256))
+        except ValueError:
+            pass
+    raw_pool = (os.getenv("API_THREADPOOL_WORKERS") or "").strip()
+    if raw_pool:
+        try:
+            return max(48, min(int(raw_pool), 256))
+        except ValueError:
+            pass
+    return 48
+
+
+def configure_observer_slots(limit: Optional[int] = None) -> Optional[threading.BoundedSemaphore]:
+    """Configure or reset the bounded observer semaphore before requests arrive."""
+    global _OBSERVER_SLOTS
+    with _OBSERVER_SLOTS_LOCK:
+        if limit is None:
+            _OBSERVER_SLOTS = None
+        else:
+            bounded = max(4, min(int(limit), 256))
+            _OBSERVER_SLOTS = threading.BoundedSemaphore(bounded)
+        return _OBSERVER_SLOTS
+
+
+def get_observer_slots() -> threading.BoundedSemaphore:
+    """Return the active observer semaphore, creating it lazily if unset."""
+    global _OBSERVER_SLOTS
+    existing = _OBSERVER_SLOTS
+    if existing is not None:
+        return existing
+    with _OBSERVER_SLOTS_LOCK:
+        if _OBSERVER_SLOTS is None:
+            _OBSERVER_SLOTS = threading.BoundedSemaphore(_default_observer_limit())
+        return _OBSERVER_SLOTS
 
 
 class RunEvents:
@@ -73,7 +115,7 @@ class RunEvents:
         self.known_tools = known_tools
         self._queue: queue.Queue[Any] = queue.Queue(maxsize=256)
         self._done = threading.Event()
-        slots = _OBSERVER_SLOTS
+        slots = get_observer_slots()
         self._active = bool(callback and slots.acquire(blocking=False))
         if self._active:
             def deliver() -> None:

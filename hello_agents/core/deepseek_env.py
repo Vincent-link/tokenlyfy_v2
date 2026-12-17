@@ -25,9 +25,11 @@ def normalize_deepseek_model(model: Optional[str]) -> Optional[str]:
     return DEEPSEEK_MODEL_ALIASES.get(model.strip(), model.strip())
 
 
-def apply_deepseek_model_aliases(env_file: Optional[str | Path] = None) -> List[str]:
+def apply_deepseek_model_aliases(
+    env_file: Optional[str | Path] = None, *, write_env: bool = False
+) -> List[str]:
     """
-    纠正进程环境变量，并尽量改写磁盘上的 .env。
+    纠正进程环境变量；仅在显式 ``write_env=True`` 时改写磁盘上的 ``.env``。
     返回人类可读的变更说明列表。
     """
     notes: List[str] = []
@@ -37,6 +39,9 @@ def apply_deepseek_model_aliases(env_file: Optional[str | Path] = None) -> List[
         if mapped and mapped != raw:
             os.environ[key] = mapped
             notes.append(f"{key}: {raw} -> {mapped}")
+
+    if not write_env:
+        return notes
 
     path = Path(env_file) if env_file else Path.cwd() / ".env"
     if not path.is_file():

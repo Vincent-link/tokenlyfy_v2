@@ -21,14 +21,13 @@ from dataclasses import dataclass
 import re
 from typing import Any, Iterable, List, Optional, Tuple
 
-import hello_agents.api.chat_ui.patterns as chat_ui_patterns
-import hello_agents.api.trading_chat_ui as trading_chat_ui_module
 import hello_agents.trading.authority_policy as trading_authority_policy_module
 import hello_agents.trading.recommendation as trading_recommendation_module
 import hello_agents.trading.response_policy as trading_response_policy_module
 import hello_agents.trading.risk_evidence_policy as trading_risk_evidence_policy_module
 import hello_agents.trading.token_claim_policy as trading_token_claim_policy_module
 import hello_agents.trading.transfer_fee_policy as trading_transfer_fee_policy_module
+import hello_agents.trading.ui_contracts as ui_contracts_module
 
 _RENUMBERABLE_FEE_LINE = re.compile(
     r"^\s*\d+[.、)）]\s*(?:网络费|平台费|费用)[^\n]*$"
@@ -133,7 +132,7 @@ class LiveLineContractFilter:
             return False
         if line != line.rstrip():
             return False
-        if chat_ui_patterns._INLINE_ACTION_HEADING.fullmatch(line):
+        if ui_contracts_module._INLINE_ACTION_HEADING.fullmatch(line):
             return False
         if _RENUMBERABLE_FEE_LINE.match(line):
             return False
@@ -142,7 +141,7 @@ class LiveLineContractFilter:
         # Wrap the line inside sentinel lines so single-line `.strip()` cannot
         # disguise indentation differences or drop checks on interior lines.
         sentinel = f"NOA_SENTINEL_TOP\n{line}\nNOA_SENTINEL_BOTTOM"
-        checked = trading_chat_ui_module.enforce_reply_ui_contract(
+        checked = ui_contracts_module.enforce_reply_ui_contract(
             sentinel,
             has_swap_card=self._has_swap_card,
             allow_deposit_guidance=self._allow_deposit_guidance,
@@ -210,7 +209,7 @@ def apply_output_policies(
             applied.append("recommendation_decision")
         reply = updated
 
-    updated = trading_chat_ui_module.enforce_reply_ui_contract(
+    updated = ui_contracts_module.enforce_reply_ui_contract(
         reply,
         has_swap_card=has_swap_card,
         allow_deposit_guidance=allow_deposit_guidance,

@@ -82,7 +82,7 @@ assert.deepEqual(
   assert.match(component, /recommendationAbortRef\.current\?\.abort\(/);
   assert.match(component, /recommendationPresentation\.prompts\.map/);
   assert.match(component, /重新加载/);
-  assert.match(api, /options\?: \{ signal\?: AbortSignal \}/);
+  assert.match(api, /options\?: \{ signal\?: AbortSignal(?:; locale\?: Locale)? \}/);
   assert.match(api, /options,\s*\n\s*\);/);
 }
 

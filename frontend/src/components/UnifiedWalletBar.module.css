@@ -1,3 +1,10 @@
+.wrapper {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+}
+
 .pill {
   display: inline-flex;
   align-items: center;
@@ -10,6 +17,34 @@
   border: 1px solid var(--border-subtle);
   border-radius: 999px;
   font-size: 0.85rem;
+}
+
+.walletTrigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  min-width: 0;
+}
+
+.walletTrigger:hover .chainBadge {
+  background: rgba(255, 255, 255, 0.11);
+}
+
+.chevron {
+  font-size: 0.7rem;
+  color: var(--text-muted);
+  transition: transform 0.15s ease;
+}
+
+.chevronOpen {
+  transform: rotate(180deg);
 }
 
 .actions {
@@ -113,6 +148,122 @@
   color: #6ee7a8;
 }
 
+.menu {
+  position: absolute;
+  top: calc(100% + 0.55rem);
+  right: 0;
+  z-index: 1000;
+  width: min(300px, calc(100vw - 1.5rem));
+  padding: 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: #14161c;
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.48);
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.menuHeader {
+  padding: 0.45rem 0.55rem 0.6rem;
+  border-bottom: 1px solid var(--border-subtle);
+  margin-bottom: 0.2rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.menuMeta {
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--text-muted);
+}
+
+.menuEmail {
+  font-size: 0.8rem;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.menuAddrRow {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  margin-top: 0.15rem;
+}
+
+.menuAddr {
+  font-family: ui-monospace, monospace;
+  font-size: 0.76rem;
+  color: var(--text-muted);
+}
+
+.menuInlineBtn,
+.menuSolscan {
+  font-size: 0.72rem;
+  color: #93c5fd;
+  text-decoration: none;
+  background: rgba(59, 130, 246, 0.12);
+  border: 1px solid rgba(59, 130, 246, 0.26);
+  border-radius: 999px;
+  padding: 0.1rem 0.45rem;
+  cursor: pointer;
+}
+
+.menuInlineBtn:hover,
+.menuSolscan:hover {
+  background: rgba(59, 130, 246, 0.22);
+}
+
+.menuItem {
+  width: 100%;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 0.16rem;
+  padding: 0.55rem 0.65rem;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+
+.menuItem:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.065);
+}
+
+.menuItem:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+
+.menuItemTitle {
+  font-size: 0.84rem;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.menuItemDesc {
+  font-size: 0.74rem;
+  line-height: 1.38;
+  color: var(--text-muted);
+}
+
+.menuDivider {
+  height: 1px;
+  background: var(--border-subtle);
+  margin: 0.2rem 0.35rem;
+}
+
+.menuItemDanger .menuItemTitle {
+  color: #f87171;
+}
+
 @media (max-width: 640px) {
   .pill {
     flex-wrap: nowrap;
@@ -120,6 +271,10 @@
     gap: 0.28rem;
     padding: 0.22rem 0.42rem 0.22rem 0.28rem;
     font-size: 0.78rem;
+  }
+
+  .walletTrigger {
+    gap: 0.28rem;
   }
 
   .chainBadge {

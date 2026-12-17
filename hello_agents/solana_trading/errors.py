@@ -21,12 +21,14 @@ _SAFE_ASSET = re.compile(r"^[A-Za-z0-9._-]{1,32}$")
 _SAFE_ROUTE_REASONS = frozenset({
     "native_sol", "token_program", "referral_fee", "router", "swap_mode",
     "transaction_version", "route_instruction", "dex_variant", "account_setup",
-    "extra_instruction",
+    "extra_instruction", "execution_risk",
 })
 
 _PUBLIC_POLICY_CODES = frozenset({
     "AMOUNT_INVALID",
     "BELOW_GASLESS_MINIMUM",
+    "EXECUTION_AUDIT_UNAVAILABLE",
+    "EXECUTION_RISK_BLOCKED",
     "INSUFFICIENT_INPUT_BALANCE",
     "INSUFFICIENT_NATIVE_FEE",
     "INSUFFICIENT_SOL_RESERVE",
@@ -72,6 +74,8 @@ _PUBLIC_UPSTREAM_CODES = frozenset({
 _PUBLIC_POLICY_MESSAGES = {
     "AMOUNT_INVALID": "交易数量无效，请检查后重试",
     "BELOW_GASLESS_MINIMUM": "交易金额低于当前免 Gas 路由的最低限额",
+    "EXECUTION_AUDIT_UNAVAILABLE": "执行质量审计暂不可用，请稍后重试",
+    "EXECUTION_RISK_BLOCKED": "长尾执行风险过高，已由 CoinGecko Execution Guard 拦截",
     "INSUFFICIENT_INPUT_BALANCE": "输入代币余额不足",
     "INSUFFICIENT_NATIVE_FEE": "SOL 余额不足以支付本次网络费",
     "INSUFFICIENT_SOL_RESERVE": "SOL 可用余额不足以同时支付兑换数量和交易所需费用",

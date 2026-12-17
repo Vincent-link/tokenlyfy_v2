@@ -255,3 +255,47 @@ def test_registry_validation_fails_closed_for_unsafe_metadata(
     path = _write_registry_variant(tmp_path, mutate)
     with pytest.raises(FactRegistryError, match=error_text):
         load_fact_registry(path)
+
+
+def test_concept_mismatch_fallback_protects_non_protocol_prompts():
+    from hello_agents.api.services.chat_shortcuts import resolve_concept_intent_fallback
+    from hello_agents.trading.intent import INTENT_GENERAL, INTENT_RISK, IntentResult
+
+    def fake_concept() -> IntentResult:
+        return IntentResult(
+            INTENT_CONCEPT,
+            "simple",
+            False,
+            0.9,
+            "flash concept",
+            "llm",
+        )
+
+    # 1. Verified official protocol facts remain INTENT_CONCEPT.
+    verified = resolve_concept_intent_fallback(
+        "Solana 的 processed、confirmed、finalized 有什么区别？",
+        fake_concept(),
+    )
+    assert verified.intent == INTENT_CONCEPT
+
+    # 2. Genuine uncovered protocol mechanism query still fails closed as INTENT_CONCEPT.
+    uncovered_protocol = resolve_concept_intent_fallback(
+        "Solana 区块哈希是什么机制？",
+        fake_concept(),
+    )
+    assert is_conceptual_question("Solana 区块哈希是什么机制？") is True
+    assert find_relevant_facts("Solana 区块哈希是什么机制？") == ()
+    assert uncovered_protocol.intent == INTENT_CONCEPT
+
+    # 3. Token comparison mislabeled as concept_explanation -> risk_research (complex/reasoning).
+    compare = resolve_concept_intent_fallback("帮我比较两个代币", fake_concept())
+    assert compare.intent == INTENT_RISK
+    assert compare.complexity == "complex"
+    assert compare.use_reasoning is True
+
+    # 4. General product/trading prompts mislabeled as concept_explanation -> general_qa.
+    for prompt in ("技术检查分高就安全吗？", "小额兑换会不会不划算？"):
+        rerouted = resolve_concept_intent_fallback(prompt, fake_concept())
+        assert rerouted.intent == INTENT_GENERAL
+        assert rerouted.complexity == "simple"
+        assert rerouted.use_reasoning is False

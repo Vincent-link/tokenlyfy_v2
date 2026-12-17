@@ -1,4 +1,10 @@
 import { apiDelete, apiGet, apiPost } from './client';
+import type {
+  MemoryCreateRequest,
+  MemoryForgetRequest,
+  MemoryListResponse as GeneratedMemoryListResponse,
+  MemoryProposalDismissRequest,
+} from '../types/api.generated';
 
 export type MemoryNamespace = 'shared' | 'trading' | 'investment';
 export type MemoryType =
@@ -44,8 +50,7 @@ export interface MemoryUpdatePayload {
   can_undo?: boolean;
 }
 
-export interface MemoryListResponse {
-  ok: boolean;
+export interface MemoryListResponse extends Omit<GeneratedMemoryListResponse, 'memories'> {
   memories: UserMemoryItem[];
   error?: string;
 }
@@ -69,11 +74,12 @@ export function confirmMemoryCandidates(
   sessionId?: string,
   sourceMessageId?: number,
 ): Promise<MemoryMutationResponse> {
-  return apiPost<MemoryMutationResponse>('/memory', {
-    candidates,
+  const payload: MemoryCreateRequest = {
+    candidates: candidates as unknown as Array<Record<string, unknown>>,
     ...(sessionId && { session_id: sessionId }),
     ...(sourceMessageId != null && { source_message_id: sourceMessageId }),
-  });
+  };
+  return apiPost<MemoryMutationResponse>('/memory', payload);
 }
 
 export function deleteMemory(memoryId: string): Promise<MemoryMutationResponse> {
@@ -85,19 +91,21 @@ export function forgetMemories(
   sessionId?: string,
   sourceMessageId?: number,
 ): Promise<MemoryMutationResponse> {
-  return apiPost<MemoryMutationResponse>('/memory/forget', {
+  const payload: MemoryForgetRequest = {
     memory_ids: memoryIds,
     ...(sessionId && { session_id: sessionId }),
     ...(sourceMessageId != null && { source_message_id: sourceMessageId }),
-  });
+  };
+  return apiPost<MemoryMutationResponse>('/memory/forget', payload);
 }
 
 export function dismissMemoryProposal(
   sessionId: string,
   sourceMessageId: number,
 ): Promise<MemoryMutationResponse> {
-  return apiPost<MemoryMutationResponse>('/memory/proposal-dismiss', {
+  const payload: MemoryProposalDismissRequest = {
     session_id: sessionId,
     source_message_id: sourceMessageId,
-  });
+  };
+  return apiPost<MemoryMutationResponse>('/memory/proposal-dismiss', payload);
 }

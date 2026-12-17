@@ -1532,3 +1532,263 @@ def test_worker_recovers_exact_persisted_submission_after_lost_response(tmp_path
     assert client.execute_calls == 2
     assert status["state"] == "confirmed"
     assert status["signature"] == "recovered-signature"
+
+
+def test_discovery_cache_coalescing_and_stale_fallback(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("SOLANA_DISCOVERY_CACHE_TTL_SECONDS", "60")
+    monkeypatch.setenv("SOLANA_DISCOVERY_STALE_TTL_SECONDS", "600")
+    monkeypatch.setenv("SOLANA_SEARCH_CACHE_TTL_SECONDS", "30")
+
+    class CountingDiscoveryJupiter(FakeJupiter):
+        def __init__(self) -> None:
+            self.category_calls = 0
+            self.search_calls = 0
+            self.fail_category = False
+
+        async def category(self, category: str, interval: str, limit: int):
+            self.category_calls += 1
+            if self.fail_category:
+                raise JupiterError("rate limited", status_code=429, code="UPSTREAM_RATE_LIMITED")
+            return await super().category(category, interval, limit)
+
+        async def search_tokens(self, query: str):
+            self.search_calls += 1
+            return await super().search_tokens(query)
+
+    client = CountingDiscoveryJupiter()
+    service = _service(tmp_path, client)
+
+    first = asyncio.run(service.discover_with_meta(category="toporganicscore", interval="1h", limit=10))
+    second = asyncio.run(service.discover_with_meta(category="toporganicscore", interval="1h", limit=10))
+    assert client.category_calls == 1
+    assert first["cached"] is False
+    assert first["stale"] is False
+    assert second["cached"] is True
+    assert second["stale"] is False
+    assert len(second["candidates"]) == 1
+
+    # Simulate fresh cache expiration followed by an upstream 429 failure -> serves stale snapshot.
+    service.discovery_cache_ttl_seconds = 0.0
+    client.fail_category = True
+    stale = asyncio.run(service.discover_with_meta(category="toporganicscore", interval="1h", limit=10))
+    assert stale["stale"] is True
+    assert stale["cached"] is True
+    assert [item.token.symbol for item in stale["candidates"]] == ["SOL"]
+
+    # Search caching within TTL avoids duplicate upstream calls for identical query.
+    first_search = asyncio.run(service.search("BONK", limit=10))
+    second_search = asyncio.run(service.search("bonk", limit=10))
+    assert client.search_calls == 1
+    assert [row["symbol"] for row in first_search] == ["BONK"]
+    assert [row["symbol"] for row in second_search] == ["BONK"]
+
+
+def test_search_singleflight_deepcopy_shield_and_discovery_cache_helpers(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("SOLANA_DISCOVERY_CACHE_TTL_SECONDS", "60")
+    monkeypatch.setenv("SOLANA_SEARCH_CACHE_TTL_SECONDS", "30")
+
+    SOL_MINT_LOWER = "so11111111111111111111111111111111111111112"
+    JUP_MINT = "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN"
+
+    class GatedJupiter(FakeJupiter):
+        def __init__(self) -> None:
+            self.search_calls = 0
+            self.queries_seen: list[str] = []
+            self.search_started = asyncio.Event()
+            self.release_search = asyncio.Event()
+            self.discovery_started = asyncio.Event()
+            self.release_discovery = asyncio.Event()
+            self.gate_next_search = False
+            self.gate_next_discovery = False
+
+        async def search_tokens(self, query: str):
+            self.search_calls += 1
+            self.queries_seen.append(query)
+            if self.gate_next_search:
+                self.search_started.set()
+                await self.release_search.wait()
+            upper = query.upper()
+            if upper == "SOL":
+                return [_token(SOL, "SOL"), _token(USDC, "USDC")]
+            if upper == "JUP":
+                return [_token(JUP_MINT, "JUP")]
+            return [_token(query if len(query) >= 32 else BONK, "TOK")]
+
+        async def category(self, category: str, interval: str, limit: int):
+            if self.gate_next_discovery:
+                self.discovery_started.set()
+                await self.release_discovery.wait()
+            return await super().category(category, interval, limit)
+
+    async def run() -> None:
+        client = GatedJupiter()
+        service = _service(tmp_path, client)
+
+        # 1. Concurrent searches coalesce across case & limit, and cache subsequently.
+        client.gate_next_search = True
+        t1 = asyncio.create_task(service.search("SOL", limit=1))
+        await client.search_started.wait()
+        t2 = asyncio.create_task(service.search("sol", limit=2))
+        client.release_search.set()
+        first, second = await asyncio.gather(t1, t2)
+        assert client.search_calls == 1
+        assert len(first) == 1
+        assert len(second) == 2
+
+        cached = await service.search("SOL", limit=2)
+        assert client.search_calls == 1
+        assert len(cached) == 2
+
+        # 2. Mutating returned rows/nested risk does not poison the cache.
+        first[0]["symbol"] = "TAMPERED"
+        first[0]["risk"]["reasons"].append("TAMPERED_REASON")
+        after_mutation = await service.search("SOL", limit=2)
+        assert after_mutation[0]["symbol"] == "SOL"
+        assert "TAMPERED_REASON" not in after_mutation[0]["risk"]["reasons"]
+
+        # 3. Cancelling one waiter does not cancel the shielded singleflight upstream task.
+        client.search_started.clear()
+        client.release_search.clear()
+        waiter_to_cancel = asyncio.create_task(service.search("JUP", limit=1))
+        await client.search_started.wait()
+        surviving_waiter = asyncio.create_task(service.search("jup", limit=1))
+        await asyncio.sleep(0)
+        waiter_to_cancel.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await waiter_to_cancel
+        client.release_search.set()
+        survived = await surviving_waiter
+        assert client.search_calls == 2
+        assert [row["symbol"] for row in survived] == ["JUP"]
+
+        # 4. Base58 mint keys preserve case (case-only variants stay distinct).
+        client.gate_next_search = False
+        await service.search(SOL, limit=5)
+        await service.search(SOL_MINT_LOWER, limit=5)
+        assert client.search_calls == 4
+        assert client.queries_seen[-2:] == [SOL, SOL_MINT_LOWER]
+
+        # 5. Discovery cache peek and in-flight helpers track state accurately.
+        assert service.get_cached_discovery(category="toporganicscore", interval="1h", limit=10) is None
+        assert service.has_inflight_discovery(category="toporganicscore", interval="1h", limit=10) is False
+
+        client.gate_next_discovery = True
+        disc_task = asyncio.create_task(
+            service.discover_with_meta(category="toporganicscore", interval="1h", limit=10)
+        )
+        await client.discovery_started.wait()
+        assert service.has_inflight_discovery(category="toporganicscore", interval="1h", limit=10) is True
+        client.release_discovery.set()
+        await disc_task
+
+        assert service.has_inflight_discovery(category="toporganicscore", interval="1h", limit=10) is False
+        warm = service.get_cached_discovery(category="toporganicscore", interval="1h", limit=10)
+        assert warm is not None and warm["cached"] is True and warm["stale"] is False
+        service.discovery_cache_ttl_seconds = 0.0
+        assert service.get_cached_discovery(category="toporganicscore", interval="1h", limit=10) is None
+
+    asyncio.run(run())
+
+
+def test_referral_injection_is_disabled_and_execution_guard_wires_main_flow(
+    tmp_path: Path, monkeypatch
+):
+    from hello_agents.api import app as app_module
+    from hello_agents.api import configuration as cfg
+    from hello_agents.coingecko.models import (
+        CoinGeckoPoolSnapshot,
+        CoinGeckoTokenSecurity,
+        CoinGeckoTokenSnapshot,
+        OhlcvCandle,
+    )
+    from hello_agents.solana_trading.jupiter import JupiterClient
+    from hello_agents.trading import runtime as trading_runtime
+
+    monkeypatch.setenv("TOKENLYFY_REFERRAL_ACCOUNT", "SomeReferralPubkey1111111111111111111111")
+    monkeypatch.setenv("TOKENLYFY_REFERRAL_FEE_BPS", "100")
+    jup = JupiterClient()
+    assert jup.referral_enabled is False
+    asyncio.run(jup.aclose())
+
+    monkeypatch.delenv("EXECUTION_AUDIT_ENABLED", raising=False)
+    policy_off, _ = trading_runtime.get_intent_tool_policy(trading_runtime.INTENT_RISK)
+    assert "audit_solana_execution_quality" not in policy_off
+
+    monkeypatch.setenv("EXECUTION_AUDIT_ENABLED", "1")
+    policy_on, _ = trading_runtime.get_intent_tool_policy(trading_runtime.INTENT_RISK)
+    assert "audit_solana_execution_quality" in policy_on
+
+    monkeypatch.setenv("USER_PROFILE_DB_PATH", str(tmp_path / "app-cg.db"))
+    monkeypatch.setenv("USER_PROFILE_SKIP_JSON_MIGRATE", "1")
+    monkeypatch.setenv("PRICE_ALERT_MONITOR_ENABLED", "0")
+    monkeypatch.setattr(cfg, "_probe_llm_api_key", lambda: None)
+    monkeypatch.delenv("EXECUTION_AUDIT_ENABLED", raising=False)
+    app_disabled = app_module.create_app()
+    assert app_disabled.state.services.coingecko_client is None
+    assert app_disabled.state.services.solana_trading.coingecko_client is None
+
+    monkeypatch.setenv("EXECUTION_AUDIT_ENABLED", "1")
+    app_enabled = app_module.create_app()
+    assert app_enabled.state.services.coingecko_client is not None
+    assert (
+        app_enabled.state.services.solana_trading.coingecko_client
+        is app_enabled.state.services.coingecko_client
+    )
+
+    class _BlockedCoinGecko:
+        source_mode = "live_geckoterminal"
+
+        async def fetch_solana_market_bundle(self, mint: str):
+            return (
+                CoinGeckoTokenSnapshot(mint=mint, symbol="BONK", name="Bonk", decimals=5, price_usd=0.00001),
+                [CoinGeckoPoolSnapshot(address="pool1", name="Thin", reserve_usd=500.0)],
+                CoinGeckoTokenSecurity(holder_count=20, top_10_holders_pct=92.0, mint_authority_active=True),
+                [OhlcvCandle(timestamp=1, open=1.0, high=2.0, low=0.5, close=0.8, volume=10.0)],
+            )
+
+        async def fetch_token(self, mint: str):
+            return CoinGeckoTokenSnapshot(mint=mint, symbol="SOL", name="Solana", decimals=9, price_usd=150.0)
+
+    class _FailingCoinGecko:
+        async def fetch_solana_market_bundle(self, _mint: str):
+            raise RuntimeError("coingecko down")
+
+        async def fetch_token(self, _mint: str):
+            raise RuntimeError("coingecko down")
+
+    storage = TradingStorage(db_path=str(tmp_path / "cg-guard.db"), migrate_json=False)
+    req = SwapOrderRequest(input_mint=SOL, output_mint=BONK, amount="1000000000", slippage_bps=50)
+    blocked_service = SolanaTradingService(
+        FakeJupiter(),
+        TradeIntentStore(storage),
+        semantic_validation_available=True,
+        semantic_validator=FixtureSemanticValidator(),
+        coingecko_client=_BlockedCoinGecko(),
+    )
+    with pytest.raises(TradingPolicyError) as exc_info:
+        asyncio.run(
+            blocked_service.prepare_order(
+                user_id="user-1",
+                wallet_address="11111111111111111111111111111111",
+                request=req,
+            )
+        )
+    assert exc_info.value.code == "EXECUTION_RISK_BLOCKED"
+
+    # Fail open by default on CoinGecko outage so transient telemetry failure does not brick swaps.
+    monkeypatch.delenv("EXECUTION_AUDIT_FAIL_CLOSED", raising=False)
+    fail_open_service = SolanaTradingService(
+        FakeJupiter(),
+        TradeIntentStore(storage),
+        semantic_validation_available=True,
+        semantic_validator=FixtureSemanticValidator(),
+        coingecko_client=_FailingCoinGecko(),
+    )
+    prepared = asyncio.run(
+        fail_open_service.prepare_order(
+            user_id="user-1",
+            wallet_address="11111111111111111111111111111111",
+            request=req,
+        )
+    )
+    assert prepared["requestId"] == "request-12345678"

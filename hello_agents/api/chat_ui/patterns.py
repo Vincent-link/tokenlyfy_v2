@@ -4,6 +4,18 @@ from __future__ import annotations
 
 import re
 
+from hello_agents.trading.ui_contracts import (
+    _CHAT_QUOTE_ASSURANCE,
+    _DEPOSIT_UI_MARKER,
+    _GAS_OR_DEPOSIT_CONTEXT,
+    _INLINE_ACTION_HEADING,
+    _INLINE_ACTION_LIST_ITEM,
+    _UI_ACTION_MARKER,
+    _UI_NEGATION_MARKER,
+    _UI_SURFACE_MARKER,
+    _UNVERIFIED_FEE_RESERVE_LINE,
+)
+
 
 _DEPOSIT_TRIG = re.compile(
     r"充值|二维码|收款|deposit|top\s*up|add\s*funds|展示\s*充值|怎么\s*充|如何\s*充",
@@ -33,7 +45,7 @@ _CORE_TO_TOKEN_DRAFT = re.compile(
 _ALL_TO_TOKEN_DRAFT = re.compile(
     r"(?:^|[\s，,。；;])(?:我想|请|帮我|直接|现在)?\s*(?:把|卖出|兑换|swap|sell)\s*"
     r"(?:"
-    r"(?:我)?(?:持有的)?(?:全部|所有(?:的)?|全仓)\s*(?P<input_symbol_1>"
+    r"(?:(?:我)?(?:持有的)?(?:全部|所有(?:的)?|全仓)|all(?:\s+of)?(?:\s+my)?)\s*(?P<input_symbol_1>"
     + _TOKEN_SYMBOL
     + r")"
     r"|"
@@ -87,6 +99,39 @@ _REPEAT_BUY_FOLLOW_UP = re.compile(
     re.I,
 )
 
+_QUOTE_FOLLOW_UP_EN = re.compile(
+    r"^(?:please\s+)?(?:get|check|show|refresh|view)\s+"
+    r"(?:(?:this|the|current|latest)\s+)?(?:swap\s+|trade\s+)?quote(?:\s+preview)?[.!?]?$",
+    re.I,
+)
+
+_CONFIRM_FOLLOW_UP_EN = re.compile(
+    r"^(?:please\s+)?(?:confirm|proceed(?:\s+with)?|execute)"
+    r"(?:\s+(?:(?:this|the|current)\s+)?(?:swap|trade|order))?[.!?]?$",
+    re.I,
+)
+
+_CANCEL_FOLLOW_UP_EN = re.compile(
+    r"^(?:please\s+)?(?:cancel|abort|discard)"
+    r"(?:\s+(?:(?:this|the|current)\s+)?(?:swap|trade|order))?[.!?]?$",
+    re.I,
+)
+
+_REPEAT_BUY_FOLLOW_UP_EN = re.compile(
+    r"^(?:please\s+)?(?:buy|purchase)\s+(?:some\s+)?more\s+"
+    r"(?P<output_symbol>" + _TOKEN_SYMBOL + r")[.!?]?$",
+    re.I,
+)
+
+_PRICE_ALERT_DRAFT_EN = re.compile(
+    r"(?:please\s+)?(?:alert|notify)\s+me\s+(?:when|if)\s+"
+    r"(?P<symbol>" + _TOKEN_SYMBOL + r")\s+"
+    r"(?P<direction>drops?\s+below|falls?\s+below|dips?\s+below|goes?\s+below|below|under"
+    r"|rises?\s+above|goes?\s+above|breaks?\s+above|above|over|hits?)\s+"
+    r"\$?(?P<threshold>\d+(?:\.\d+)?)\b",
+    re.I,
+)
+
 _NON_EXECUTION_MARKERS = re.compile(
     r"值不值得|能不能买|是否(?:适合|应该)|该不该|建议|分析|评估|风险|为什么",
     re.I,
@@ -130,51 +175,6 @@ NO_SWAP_CARD_SYSTEM_PROMPT = """【本轮界面状态】服务端本轮没有生
 - 本轮出现的价格或到账数量只能称为估算，不能称为对话内报价或可执行报价。
 - 如果用户只是询问盈亏、风险、比较或策略，直接完成分析即可。
 - 如果你建议用户进行后续兑换，只能请用户另发一条包含金额、输入资产和输出资产的完整兑换指令；服务端届时会决定是否生成真实交易卡。"""
-
-
-_UI_SURFACE_MARKER = re.compile(
-    r"报价气泡|报价卡(?:片)?|交易卡(?:片)?|查看报价|确认交易|下方(?:的)?卡片",
-    re.I,
-)
-
-_UI_ACTION_MARKER = re.compile(
-    r"点击|请点|先点|再点|点开|打开|按下|核对|确认无误|签名(?:上链)?|唤起(?:钱包)?",
-    re.I,
-)
-
-_UI_NEGATION_MARKER = re.compile(
-    r"没有|未生成|不存在|不会(?:出现|显示)|无法(?:点击|签名)|尚未",
-    re.I,
-)
-
-_CHAT_QUOTE_ASSURANCE = re.compile(
-    r"[（(]\s*实际到账以(?:当前)?对话内报价为准\s*[）)]|"
-    r"实际到账以(?:当前)?对话内报价为准",
-    re.I,
-)
-
-_DEPOSIT_UI_MARKER = re.compile(
-    r"展示\s*充值\s*二维码|充值二维码|打开\s*(?:SOL\s*)?充值(?:卡|页面)",
-    re.I,
-)
-
-_GAS_OR_DEPOSIT_CONTEXT = re.compile(
-    r"充值|转入\s*SOL|补充(?:一点|点)?\s*SOL|多留(?:一点|点)?\s*SOL|"
-    r"SOL\s*(?:余额)?\s*(?:不足|太少|不够|偏紧)|"
-    r"(?:Gas|网络费|手续费).{0,20}(?:不足|不够|偏紧|缺少|没钱|"
-    r"预留|保留|留够|准备|储备)|"
-    r"(?:预留|保留|留够|准备|储备).{0,12}(?:足够(?:的)?)?\s*"
-    r"(?:SOL|Gas|网络费|手续费)",
-    re.I,
-)
-
-_UNVERIFIED_FEE_RESERVE_LINE = re.compile(
-    r"(?=.*(?:Gas|网络费|手续费|账户创建费))"
-    r"(?=.*(?:至少|预留|保留|留有|留|准备|建议|需要|确保))"
-    r"(?=.*\d+(?:\.\d+)?(?:\s*(?:-|~|～|至|到)\s*\d+(?:\.\d+)?)?\s*"
-    r"(?:SOL|USDC|USDT|JUP))",
-    re.I,
-)
 
 
 # 核心符号 ExactIn（中英常见说法）；任意核心组合均可解析。
@@ -284,14 +284,7 @@ _GENERIC_ACTION_TEXT = re.compile(
 
 _TRADE_ACTION_HINT = re.compile(r"换|兑|买|卖|swap|exchange", re.I)
 
-_VAGUE_TRADE_AMOUNT = re.compile(r"一点|一些|少量|适量|适当|自定义(?:数量|金额)?", re.I)
-
-
-_INLINE_ACTION_HEADING = re.compile(
-    r"^\s*(?:#{1,6}\s*)?(?:\*\*)?\s*"
-    r"(?:下一步(?:你可以|建议|可选操作)?|推荐动作|推荐操作|接下来(?:你可以|建议)?)"
-    r"\s*[：:]?\s*(?:\*\*)?\s*(?P<rest>.*)$",
+_VAGUE_TRADE_AMOUNT = re.compile(
+    r"一点|一些|少量|适量|适当|自定义(?:数量|金额)?|\b(?:some|a\s+(?:little|bit(?:\s+of)?)|small\s+amount(?:\s+of)?|custom(?:\s+amount)?)\b",
     re.I,
 )
-
-_INLINE_ACTION_LIST_ITEM = re.compile(r"^\s*(?:[-*+]|\d+[.)、])\s+.+$")

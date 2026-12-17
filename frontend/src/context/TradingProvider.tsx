@@ -17,7 +17,9 @@ import {
   type SessionNavValue,
   type TradingContextValue,
 } from './TradingContext';
+import { useEmbeddedWallet } from './EmbeddedWalletContext';
 import { useWalletLinkSync } from '../hooks/useWalletLinkSync';
+import { addressFromTradingUserId } from '../lib/walletAuthStorage';
 import {
   clearLegacyAuthStorage,
   clearStoredTradingSessionId,
@@ -26,6 +28,7 @@ import {
 } from '../lib/tradingUserId';
 import { getWalletAuthSession, postWalletAuthLogout } from '../api/wallet';
 import { ApiError } from '../api/client';
+import { useI18n } from '../i18n/I18nContext';
 import {
   AUTH_LAST_ACTIVITY_KEY,
   AUTH_SESSION_INVALIDATED_EVENT,
@@ -101,18 +104,45 @@ function parseSessionSyncMessage(value: string | null): SessionSyncMessage | und
 export function TradingProvider({ children }: { children: ReactNode }) {
   const navigate = useNavigate();
   const location = useLocation();
+  const { pick } = useI18n();
   const [userId, setUserId] = useState<string | undefined>(undefined);
   const [authReady, setAuthReady] = useState(false);
-  const [authError, setAuthError] = useState<string | undefined>();
+  const [authErrorKind, setAuthErrorKind] = useState<'verify_failed' | undefined>(undefined);
   const authRequestGenerationRef = useRef(0);
   const [authExpiresAt, setAuthExpiresAt] = useState<string | undefined>();
-  const [authNotice, setAuthNotice] = useState<string | undefined>();
+  const [authNoticeState, setAuthNoticeState] = useState<
+    | { kind: 'idle'; minutes: number }
+    | { kind: 'expired' }
+    | { kind: 'other_tab_logout' }
+    | { kind: 'custom'; message: string }
+    | undefined
+  >(undefined);
   const [sessionWarning, setSessionWarning] = useState<SessionWarning | undefined>();
   const [resumeSessionId, setResumeSessionId] = useState<string | undefined>();
   const [activeSessionId, setActiveSessionId] = useState<string | undefined>(undefined);
   const [historyRefreshTick, setHistoryRefreshTick] = useState(0);
   const [newChatTick, setNewChatTick] = useState(0);
   const [portfolioRefreshTick, setPortfolioRefreshTick] = useState(0);
+
+  const embeddedWallet = useEmbeddedWallet();
+  const embeddedLogoutRef = useRef(embeddedWallet.logout);
+  embeddedLogoutRef.current = embeddedWallet.logout;
+  const embeddedAuthStateRef = useRef({
+    authenticated: embeddedWallet.authenticated,
+    address: embeddedWallet.address,
+  });
+  embeddedAuthStateRef.current = {
+    authenticated: embeddedWallet.authenticated,
+    address: embeddedWallet.address,
+  };
+
+  const logoutEmbeddedIfOwned = useCallback((uid?: string) => {
+    const sessionAddr = addressFromTradingUserId(uid);
+    const { authenticated, address } = embeddedAuthStateRef.current;
+    if (authenticated && (!sessionAddr || !address || sessionAddr === address)) {
+      void embeddedLogoutRef.current().catch(() => undefined);
+    }
+  }, []);
 
   const userIdRef = useRef<string | undefined>();
   const authExpiresAtRef = useRef<string | undefined>();
@@ -157,25 +187,34 @@ export function TradingProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
-  const clearLocalSession = useCallback((notice?: string) => {
-    authRequestGenerationRef.current += 1;
-    setAuthReady(true);
-    setAuthError(undefined);
-    clearWeb3Auth();
-    clearStoredTradingSessionId();
-    clearLastActivity();
-    userIdRef.current = undefined;
-    authExpiresAtRef.current = undefined;
-    lastActivityRef.current = undefined;
-    lastServerTouchRef.current = 0;
-    serverTouchInFlightRef.current = false;
-    setUserId(undefined);
-    setAuthExpiresAt(undefined);
-    setResumeSessionId(undefined);
-    setActiveSessionId(undefined);
-    setSessionWarning(undefined);
-    setAuthNotice(notice);
-  }, []);
+  const clearLocalSession = useCallback(
+    (
+      notice?:
+        | { kind: 'idle'; minutes: number }
+        | { kind: 'expired' }
+        | { kind: 'other_tab_logout' }
+        | { kind: 'custom'; message: string },
+    ) => {
+      authRequestGenerationRef.current += 1;
+      setAuthReady(true);
+      setAuthErrorKind(undefined);
+      clearWeb3Auth();
+      clearStoredTradingSessionId();
+      clearLastActivity();
+      userIdRef.current = undefined;
+      authExpiresAtRef.current = undefined;
+      lastActivityRef.current = undefined;
+      lastServerTouchRef.current = 0;
+      serverTouchInFlightRef.current = false;
+      setUserId(undefined);
+      setAuthExpiresAt(undefined);
+      setResumeSessionId(undefined);
+      setActiveSessionId(undefined);
+      setSessionWarning(undefined);
+      setAuthNoticeState(notice);
+    },
+    [],
+  );
 
   const recordActivity = useCallback((force = false) => {
     if (!userIdRef.current || invalidatingRef.current) return;
@@ -192,14 +231,14 @@ export function TradingProvider({ children }: { children: ReactNode }) {
     (id: string, expiresAt?: string, options?: { broadcast?: boolean }) => {
       authRequestGenerationRef.current += 1;
       setAuthReady(true);
-      setAuthError(undefined);
+      setAuthErrorKind(undefined);
       invalidatingRef.current = false;
       userIdRef.current = id;
       authExpiresAtRef.current = expiresAt;
       setStoredTradingUserId(id);
       setUserId(id);
       setAuthExpiresAt(expiresAt);
-      setAuthNotice(undefined);
+      setAuthNoticeState(undefined);
       setSessionWarning(undefined);
       const now = Date.now();
       lastActivityRef.current = now;
@@ -223,16 +262,18 @@ export function TradingProvider({ children }: { children: ReactNode }) {
     (reason: 'idle' | 'server' | 'unauthorized', options?: { broadcast?: boolean; revoke?: boolean }) => {
       if (invalidatingRef.current || !userIdRef.current) return;
       invalidatingRef.current = true;
-      const notice =
+      const previousUid = userIdRef.current;
+      const notice: { kind: 'idle'; minutes: number } | { kind: 'expired' } =
         reason === 'idle'
-          ? `因 ${Math.round(IDLE_TIMEOUT_MS / 60_000)} 分钟未操作，账户已锁定。重新签名即可继续，历史记录不会丢失。`
-          : '登录已过期，请重新签名继续。历史记录不会丢失。';
+          ? { kind: 'idle', minutes: Math.round(IDLE_TIMEOUT_MS / 60_000) }
+          : { kind: 'expired' };
       if (options?.revoke !== false) void postWalletAuthLogout().catch(() => undefined);
+      logoutEmbeddedIfOwned(previousUid);
       clearLocalSession(notice);
       if (options?.broadcast !== false) publishSessionSync('logout', reason);
       redirectToLogin();
     },
-    [clearLocalSession, publishSessionSync, redirectToLogin],
+    [clearLocalSession, logoutEmbeddedIfOwned, publishSessionSync, redirectToLogin],
   );
 
   const touchServerSession = useCallback(() => {
@@ -274,7 +315,7 @@ export function TradingProvider({ children }: { children: ReactNode }) {
   const retryAuth = useCallback(async () => {
     const generation = ++authRequestGenerationRef.current;
     setAuthReady(false);
-    setAuthError(undefined);
+    setAuthErrorKind(undefined);
     try {
       const response = await getWalletAuthSession();
       if (generation !== authRequestGenerationRef.current) return;
@@ -298,7 +339,7 @@ export function TradingProvider({ children }: { children: ReactNode }) {
       } else {
         // A timeout/outage cannot prove logout. Preserve the saved session,
         // but keep protected actions unavailable until verification succeeds.
-        setAuthError('暂时无法验证登录状态，请检查后端服务或网络后重试。');
+        setAuthErrorKind('verify_failed');
       }
     }
   }, [activateSession, clearLocalSession, invalidateSession]);
@@ -310,11 +351,11 @@ export function TradingProvider({ children }: { children: ReactNode }) {
   }, [retryAuth]);
 
   useEffect(() => {
-    if (!authError) return;
+    if (!authErrorKind) return;
     const retry = () => { void retryAuth(); };
     window.addEventListener('online', retry);
     return () => window.removeEventListener('online', retry);
-  }, [authError, retryAuth]);
+  }, [authErrorKind, retryAuth]);
 
   useEffect(() => {
     const handleInvalidated = () => invalidateSession('unauthorized');
@@ -334,7 +375,7 @@ export function TradingProvider({ children }: { children: ReactNode }) {
       if (!message || message.source === tabIdRef.current) return;
       if (message.type === 'logout' && userIdRef.current) {
         invalidatingRef.current = true;
-        clearLocalSession('账户已在另一个标签页退出，请重新签名继续。');
+        clearLocalSession({ kind: 'other_tab_logout' });
         redirectToLogin();
       }
     };
@@ -401,14 +442,16 @@ export function TradingProvider({ children }: { children: ReactNode }) {
   );
 
   const handleClear = useCallback(() => {
-    const hadSession = Boolean(userIdRef.current);
+    const previousUid = userIdRef.current;
+    const hadSession = Boolean(previousUid);
     invalidatingRef.current = true;
     void postWalletAuthLogout().catch(() => undefined);
+    logoutEmbeddedIfOwned(previousUid);
     clearLocalSession();
     if (hadSession) publishSessionSync('logout', 'manual');
-  }, [clearLocalSession, publishSessionSync]);
+  }, [clearLocalSession, logoutEmbeddedIfOwned, publishSessionSync]);
 
-  const { syncNow } = useWalletLinkSync(handleClear);
+  const { syncNow } = useWalletLinkSync(handleClear, userId);
 
   const resumeConsumed = useCallback(() => setResumeSessionId(undefined), []);
 
@@ -429,7 +472,41 @@ export function TradingProvider({ children }: { children: ReactNode }) {
     navigateRef.current('/chat');
   }, []);
 
-  const clearAuthNotice = useCallback(() => setAuthNotice(undefined), []);
+  const clearAuthNotice = useCallback(() => setAuthNoticeState(undefined), []);
+
+  const authError = useMemo(
+    () =>
+      authErrorKind === 'verify_failed'
+        ? pick(
+            '暂时无法验证登录状态，请检查后端服务或网络后重试。',
+            'Unable to verify sign-in status. Check your connection or backend and retry.',
+          )
+        : undefined,
+    [authErrorKind, pick],
+  );
+
+  const authNotice = useMemo(() => {
+    if (!authNoticeState) return undefined;
+    if (authNoticeState.kind === 'idle') {
+      return pick(
+        `因 ${authNoticeState.minutes} 分钟未操作，账户已锁定。重新签名即可继续，历史记录不会丢失。`,
+        `Signed out after ${authNoticeState.minutes} min of inactivity. Sign in again to resume — your history is safe.`,
+      );
+    }
+    if (authNoticeState.kind === 'expired') {
+      return pick(
+        '登录已过期，请重新签名继续。历史记录不会丢失。',
+        'Session expired. Please sign in again — your history is safe.',
+      );
+    }
+    if (authNoticeState.kind === 'other_tab_logout') {
+      return pick(
+        '账户已在另一个标签页退出，请重新签名继续。',
+        'Signed out in another tab. Sign in again to continue.',
+      );
+    }
+    return authNoticeState.message;
+  }, [authNoticeState, pick]);
 
   const isLoggedIn = Boolean(authReady && userId);
 
@@ -514,16 +591,26 @@ export function TradingProvider({ children }: { children: ReactNode }) {
       {userId && sessionWarning && warningMinutes && (
         <aside className="session-expiry-warning" role="status" aria-live="polite">
           <div>
-            <strong>{sessionWarning.source === 'idle' ? '即将锁定账户' : '登录即将过期'}</strong>
+            <strong>
+              {sessionWarning.source === 'idle'
+                ? pick('即将锁定账户', 'Session locking soon')
+                : pick('登录即将过期', 'Session expiring soon')}
+            </strong>
             <span>
               {sessionWarning.source === 'idle'
-                ? `你已闲置较久，约 ${warningMinutes} 分钟后需要重新签名。`
-                : `约 ${warningMinutes} 分钟后需要重新签名继续使用。`}
+                ? pick(
+                    `你已闲置较久，约 ${warningMinutes} 分钟后需要重新签名。`,
+                    `You have been idle — you will need to sign in again in ~${warningMinutes} min.`,
+                  )
+                : pick(
+                    `约 ${warningMinutes} 分钟后需要重新签名继续使用。`,
+                    `Sign in again in ~${warningMinutes} min to keep your session active.`,
+                  )}
             </span>
           </div>
           {sessionWarning.source === 'idle' && (
             <button type="button" onClick={() => recordActivity(true)}>
-              继续使用
+              {pick('继续使用', 'Stay signed in')}
             </button>
           )}
         </aside>

@@ -144,7 +144,7 @@ def test_production_error_boundary_does_not_render_raw_exception_fields() -> Non
 
     assert "{this.state.error.message}" not in app_source
     assert "{this.state.error.stack}" not in app_source
-    assert "buildErrorPresentation(this.state.error, import.meta.env.DEV)" in app_source
+    assert "buildErrorPresentation(this.state.error, import.meta.env.DEV, locale)" in app_source
 
 
 def test_https_compose_runs_nginx_entrypoint_and_healthcheck_sends_app_domain() -> None:

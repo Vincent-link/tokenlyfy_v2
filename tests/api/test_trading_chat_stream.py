@@ -82,6 +82,12 @@ def test_wallet_holdings_uses_authenticated_card_and_restores_it(tmp_path, monke
         result = [json.loads(line) for line in response.iter_lines() if line][-1]["response"] if stream else response.json()
         assert result["portfolio_card"] == {"owner_id": uid, "chain": "solana"}
         assert len(result["quick_actions"]) == 4
+        assert [action["id"] for action in result["quick_actions"]] == [
+            "deposit_sol",
+            "wallet_first_deposit_fees",
+            "wallet_deposit_guide",
+            "open_discover",
+        ]
         assert not result.get("swap_intent")
         assert "$" not in result["reply"]
         history = client.get(f'/chat/sessions/{result["session_id"]}', params={"user_id": uid}).json()["messages"]
@@ -89,6 +95,155 @@ def test_wallet_holdings_uses_authenticated_card_and_restores_it(tmp_path, monke
         assert history[-1]["meta"]["quick_actions"] == result["quick_actions"]
         assert client.get("/wallet/portfolio", params={"refresh": 0}).json()["user_id"] == uid
         assert client.get("/wallet/portfolio", params={"refresh": 0, "user_id": "another_wallet"}).status_code == 403
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("tier,tokens,expected_ids", [
+    (
+        "single_sol",
+        [{"kind": "native", "symbol": "SOL", "amount_human": "0.8", "usd_estimate": "120"}],
+        [
+            "wallet_swap_quote_preview:So11111111111111111111111111111111111111112",
+            "wallet_fee_reserve",
+            "wallet_staking_check",
+            "open_discover",
+        ],
+    ),
+    (
+        "multi_token",
+        [
+            {"kind": "native", "symbol": "SOL", "amount_human": "0.8", "usd_estimate": "120"},
+            {"kind": "token", "symbol": "USDC", "mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v", "amount_human": "50", "usd_estimate": "50"},
+        ],
+        [
+            "wallet_concentration",
+            "wallet_pnl_coverage",
+            "wallet_recent_activity",
+            "wallet_fee_reserve",
+        ],
+    ),
+])
+def test_wallet_holdings_card_adapts_quick_actions_to_wallet_tier(tmp_path, monkeypatch, stream, tier, tokens, expected_ids):
+    app_module = importlib.import_module("hello_agents.api.app")
+    db_path = tmp_path / f"portfolio-tier-{tier}.db"
+    for name, value in {
+        "USER_PROFILE_DB_PATH": str(db_path),
+        "USER_PROFILE_SKIP_JSON_MIGRATE": "1", "PRICE_ALERT_MONITOR_ENABLED": "0",
+        "TRADING_CORS_ORIGINS": "http://localhost:5173", "LLM_API_KEY": "test-key",
+        "FOLLOW_UP_LLM_ENABLED": "0",
+    }.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(_noa_api_configuration, "_probe_llm_api_key", lambda: None)
+    monkeypatch.setattr(_noa_api_services_wallet, "_sync_wallet_profile", lambda *_a, **_k: None)
+    monkeypatch.setattr(_noa_api_services_wallet, "_sync_wallet_snapshot_if_empty", lambda *_a, **_k: pytest.fail("card fetches its own data"))
+    monkeypatch.setattr(_noa_trading, "create_trading_assistant", lambda **_k: pytest.fail("no model-generated balances"))
+    _mock_flash(monkeypatch, app_module, {"查看我的持仓": _flash_intent(
+        "balance_query", show_portfolio=True, follow_up_topics=["balance"],
+    )})
+    app = app_module.create_app()
+    with TestClient(app, base_url="http://localhost:5173") as client:
+        uid = _login(client)
+        TradingStorage(str(db_path), migrate_json=False).update_profile(
+            uid,
+            wallet_tokens_snapshot={f"solana:{uid.removeprefix('addr_sol_')}": tokens},
+        )
+        response = client.post("/trading/chat/stream" if stream else "/trading/chat", json={"message": "查看我的持仓"})
+        assert response.status_code == 200
+        result = [json.loads(line) for line in response.iter_lines() if line][-1]["response"] if stream else response.json()
+        assert result["portfolio_card"] == {"owner_id": uid, "chain": "solana"}
+        assert [action["id"] for action in result["quick_actions"]] == expected_ids
+
+
+def test_empty_and_single_token_portfolio_followups_execute_safely_on_click(tmp_path, monkeypatch):
+    app_module = importlib.import_module("hello_agents.api.app")
+    db_path = tmp_path / "portfolio-followup-clicks.db"
+    for name, value in {
+        "USER_PROFILE_DB_PATH": str(db_path),
+        "USER_PROFILE_SKIP_JSON_MIGRATE": "1",
+        "PRICE_ALERT_MONITOR_ENABLED": "0",
+        "TRADING_CORS_ORIGINS": "http://localhost:5173",
+        "LLM_API_KEY": "test-key",
+        "FOLLOW_UP_LLM_ENABLED": "0",
+    }.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(_noa_api_configuration, "_probe_llm_api_key", lambda: None)
+    monkeypatch.setattr(_noa_api_services_wallet, "_sync_wallet_profile", lambda *_a, **_k: None)
+    monkeypatch.setattr(_noa_api_services_wallet, "_sync_wallet_snapshot_if_empty", lambda *_a, **_k: None)
+    monkeypatch.setattr(_noa_trading, "create_trading_assistant", lambda **_k: pytest.fail("deterministic path should handle both clicks"))
+
+    sol_mint = "So11111111111111111111111111111111111111112"
+    first_deposit_msg = (
+        "Solana 首次充值建议准备多少 SOL 付网络费？请分别说明基础费、优先费与新建代币账户租金的用途，"
+        "没有具体交易预览时不给出固定储备数字。"
+    )
+    quote_preview_msg = "我想用 SOL 兑换 USDC，请先让我选择兑换数量，再查看实时报价和费用。"
+    _mock_flash(
+        monkeypatch,
+        app_module,
+        {
+            "查看我的持仓": _flash_intent("balance_query", show_portfolio=True, follow_up_topics=["balance"]),
+            first_deposit_msg: _flash_intent("concept_explanation", follow_up_topics=["fees"]),
+            quote_preview_msg: _flash_intent(
+                "quote",
+                request_mode="action",
+                swap_control="none",
+                swap={
+                    "amount": None,
+                    "amount_percent": None,
+                    "input_symbol": "SOL",
+                    "input_mint": sol_mint,
+                    "output_symbol": "USDC",
+                    "output_mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+                },
+            ),
+        },
+    )
+
+    with TestClient(app_module.create_app(), base_url="http://localhost:5173") as client:
+        uid = _login(client)
+        empty_portfolio = client.post("/trading/chat", json={"message": "查看我的持仓"}).json()
+        fee_action = next(a for a in empty_portfolio["quick_actions"] if a["id"] == "wallet_first_deposit_fees")
+        assert fee_action["message"] == first_deposit_msg
+
+        fee_reply = client.post(
+            "/trading/chat",
+            json={"message": fee_action["message"], "session_id": empty_portfolio["session_id"]},
+        ).json()
+        assert fee_reply["ok"] is True
+        assert "基础费" in fee_reply["reply"] and "优先费" in fee_reply["reply"]
+        assert "solana.transaction.fees" in fee_reply["fact_references"]
+        assert not fee_reply.get("swap_intent")
+
+        TradingStorage(str(db_path), migrate_json=False).update_profile(
+            uid,
+            wallet_tokens_snapshot={
+                f"solana:{uid.removeprefix('addr_sol_')}": [
+                    {"kind": "native", "symbol": "SOL", "amount_human": "0.8", "usd_estimate": "120"}
+                ]
+            },
+        )
+        single_portfolio = client.post("/trading/chat", json={"message": "查看我的持仓"}).json()
+        quote_action = next(
+            a for a in single_portfolio["quick_actions"] if a["id"] == f"wallet_swap_quote_preview:{sol_mint}"
+        )
+        assert quote_action["message"] == quote_preview_msg
+
+        clarify_reply = client.post(
+            "/trading/chat",
+            json={
+                "message": quote_action["message"],
+                "session_id": single_portfolio["session_id"],
+                "selected_assets": quote_action["selected_assets"],
+            },
+        ).json()
+        assert clarify_reply["ok"] is True
+        assert not clarify_reply.get("swap_intent")
+        assert clarify_reply["swap_clarification"]["missing"] == ["amount"]
+        assert [a["id"] for a in clarify_reply["quick_actions"]] == [
+            "swap_amount_25",
+            "swap_amount_50",
+            "swap_amount_all",
+        ]
 
 
 @pytest.mark.parametrize("stream", [False, True])
@@ -1342,3 +1497,72 @@ def test_concept_chat_fast_path_skips_wallet_memory_model_and_tools(tmp_path, mo
     ]
     assert fee_result["quick_actions"][0]["kind"] == "message"
     assert "账户租金" in fee_result["quick_actions"][0]["message"]
+
+
+def test_misclassified_token_comparison_bypasses_concept_dead_end(tmp_path, monkeypatch):
+    from hello_agents.agents.tool_use_agent import ToolUseAgent
+    from hello_agents.tools.registry import ToolRegistry
+    from hello_agents.trading.agent import TradingAgent
+
+    app_module = importlib.import_module("hello_agents.api.app")
+    for name, value in {
+        "USER_PROFILE_DB_PATH": str(tmp_path / "compare-reroute.db"),
+        "USER_PROFILE_SKIP_JSON_MIGRATE": "1",
+        "PRICE_ALERT_MONITOR_ENABLED": "0",
+        "TRADING_CORS_ORIGINS": "http://localhost:5173",
+        "LLM_API_KEY": "test-key",
+        "FOLLOW_UP_LLM_ENABLED": "0",
+    }.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(_noa_api_configuration, "_probe_llm_api_key", lambda: None)
+    monkeypatch.setattr(_noa_api_services_wallet, "_sync_wallet_profile", lambda *_a, **_k: None)
+    monkeypatch.setattr(_noa_api_services_wallet, "_sync_wallet_snapshot_if_empty", lambda *_a, **_k: None)
+
+    _mock_flash(
+        monkeypatch,
+        app_module,
+        {"帮我比较两个代币": _flash_intent("concept_explanation")},
+    )
+
+    class CompareReplyLLM:
+        def invoke_message(self, _messages, **_kwargs):
+            return SimpleNamespace(
+                content="请告诉我想对比哪两个代币的名称或 Mint 地址。",
+                tool_calls=[],
+                reasoning_content="",
+            )
+
+        def invoke_with_tools(self, _messages, **_kwargs):
+            return SimpleNamespace(
+                content="请告诉我想对比哪两个代币的名称或 Mint 地址。",
+                tool_calls=[],
+                reasoning_content="",
+            )
+
+    seen_calls = []
+    llm = CompareReplyLLM()
+    engine = ToolUseAgent(llm, ToolRegistry(), max_turns=2, tool_timeout_seconds=1)
+
+    def fake_assistant(**kwargs):
+        seen_calls.append(kwargs)
+        return TradingAgent(llm, allowed_tools=[], engine=engine)
+
+    monkeypatch.setattr(_noa_trading, "create_trading_assistant", fake_assistant)
+
+    with TestClient(app_module.create_app(), base_url="http://localhost:5173") as client:
+        user_id = _login(client)
+        with client.stream(
+            "POST",
+            "/trading/chat/stream",
+            json={"message": "帮我比较两个代币", "user_id": user_id},
+        ) as response:
+            assert response.status_code == 200
+            events = [json.loads(line) for line in response.iter_lines() if line]
+
+    result = events[-1]["response"]
+    assert result["intent"]["intent"] == "risk_research"
+    assert "事实库覆盖" not in result["reply"]
+    assert "Mint 地址" in result["reply"]
+    assert len(seen_calls) == 1
+    assert seen_calls[0]["use_reasoning"] is True
+    assert seen_calls[0]["intent"].intent == "risk_research"

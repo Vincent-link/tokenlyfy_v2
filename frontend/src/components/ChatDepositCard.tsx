@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { useI18n } from '../i18n/I18nContext';
 import { DepositQrCode } from './DepositQrCode';
 
 /** 对话流内嵌的充值卡片（与 DepositModal 数据源一致：地址 + 本地二维码） */
@@ -13,6 +14,7 @@ export function ChatDepositCard({
   network: string;
   onCheckAccount?: () => void;
 }) {
+  const { pick } = useI18n();
   const [copied, setCopied] = useState(false);
   if (!address?.trim()) return null;
 
@@ -37,19 +39,22 @@ export function ChatDepositCard({
           type="button"
           className="chat-deposit-copy"
           onClick={copy}
-          aria-label={copied ? '已复制地址' : '复制地址'}
-          title={copied ? '已复制' : '复制地址'}
+          aria-label={copied ? pick('已复制地址', 'Address copied') : pick('复制地址', 'Copy address')}
+          title={copied ? pick('已复制', 'Copied') : pick('复制地址', 'Copy address')}
         >
           {copied ? '✓' : '⧉'}
         </button>
       </div>
       <div className="chat-deposit-network">{network}</div>
       <p className="chat-deposit-hint subtle small">
-        请仅通过 <strong>{chainLabel}</strong> 网络向此地址充值；错链资产可能无法找回。
+        {pick(
+          <>请仅通过 <strong>{chainLabel}</strong> 网络向此地址充值；错链资产可能无法找回。</>,
+          <>Only deposit to this address via the <strong>{chainLabel}</strong> network. Assets sent on the wrong chain may be permanently lost.</>,
+        )}
       </p>
       {onCheckAccount && (
         <button type="button" className="chat-deposit-check-btn" onClick={onCheckAccount}>
-          核对账户
+          {pick('核对账户', 'View Portfolio')}
         </button>
       )}
     </div>

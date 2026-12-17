@@ -3,6 +3,10 @@ import type { ChatPortfolioCardPayload, ChatQuickAction, ChatReplyState, ChatSwa
 import type { MemoryUpdatePayload } from './memory';
 import type { PriceAlertDraft } from './alerts';
 import type { ChatSelectedAsset } from '../lib/chatAssets';
+import type {
+  ChatSessionDetailResponse as GeneratedChatSessionDetailResponse,
+  ChatSessionListResponse as GeneratedChatSessionListResponse,
+} from '../types/api.generated';
 
 export interface ChatSessionRow {
   session_id: string;
@@ -11,9 +15,7 @@ export interface ChatSessionRow {
   updated_at: string;
 }
 
-export interface ChatSessionsResponse {
-  ok: boolean;
-  user_id: string;
+export interface ChatSessionsResponse extends Omit<GeneratedChatSessionListResponse, 'sessions'> {
   sessions: ChatSessionRow[];
 }
 
@@ -45,10 +47,7 @@ export interface ChatMessageRow {
   meta?: ChatMessageMetaPayload | null;
 }
 
-export interface ChatSessionDetailResponse {
-  ok: boolean;
-  session_id: string;
-  user_id: string;
+export interface ChatSessionDetailResponse extends Omit<GeneratedChatSessionDetailResponse, 'messages'> {
   messages: ChatMessageRow[];
 }
 

@@ -14,10 +14,12 @@ from decimal import Decimal, InvalidOperation
 from typing import Any, Dict, Iterable, List
 
 
-SOL_MINT = "So11111111111111111111111111111111111111112"
+from hello_agents.api.i18n import t
+from hello_agents.solana_trading.constants import SOL_MINT, USDC_MINT, USDT_MINT
+
 STABLE_MINTS = {
-    "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",  # USDC
-    "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB",  # USDT
+    USDC_MINT,
+    USDT_MINT,
 }
 EPSILON = Decimal("0.000000001")
 LAMPORTS_PER_SOL = Decimal(1_000_000_000)
@@ -180,7 +182,42 @@ def _unique_activities(activities: Iterable[Dict[str, Any]]) -> List[Dict[str, A
     return rows
 
 
-def _apply_asset_activity(states: Dict[str, Dict[str, Any]], activity: Dict[str, Any]) -> bool:
+def _transfer_quantity(
+    src: Dict[str, Any], dst: Dict[str, Any], qty: Decimal
+) -> Decimal:
+    """Move up to qty proportionally between buckets without counting a disposal."""
+    qty = max(Decimal(0), qty)
+    total = src["known_qty"] + src["unknown_qty"]
+    if total <= 0 or qty <= 0:
+        return Decimal(0)
+    move = min(qty, total)
+    known_moved = src["known_qty"] if move == total else min(src["known_qty"], move * src["known_qty"] / total)
+    unknown_moved = move - known_moved
+    avg_cost = src["cost_usd"] / src["known_qty"] if src["known_qty"] > 0 else Decimal(0)
+    cost_moved = src["cost_usd"] if known_moved == src["known_qty"] else min(src["cost_usd"], known_moved * avg_cost)
+    src["known_qty"] -= known_moved
+    src["unknown_qty"] -= unknown_moved
+    src["cost_usd"] -= cost_moved
+    dst["known_qty"] += known_moved
+    dst["unknown_qty"] += unknown_moved
+    dst["cost_usd"] += cost_moved
+    for source, source_amount in list(src["source_qty"].items()):
+        moved_src = source_amount * move / total
+        left = source_amount - moved_src
+        if left <= EPSILON:
+            src["source_qty"].pop(source, None)
+        else:
+            src["source_qty"][source] = left
+        _add_source(dst, source, moved_src)
+    return move
+
+
+def _apply_asset_activity(
+    states: Dict[str, Dict[str, Any]],
+    activity: Dict[str, Any],
+    *,
+    staked_sol: Dict[str, Any] | None = None,
+) -> bool:
     """Apply successful asset changes and report whether their basis is known."""
     if activity.get("status") != "Success":
         return True
@@ -226,12 +263,25 @@ def _apply_asset_activity(states: Dict[str, Dict[str, Any]], activity: Dict[str,
         elif spent_qty != got_qty:
             complete = False
         return complete
+    is_stake = activity.get("type") == "Stake" and staked_sol is not None
     for row in negative:
-        _remove_quantity(_state(states, str(row["mint"]), str(row.get("symbol") or "")), abs(_d(row.get("amount"))))
+        mint = str(row["mint"])
+        state = _state(states, mint, str(row.get("symbol") or ""))
+        qty = abs(_d(row.get("amount")))
+        if is_stake and mint == SOL_MINT and staked_sol is not None:
+            _transfer_quantity(state, staked_sol, qty)
+        else:
+            _remove_quantity(state, qty)
     for row in positive:
-        target = _state(states, str(row["mint"]), str(row.get("symbol") or ""))
+        mint = str(row["mint"])
+        target = _state(states, mint, str(row.get("symbol") or ""))
         qty = _d(row.get("amount"))
-        record = (activity.get("cost_basis_overrides") or {}).get(str(row["mint"])) or {}
+        if is_stake and mint == SOL_MINT and staked_sol is not None:
+            restored = _transfer_quantity(staked_sol, target, qty)
+            qty = max(Decimal(0), qty - restored)
+            if qty <= EPSILON:
+                continue
+        record = (activity.get("cost_basis_overrides") or {}).get(mint) or {}
         manual_cost = _finite_decimal(record.get("cost_usd"))
         if manual_cost is not None and manual_cost >= 0:
             target["known_qty"] += qty
@@ -242,13 +292,182 @@ def _apply_asset_activity(states: Dict[str, Dict[str, Any]], activity: Dict[str,
     return complete
 
 
-def calculate_portfolio_analytics(
-    token_rows: Iterable[Dict[str, Any]],
-    activities: Iterable[Dict[str, Any]],
-) -> Dict[str, Any]:
-    """Return weighted-average analytics reconciled to the current wallet snapshot."""
-    current: Dict[str, Dict[str, Any]] = {}
+PORTFOLIO_FOLD_SCHEMA_VERSION = 1
+
+
+def _serialize_decimal_map(values: Dict[str, Any]) -> Dict[str, str]:
+    return {str(key): str(val) for key, val in values.items()}
+
+
+def _deserialize_decimal_map(raw: Any) -> Dict[str, Decimal]:
+    if not isinstance(raw, dict):
+        return {}
+    return {str(key): Decimal(str(val)) for key, val in raw.items()}
+
+
+def _copy_state_bucket(bucket: Dict[str, Any]) -> Dict[str, Any]:
+    return {
+        **bucket,
+        "source_qty": dict(bucket.get("source_qty") or {}),
+    }
+
+
+def serialize_portfolio_fold(fold: Dict[str, Any]) -> Dict[str, Any]:
+    """Serialize Decimal-heavy ledger fold state into lossless JSON-safe primitives."""
+    serialized_states: Dict[str, Dict[str, Any]] = {}
+    for mint, bucket in (fold.get("states") or {}).items():
+        serialized_states[str(mint)] = {
+            "mint": str(bucket.get("mint") or mint),
+            "symbol": str(bucket.get("symbol") or ""),
+            "known_qty": str(bucket["known_qty"]),
+            "unknown_qty": str(bucket["unknown_qty"]),
+            "cost_usd": str(bucket["cost_usd"]),
+            "realized_pnl_usd": str(bucket["realized_pnl_usd"]),
+            "known_disposed_qty": str(bucket["known_disposed_qty"]),
+            "source_qty": _serialize_decimal_map(bucket.get("source_qty") or {}),
+        }
+    staked = fold.get("staked_sol") or {}
+    return {
+        "states": serialized_states,
+        "staked_sol": {
+            "known_qty": str(staked.get("known_qty", Decimal(0))),
+            "unknown_qty": str(staked.get("unknown_qty", Decimal(0))),
+            "cost_usd": str(staked.get("cost_usd", Decimal(0))),
+            "source_qty": _serialize_decimal_map(staked.get("source_qty") or {}),
+        },
+        "pnl_complete": bool(fold.get("pnl_complete", True)),
+        "paid_sol": str(fold.get("paid_sol", Decimal(0))),
+        "priced_usd": str(fold.get("priced_usd", Decimal(0))),
+        "fee_disposal_pnl": str(fold.get("fee_disposal_pnl", Decimal(0))),
+        "known_fee_cost": str(fold.get("known_fee_cost", Decimal(0))),
+        "estimated_price_count": int(fold.get("estimated_price_count") or 0),
+        "unknown_fees": int(fold.get("unknown_fees") or 0),
+        "unpriced_fees": int(fold.get("unpriced_fees") or 0),
+        "unknown_fee_basis": int(fold.get("unknown_fee_basis") or 0),
+        "paid_count": int(fold.get("paid_count") or 0),
+        "verified_fee_count": int(fold.get("verified_fee_count") or 0),
+        "history_transaction_count": int(fold.get("history_transaction_count") or 0),
+    }
+
+
+def deserialize_portfolio_fold(raw: Dict[str, Any]) -> Dict[str, Any]:
+    """Restore a serialized ledger fold state with exact Decimal quantities."""
+    states: Dict[str, Dict[str, Any]] = {}
+    for mint, bucket in (raw.get("states") or {}).items():
+        if not isinstance(bucket, dict):
+            continue
+        states[str(mint)] = {
+            "mint": str(bucket.get("mint") or mint),
+            "symbol": str(bucket.get("symbol") or ""),
+            "known_qty": Decimal(str(bucket.get("known_qty", "0"))),
+            "unknown_qty": Decimal(str(bucket.get("unknown_qty", "0"))),
+            "cost_usd": Decimal(str(bucket.get("cost_usd", "0"))),
+            "realized_pnl_usd": Decimal(str(bucket.get("realized_pnl_usd", "0"))),
+            "known_disposed_qty": Decimal(str(bucket.get("known_disposed_qty", "0"))),
+            "source_qty": _deserialize_decimal_map(bucket.get("source_qty")),
+        }
+    staked_raw = raw.get("staked_sol") or {}
+    return {
+        "states": states,
+        "staked_sol": {
+            "known_qty": Decimal(str(staked_raw.get("known_qty", "0"))),
+            "unknown_qty": Decimal(str(staked_raw.get("unknown_qty", "0"))),
+            "cost_usd": Decimal(str(staked_raw.get("cost_usd", "0"))),
+            "source_qty": _deserialize_decimal_map(staked_raw.get("source_qty")),
+        },
+        "pnl_complete": bool(raw.get("pnl_complete", True)),
+        "paid_sol": Decimal(str(raw.get("paid_sol", "0"))),
+        "priced_usd": Decimal(str(raw.get("priced_usd", "0"))),
+        "fee_disposal_pnl": Decimal(str(raw.get("fee_disposal_pnl", "0"))),
+        "known_fee_cost": Decimal(str(raw.get("known_fee_cost", "0"))),
+        "estimated_price_count": int(raw.get("estimated_price_count") or 0),
+        "unknown_fees": int(raw.get("unknown_fees") or 0),
+        "unpriced_fees": int(raw.get("unpriced_fees") or 0),
+        "unknown_fee_basis": int(raw.get("unknown_fee_basis") or 0),
+        "paid_count": int(raw.get("paid_count") or 0),
+        "verified_fee_count": int(raw.get("verified_fee_count") or 0),
+        "history_transaction_count": int(raw.get("history_transaction_count") or 0),
+    }
+
+
+def fold_portfolio_activities(activities: Iterable[Dict[str, Any]]) -> Dict[str, Any]:
+    """Fold deduplicated activity rows into reusable cost-basis and fee state."""
+    activity_list = _unique_activities(activities)
+    states: Dict[str, Dict[str, Any]] = {}
+    staked_sol: Dict[str, Any] = {
+        "known_qty": Decimal(0),
+        "unknown_qty": Decimal(0),
+        "cost_usd": Decimal(0),
+        "source_qty": {},
+    }
     pnl_complete = True
+    paid_sol = Decimal(0)
+    priced_usd = Decimal(0)
+    fee_disposal_pnl = Decimal(0)
+    known_fee_cost = Decimal(0)
+    estimated_price_count = 0
+    unknown_fees = unpriced_fees = unknown_fee_basis = paid_count = verified_fee_count = 0
+    for activity in activity_list:
+        pnl_complete = _apply_asset_activity(states, activity, staked_sol=staked_sol) and pnl_complete
+        fee_sol = _wallet_fee_sol(activity)
+        if fee_sol is None:
+            unknown_fees += 1
+            continue
+        verified_fee_count += 1
+        if fee_sol == 0:
+            continue
+        paid_count += 1
+        paid_sol += fee_sol
+        # Version 1 asset deltas exclude this wallet's network fee. Apply it
+        # exactly once, after swap/transfer changes, including failed tx fees.
+        sol_state = _state(states, SOL_MINT, "SOL")
+        known_removed, cost_removed = _remove_quantity(sol_state, fee_sol)
+        known_fee_cost += cost_removed
+        if known_removed < fee_sol:
+            unknown_fee_basis += 1
+        price = _activity_sol_price(activity)
+        new_priced_usd = priced_usd + fee_sol * price if price is not None else None
+        new_disposal_pnl = fee_disposal_pnl + known_removed * price - cost_removed if price is not None else None
+        if (
+            price is None
+            or new_priced_usd is None
+            or new_disposal_pnl is None
+            or _f(new_priced_usd) is None
+            or _f(new_disposal_pnl) is None
+        ):
+            unpriced_fees += 1
+        else:
+            priced_usd = new_priced_usd
+            if (activity.get("historical_sol_price") or {}).get("estimated"):
+                estimated_price_count += 1
+            # Fee SOL has its own cost basis. This offset prevents subtracting
+            # the appreciated part twice when the USD expense is deducted.
+            fee_disposal_pnl = new_disposal_pnl
+    return {
+        "states": states,
+        "staked_sol": staked_sol,
+        "pnl_complete": pnl_complete,
+        "paid_sol": paid_sol,
+        "priced_usd": priced_usd,
+        "fee_disposal_pnl": fee_disposal_pnl,
+        "known_fee_cost": known_fee_cost,
+        "estimated_price_count": estimated_price_count,
+        "unknown_fees": unknown_fees,
+        "unpriced_fees": unpriced_fees,
+        "unknown_fee_basis": unknown_fee_basis,
+        "paid_count": paid_count,
+        "verified_fee_count": verified_fee_count,
+        "history_transaction_count": len(activity_list),
+    }
+
+
+def finalize_portfolio_analytics(
+    token_rows: Iterable[Dict[str, Any]],
+    fold: Dict[str, Any],
+) -> Dict[str, Any]:
+    """Reconcile a folded ledger state against current wallet token holdings."""
+    current: Dict[str, Dict[str, Any]] = {}
+    pnl_complete = bool(fold.get("pnl_complete", True))
     for row in token_rows:
         if not isinstance(row, dict):
             continue
@@ -270,44 +489,21 @@ def calculate_portfolio_analytics(
             "symbol": str(row.get("symbol") or ""),
         }
 
-    activity_list = _unique_activities(activities)
-    states: Dict[str, Dict[str, Any]] = {}
-    paid_sol = Decimal(0)
-    priced_usd = Decimal(0)
-    fee_disposal_pnl = Decimal(0)
-    known_fee_cost = Decimal(0)
-    estimated_price_count = 0
-    unknown_fees = unpriced_fees = unknown_fee_basis = paid_count = verified_fee_count = 0
-    for activity in activity_list:
-        pnl_complete = _apply_asset_activity(states, activity) and pnl_complete
-        fee_sol = _wallet_fee_sol(activity)
-        if fee_sol is None:
-            unknown_fees += 1
-            continue
-        verified_fee_count += 1
-        if fee_sol == 0:
-            continue
-        paid_count += 1
-        paid_sol += fee_sol
-        # Version 1 asset deltas exclude this wallet's network fee. Apply it
-        # exactly once, after swap/transfer changes, including failed tx fees.
-        sol_state = _state(states, SOL_MINT, "SOL")
-        known_removed, cost_removed = _remove_quantity(sol_state, fee_sol)
-        known_fee_cost += cost_removed
-        if known_removed < fee_sol:
-            unknown_fee_basis += 1
-        price = _activity_sol_price(activity)
-        new_priced_usd = priced_usd + fee_sol * price if price is not None else None
-        new_disposal_pnl = fee_disposal_pnl + known_removed * price - cost_removed if price is not None else None
-        if price is None or _f(new_priced_usd) is None or _f(new_disposal_pnl) is None:
-            unpriced_fees += 1
-        else:
-            priced_usd = new_priced_usd
-            if (activity.get("historical_sol_price") or {}).get("estimated"):
-                estimated_price_count += 1
-            # Fee SOL has its own cost basis. This offset prevents subtracting
-            # the appreciated part twice when the USD expense is deducted.
-            fee_disposal_pnl = new_disposal_pnl
+    states: Dict[str, Dict[str, Any]] = {
+        str(mint): _copy_state_bucket(bucket)
+        for mint, bucket in (fold.get("states") or {}).items()
+    }
+    paid_sol: Decimal = fold["paid_sol"]
+    priced_usd: Decimal = fold["priced_usd"]
+    fee_disposal_pnl: Decimal = fold["fee_disposal_pnl"]
+    known_fee_cost: Decimal = fold["known_fee_cost"]
+    estimated_price_count = int(fold["estimated_price_count"])
+    unknown_fees = int(fold["unknown_fees"])
+    unpriced_fees = int(fold["unpriced_fees"])
+    unknown_fee_basis = int(fold["unknown_fee_basis"])
+    paid_count = int(fold["paid_count"])
+    verified_fee_count = int(fold["verified_fee_count"])
+    history_transaction_count = int(fold["history_transaction_count"])
 
     # The wallet snapshot is canonical.  History-window gaps become unknown basis.
     for mint, row in current.items():
@@ -420,9 +616,9 @@ def calculate_portfolio_analytics(
     known_net = total_realized + total_unrealized - known_fee_cost
     return {
         "method": "weighted_average",
-        "history_transaction_count": len(activity_list),
+        "history_transaction_count": history_transaction_count,
         "history_complete": False,
-        "disclaimer": "盈亏基于已同步链上记录；历史不足或外部转入资产的成本显示为未知，不构成税务报告。",
+        "disclaimer": t("portfolio.disclaimer"),
         "summary": {
             "realized_pnl_usd": _f(total_realized),
             "unrealized_pnl_usd": _f(total_unrealized),
@@ -449,3 +645,14 @@ def calculate_portfolio_analytics(
         "tokens": tokens,
         "closed_positions": closed_positions,
     }
+
+
+def calculate_portfolio_analytics(
+    token_rows: Iterable[Dict[str, Any]],
+    activities: Iterable[Dict[str, Any]],
+) -> Dict[str, Any]:
+    """Return weighted-average analytics reconciled to the current wallet snapshot."""
+    return finalize_portfolio_analytics(
+        token_rows,
+        fold_portfolio_activities(activities),
+    )

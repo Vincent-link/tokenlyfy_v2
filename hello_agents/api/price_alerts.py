@@ -15,7 +15,8 @@ from urllib.parse import urlsplit
 
 import requests
 
-from hello_agents.infrastructure.http_client import http_get
+from hello_agents.infrastructure.http_client import get_async_http_client, http_get
+from .executors import run_in_external_io
 from .trading_storage import TradingStorage
 
 logger = logging.getLogger(__name__)
@@ -216,6 +217,24 @@ def validate_push_subscription(endpoint: str, p256dh: str, auth: str) -> None:
         raise PushSubscriptionProblem("INVALID_PUSH_KEYS", "Push 订阅密钥无效")
 
 
+def _parse_jupiter_prices_payload(
+    payload: Any,
+    batch: List[str],
+    result: Dict[str, float],
+) -> None:
+    if not isinstance(payload, dict):
+        return
+    for mint in batch:
+        row = payload.get(mint)
+        raw_price = row.get("usdPrice") if isinstance(row, dict) else row
+        try:
+            price = float(raw_price)
+        except (TypeError, ValueError):
+            continue
+        if price > 0:
+            result[mint] = price
+
+
 def fetch_jupiter_prices_usd(mints: Iterable[str]) -> Dict[str, float]:
     """Fetch at most 50 mints per Jupiter Price V3 request."""
     unique = list(dict.fromkeys(mint for mint in mints if SOLANA_MINT_RE.fullmatch(mint)))
@@ -234,18 +253,35 @@ def fetch_jupiter_prices_usd(mints: Iterable[str]) -> Dict[str, float]:
             timeout=15,
         )
         response.raise_for_status()
-        payload = response.json()
-        if not isinstance(payload, dict):
-            continue
-        for mint in batch:
-            row = payload.get(mint)
-            raw_price = row.get("usdPrice") if isinstance(row, dict) else row
-            try:
-                price = float(raw_price)
-            except (TypeError, ValueError):
-                continue
-            if price > 0:
-                result[mint] = price
+        _parse_jupiter_prices_payload(response.json(), batch, result)
+    return result
+
+
+_DEFAULT_FETCH_JUPITER_PRICES_USD = fetch_jupiter_prices_usd
+
+
+async def fetch_jupiter_prices_usd_async(mints: Iterable[str]) -> Dict[str, float]:
+    """Async variant of ``fetch_jupiter_prices_usd`` honoring monkeypatched sync helpers."""
+    unique = list(dict.fromkeys(mint for mint in mints if SOLANA_MINT_RE.fullmatch(mint)))
+    if not unique:
+        return {}
+    if fetch_jupiter_prices_usd is not _DEFAULT_FETCH_JUPITER_PRICES_USD:
+        return await run_in_external_io(fetch_jupiter_prices_usd, unique)
+    url = os.getenv("JUPITER_PRICE_URL", "https://api.jup.ag/price/v3")
+    api_key = (os.getenv("JUPITER_API_KEY") or "").strip()
+    headers = {"x-api-key": api_key} if api_key else {}
+    result: Dict[str, float] = {}
+    client = get_async_http_client()
+    for start in range(0, len(unique), 50):
+        batch = unique[start : start + 50]
+        response = await client.get(
+            url,
+            params={"ids": ",".join(batch)},
+            headers=headers,
+            timeout=15,
+        )
+        response.raise_for_status()
+        _parse_jupiter_prices_payload(response.json(), batch, result)
     return result
 
 

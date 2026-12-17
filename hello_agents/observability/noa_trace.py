@@ -227,6 +227,7 @@ class NoaTraceCollector:
         result: Any = None,
         exception: BaseException | None = None,
     ) -> None:
+        error: str | None
         if exception is not None:
             status = "error"
             # Exception messages are uncontrolled third-party strings and may

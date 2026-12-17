@@ -8,11 +8,11 @@ import os
 from alembic import context
 from sqlalchemy import engine_from_config, pool
 
+from hello_agents.infrastructure.tables import metadata as target_metadata
+
 config = context.config
 if config.config_file_name is not None:
     fileConfig(config.config_file_name, disable_existing_loggers=False)
-
-target_metadata = None
 
 
 def _resolved_database_url() -> str:

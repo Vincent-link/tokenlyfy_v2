@@ -3,16 +3,16 @@
 from __future__ import annotations
 import asyncio
 import logging
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Depends, Query
 from fastapi.responses import JSONResponse
 import hello_agents.api.chat_response as chat_response_module
 import hello_agents.api.trading_chat_ui as trading_chat_ui_module
-import hello_agents.api.wallet_auth as wallet_auth_module
 from hello_agents.api.dependencies import ApplicationServices
 from hello_agents.api.schemas import (
     ChatSessionDetailResponse,
     ChatSessionListResponse,
 )
+from hello_agents.api.services.auth import require_auth_user
 
 logger = logging.getLogger(__name__)
 
@@ -20,19 +20,17 @@ logger = logging.getLogger(__name__)
 def build(services: ApplicationServices):
     app = APIRouter()
     _storage = services.storage
-    auth_store = services.auth_store
     profile_store = services.profile_store
 
     @app.get(
         "/chat/sessions",
         responses={200: {"model": ChatSessionListResponse}},
     )
-    async def chat_sessions_list(req: Request, user_id: str, limit: int = 50):
-        auth_uid, err = await wallet_auth_module.require_auth_user_async(
-            req.headers if req else None, auth_store
-        )
-        if err:
-            return JSONResponse(status_code=401, content={"ok": False, "error": err})
+    async def chat_sessions_list(
+        user_id: str,
+        limit: int = 50,
+        auth_uid: str = Depends(require_auth_user),
+    ):
         if not user_id:
             return JSONResponse(
                 status_code=400, content={"ok": False, "error": "缺少 user_id"}
@@ -42,19 +40,20 @@ def build(services: ApplicationServices):
                 status_code=403, content={"ok": False, "error": "无权访问该用户会话"}
             )
         bounded_limit = max(1, min(int(limit), 200))
-        rows = await asyncio.to_thread(_storage.list_sessions, user_id, bounded_limit)
-        return JSONResponse(content={"ok": True, "user_id": user_id, "sessions": rows})
+        rows = await asyncio.to_thread(_storage.list_sessions, auth_uid, bounded_limit)
+        return JSONResponse(content={"ok": True, "user_id": auth_uid, "sessions": rows})
 
     @app.get(
         "/chat/sessions/{session_id}",
         responses={200: {"model": ChatSessionDetailResponse}},
     )
-    async def chat_session_detail(req: Request, session_id: str, user_id: str):
-        auth_uid, err = await wallet_auth_module.require_auth_user_async(
-            req.headers if req else None, auth_store
-        )
-        if err:
-            return JSONResponse(status_code=401, content={"ok": False, "error": err})
+    async def chat_session_detail(
+        session_id: str,
+        user_id: str,
+        limit: int = Query(200, ge=1, le=1000),
+        before_id: int | None = Query(None, ge=1),
+        auth_uid: str = Depends(require_auth_user),
+    ):
         if not user_id:
             return JSONResponse(
                 status_code=400, content={"ok": False, "error": "缺少 user_id"}
@@ -68,14 +67,24 @@ def build(services: ApplicationServices):
             return JSONResponse(
                 status_code=404, content={"ok": False, "error": "会话不存在"}
             )
-        if owner != user_id:
+        if owner != auth_uid:
             return JSONResponse(
                 status_code=403, content={"ok": False, "error": "无权访问该会话"}
             )
         profile, raw_msgs = await asyncio.gather(
-            asyncio.to_thread(profile_store.get, user_id),
-            asyncio.to_thread(_storage.list_messages, session_id),
+            asyncio.to_thread(profile_store.get, auth_uid),
+            asyncio.to_thread(
+                _storage.list_messages,
+                session_id,
+                limit=limit + 1,
+                before_id=before_id,
+                latest=True,
+            ),
         )
+        has_more = len(raw_msgs) > limit
+        if has_more:
+            raw_msgs = raw_msgs[1:]
+        next_before_id = raw_msgs[0]["id"] if (has_more and raw_msgs) else None
         wallet_asset_refs = trading_chat_ui_module.asset_refs_from_wallet_snapshot(
             getattr(profile, "wallet_tokens_snapshot", None) or {}
         )
@@ -91,8 +100,10 @@ def build(services: ApplicationServices):
             content={
                 "ok": True,
                 "session_id": session_id,
-                "user_id": user_id,
+                "user_id": auth_uid,
                 "messages": msgs,
+                "has_more": has_more,
+                "next_before_id": next_before_id,
             }
         )
 

@@ -331,3 +331,163 @@ def test_portfolio_analytics_parses_comma_formatted_usd_estimates():
     assert _finite_decimal("1,,234.56") is None
     assert _finite_decimal("1,23.45") is None
 
+
+def test_activity_enrichment_reuses_shared_bounded_executor():
+    from hello_agents.api import solana_activities as sa
+
+    sa.shutdown_activity_executor(wait=True)
+    try:
+        rows = [{"id": f"sig-{i}", "signature": f"sig-{i}", "asset_deltas": []} for i in range(4)]
+
+        def fake_rpc(method, params):
+            assert method == "getTransaction"
+            return {
+                "transaction": {"message": {"accountKeys": ["addr1"]}},
+                "meta": {"err": None, "fee": 5000, "preBalances": [10000], "postBalances": [5000]},
+            }
+
+        first_exec = sa.get_activity_executor()
+        out1 = sa.enrich_solana_activity_rows("addr1", rows, rpc=fake_rpc, enrich_limit=2, enrich_workers=2)
+        second_exec = sa.get_activity_executor()
+        out2 = sa.enrich_solana_activity_rows("addr1", rows, rpc=fake_rpc, enrich_limit=2, enrich_workers=2)
+
+        assert first_exec is second_exec
+        assert out1[0]["wallet_fee_lamports"] == 5000
+        assert out2[1]["wallet_fee_lamports"] == 5000
+    finally:
+        sa.shutdown_activity_executor(wait=True)
+        assert sa._ACTIVITY_EXECUTOR is None
+
+
+def test_portfolio_checkpoint_roundtrip_reuse_and_invalidation(cost_basis_client, monkeypatch):
+    from hello_agents.api.portfolio_analytics import (
+        SOL_MINT,
+        calculate_portfolio_analytics,
+        deserialize_portfolio_fold,
+        finalize_portfolio_analytics,
+        fold_portfolio_activities,
+        serialize_portfolio_fold,
+    )
+    from hello_agents.infrastructure.repositories.ledger import LedgerRepository
+    from hello_agents.solana_trading.storage import TradeIntentStore
+
+    client, storage, uid, address, _ = cost_basis_client
+    sample_tokens = [
+        {"mint": CATE, "symbol": "CATE", "amount_human": "10", "usd_estimate": "20"},
+        {"mint": SOL_MINT, "symbol": "SOL", "amount_human": "1", "usd_estimate": "150"},
+    ]
+    sample_activities = [
+        {
+            "signature": "buy-cate",
+            "block_time": 1_700_000_000,
+            "status": "Success",
+            "type": "Swap",
+            "fee_evidence_version": 1,
+            "wallet_fee_lamports": 5_000,
+            "source": "noa_assisted",
+            "asset_deltas": [
+                {"mint": USDT, "symbol": "USDT", "amount": "-10"},
+                {"mint": CATE, "symbol": "CATE", "amount": "10"},
+            ],
+        }
+    ]
+    fold = fold_portfolio_activities(sample_activities)
+    snapshot_before = serialize_portfolio_fold(fold)
+    restored = deserialize_portfolio_fold(snapshot_before)
+    assert finalize_portfolio_analytics(sample_tokens, restored) == calculate_portfolio_analytics(
+        sample_tokens, sample_activities
+    )
+    # Finalizing must not mutate the fold state passed in
+    assert serialize_portfolio_fold(fold) == snapshot_before
+
+    # Spy all limit=None scans at the repository level (endpoint creates its own app storage)
+    unbounded_calls: list[tuple[str, str, int | None]] = []
+    orig_list_activities = LedgerRepository.list_wallet_activities
+
+    def spy_list_activities(self, *, user_id, wallet_address, limit=50, offset=0, chain="solana"):
+        if limit is None:
+            unbounded_calls.append((user_id, wallet_address, limit))
+        return orig_list_activities(
+            self,
+            user_id=user_id,
+            wallet_address=wallet_address,
+            limit=limit,
+            offset=offset,
+            chain=chain,
+        )
+
+    monkeypatch.setattr(LedgerRepository, "list_wallet_activities", spy_list_activities)
+
+    # First cached read populates checkpoint with 1 unbounded scan
+    r1 = client.get("/wallet/activities", params={"offset": 1})
+    assert r1.status_code == 200
+    assert len(unbounded_calls) == 1
+    assert storage.get_portfolio_checkpoint(user_id=uid, wallet_address=address) is not None
+
+    # Second cached read hits checkpoint with 0 unbounded scans
+    r2 = client.get("/wallet/activities", params={"offset": 1})
+    assert r2.status_code == 200
+    assert r2.json()["analytics"] == r1.json()["analytics"]
+    assert len(unbounded_calls) == 1
+
+    # Saving manual cost basis invalidates checkpoint and updates PnL
+    assert (
+        client.post(
+            "/wallet/cost-basis",
+            json={"signature": "deposit", "mint": CATE, "cost_usd": "15"},
+        ).status_code
+        == 200
+    )
+    assert storage.get_portfolio_checkpoint(user_id=uid, wallet_address=address) is None
+    calls_before_r3 = len(unbounded_calls)
+    r3 = client.get("/wallet/activities", params={"offset": 1})
+    assert r3.status_code == 200
+    assert r3.json()["analytics"]["summary"]["known_net_pnl_usd"] == 5.0
+    assert len(unbounded_calls) == calls_before_r3 + 1
+
+    # Confirming a trade intent changes the ledger fingerprint and forces recomputation
+    intents = TradeIntentStore(storage)
+    intents.create(
+        request_id="req-cp-1",
+        user_id=uid,
+        wallet_address=address,
+        input_mint=USDT,
+        output_mint=CATE,
+        amount="10",
+        order={"transaction": "tx"},
+    )
+    assert intents.mark_executing("req-cp-1", uid, address) is True
+    assert (
+        intents.mark_confirmed(
+            "req-cp-1",
+            uid,
+            address,
+            signature="deposit",
+            confirmation_status="confirmed",
+        )
+        is True
+    )
+    calls_before_r4 = len(unbounded_calls)
+    r4 = client.get("/wallet/activities", params={"offset": 1})
+    assert r4.status_code == 200
+    assert len(unbounded_calls) == calls_before_r4 + 1
+
+    # Upserting activities invalidates checkpoint
+    storage.upsert_wallet_activities(
+        user_id=uid,
+        wallet_address=address,
+        activities=[
+            {
+                "signature": "deposit-2",
+                "block_time": 1_700_000_010,
+                "type": "Send",
+                "status": "Success",
+                "fee_evidence_version": 1,
+                "wallet_fee_lamports": 0,
+                "asset_deltas": [],
+            }
+        ],
+    )
+    assert storage.get_portfolio_checkpoint(user_id=uid, wallet_address=address) is None
+
+

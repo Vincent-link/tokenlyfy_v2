@@ -10,15 +10,38 @@ import hello_agents.trading.fact_registry as trading_fact_registry_module
 logger = logging.getLogger(__name__)
 
 
+def _find_valid_protocol_facts(message: str) -> tuple[Any, list[Any]]:
+    registry = trading_fact_registry_module.load_fact_registry()
+    relevant = trading_fact_registry_module.find_relevant_facts(message, limit=4)
+    fresh = [
+        fact for fact in relevant if registry.validate_reference(fact.id).valid
+    ]
+    if fresh:
+        return registry, fresh
+    stale = [
+        fact
+        for fact in relevant
+        if registry.validate_reference(fact.id).status == "stale"
+    ]
+    if stale:
+        logger.warning(
+            "concept_facts_overdue ids=%s",
+            ",".join(fact.id for fact in stale),
+        )
+    return registry, stale
+
+
+def has_verified_concept_facts(message: str) -> bool:
+    """Return True when the reviewed fact registry covers the protocol query."""
+
+    _registry, facts = _find_valid_protocol_facts(message)
+    return bool(facts)
+
+
 def _build_verified_concept_reply(message: str) -> tuple[str, list[str]]:
     """Render a closed-book protocol answer from the reviewed fact registry."""
 
-    registry = trading_fact_registry_module.load_fact_registry()
-    facts = [
-        fact
-        for fact in trading_fact_registry_module.find_relevant_facts(message, limit=4)
-        if registry.validate_reference(fact.id).valid
-    ]
+    registry, facts = _find_valid_protocol_facts(message)
     if not facts:
         return (
             "这个机制问题尚未被当前已核验的事实库覆盖。为避免凭模型记忆补全，"
@@ -41,11 +64,15 @@ def _build_verified_concept_reply(message: str) -> tuple[str, list[str]]:
         )
     lines.append(f"以下依据 Noa 已核验的协议事实库（{registry.content_version}）：")
     for fact in facts:
-        lifecycle = ""
+        validation = registry.validate_reference(fact.id)
+        notes: list[str] = []
         if fact.source.lifecycle != "current":
-            lifecycle = (
-                f"（仅适用于 {fact.source.product_version}，{fact.source.lifecycle}）"
+            notes.append(f"仅适用于 {fact.source.product_version}，{fact.source.lifecycle}")
+        if validation.status == "stale":
+            notes.append(
+                f"待复核：原定复核截止日 {fact.source.review_due_at.isoformat()}"
             )
+        lifecycle = f"（{'；'.join(notes)}）" if notes else ""
         lines.extend(
             [
                 "",
@@ -125,8 +152,10 @@ def _trading_system_prompt_extras(profile: Any) -> str:
 
 _CONCEPT_TOPIC_LABELS = {
     "transaction_confirmation": "交易确认与最终性",
+    "transaction_execution": "交易执行与上链",
     "token_permissions": "代币授权与委托权限",
     "transaction_fees": "交易费用",
+    "stake_withdrawal": "质押解除与提取",
     "jupiter_quote": "Jupiter 报价语义",
     "jupiter_fees": "Jupiter 与集成方费用",
 }

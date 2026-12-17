@@ -1,12 +1,17 @@
 import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { SidebarHistory } from './SidebarHistory';
 import { useAuthContext, useSessionNav } from '../context/TradingContext';
+import { useI18n } from '../i18n/I18nContext';
+
+const SHOW_EXECUTION_AUDIT = import.meta.env.VITE_ENABLE_EXECUTION_AUDIT === '1';
 
 const nav = [
-  { to: '/discover', label: '发现资产', end: false, icon: '✦', requireLogin: false },
-  { to: '/execution-guard', label: '执行审计', end: false, icon: '⛨', requireLogin: false },
-  { to: '/portfolio', label: '投资组合', end: false, icon: '◈', requireLogin: true },
-  { to: '/alerts', label: '价格提醒', end: false, icon: '♢', requireLogin: true },
+  { to: '/discover', labelZh: '发现资产', labelEn: 'Discover', end: false, icon: '✦', requireLogin: false },
+  ...(SHOW_EXECUTION_AUDIT
+    ? [{ to: '/execution-guard', labelZh: '执行审计', labelEn: 'Execution Audit', end: false, icon: '⛨', requireLogin: false }]
+    : []),
+  { to: '/portfolio', labelZh: '投资组合', labelEn: 'Portfolio', end: false, icon: '◈', requireLogin: true },
+  { to: '/alerts', labelZh: '价格提醒', labelEn: 'Price Alerts', end: false, icon: '♢', requireLogin: true },
 ];
 
 const SOCIAL_LINKS = [
@@ -20,6 +25,7 @@ interface AppSidebarProps {
 }
 
 export function AppSidebar({ mobileOpen = false, onCloseMobile }: AppSidebarProps = {}) {
+  const { pick } = useI18n();
   const { isLoggedIn } = useAuthContext();
   const { startNewChat, activeSessionId } = useSessionNav();
   const navigate = useNavigate();
@@ -35,7 +41,7 @@ export function AppSidebar({ mobileOpen = false, onCloseMobile }: AppSidebarProp
     <aside
       id="app-sidebar-nav"
       className={`app-sidebar${mobileOpen ? ' is-mobile-open' : ''}`}
-      aria-label="主导航与历史对话"
+      aria-label={pick('主导航与历史对话', 'Primary navigation and chat history')}
     >
       <div className="sidebar-brand">
         <span className="sidebar-logo" aria-hidden>
@@ -46,7 +52,7 @@ export function AppSidebar({ mobileOpen = false, onCloseMobile }: AppSidebarProp
           <button
             type="button"
             className="sidebar-mobile-close"
-            aria-label="关闭导航菜单"
+            aria-label={pick('关闭导航菜单', 'Close navigation menu')}
             onClick={onCloseMobile}
           >
             ×
@@ -54,7 +60,7 @@ export function AppSidebar({ mobileOpen = false, onCloseMobile }: AppSidebarProp
         )}
       </div>
 
-      <nav className="sidebar-nav" aria-label="主导航">
+      <nav className="sidebar-nav" aria-label={pick('主导航', 'Primary navigation')}>
         <button
           type="button"
           className={`sidebar-link sidebar-new-chat-link${!activeSessionId && onChat ? ' active' : ''}`}
@@ -66,20 +72,21 @@ export function AppSidebar({ mobileOpen = false, onCloseMobile }: AppSidebarProp
           <span className="sidebar-icon" aria-hidden>
             ✎
           </span>
-          新对话
+          {pick('新对话', 'New Chat')}
         </button>
         {nav.map((item) => {
+          const label = pick(item.labelZh, item.labelEn);
           if (item.requireLogin && !isLoggedIn) {
             return (
               <button
                 key={item.to}
                 type="button"
                 className="sidebar-link sidebar-link-disabled"
-                title="请先登录"
+                title={pick('请先登录', 'Sign in required')}
                 onClick={() => goLogin(item.to)}
               >
                 <span className="sidebar-icon">{item.icon}</span>
-                {item.label}
+                {label}
               </button>
             );
           }
@@ -92,7 +99,7 @@ export function AppSidebar({ mobileOpen = false, onCloseMobile }: AppSidebarProp
               className={({ isActive }) => `sidebar-link ${isActive ? 'active' : ''}`}
             >
               <span className="sidebar-icon">{item.icon}</span>
-              {item.label}
+              {label}
             </NavLink>
           );
         })}

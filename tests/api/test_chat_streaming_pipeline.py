@@ -298,3 +298,121 @@ def test_live_line_filter_always_remains_exact_prefix_of_post_policy_reply(raw_t
     )
     assert policy_result.reply.startswith(filt.emitted_text)
     assert resolve_deterministic_tool_reply("常规咨询", []) is None
+
+
+def test_tool_use_agent_streams_post_tool_final_turn_with_tool_choice_none():
+    turn2_emitted_before_return = []
+
+    class TwoTurnStreamingLLM:
+        def __init__(self) -> None:
+            self.calls = []
+
+        def invoke_with_tools_stream(self, _messages, *, tool_choice="auto", on_content=None, **_kwargs):
+            self.calls.append(tool_choice)
+            if len(self.calls) == 1:
+                return SimpleNamespace(
+                    content="",
+                    reasoning_content="",
+                    tool_calls=[
+                        SimpleNamespace(
+                            id="call_bal_1",
+                            type="function",
+                            function=SimpleNamespace(name="get_balance", arguments='{"wallet":"current"}'),
+                        )
+                    ],
+                )
+            assert tool_choice == "none"
+            assert on_content is not None
+            on_content("当前余额已核实，")
+            on_content("可用 SOL 为 1.5。")
+            # At this point, natural-language tokens must already be released live before return!
+            turn2_emitted_before_return.append(len(tokens))
+            return SimpleNamespace(
+                content="当前余额已核实，可用 SOL 为 1.5。",
+                reasoning_content="",
+                tool_calls=[],
+            )
+
+    tokens = []
+    registry = ToolRegistry()
+    registry.register_function("get_balance", "balance", lambda _wallet="current": "1.5 SOL")
+    agent = ToolUseAgent(TwoTurnStreamingLLM(), registry, max_turns=2)
+    reply = agent.run_stream(
+        [{"role": "user", "content": "查一下 SOL 余额"}],
+        on_token=tokens.append,
+    )
+    assert reply == "当前余额已核实，可用 SOL 为 1.5。"
+    assert "".join(tokens) == reply
+    assert turn2_emitted_before_return and turn2_emitted_before_return[0] >= 1
+
+
+def test_chat_stream_emits_answer_complete_before_followups_and_updates_actions(tmp_path, monkeypatch):
+    app_module = _configure_test_env(tmp_path, monkeypatch, "answer-complete-actions")
+    monkeypatch.setattr(
+        _noa_trading,
+        "classify_trading_intent",
+        lambda *_a, **_k: IntentResult("general_qa", "simple", False, 0.95, "test", "rules"),
+    )
+
+    class PlainStreamLLM:
+        def invoke_message_stream(self, _messages, *, on_content, **_kwargs):
+            text = "第一段实时回复。\n第二段详细说明。"
+            on_content(text)
+            return SimpleNamespace(content=text, reasoning_content="")
+
+        def invoke_message(self, _messages, **_kwargs):
+            return SimpleNamespace(content="fallback", reasoning_content="")
+
+    llm = PlainStreamLLM()
+    engine = ToolUseAgent(llm, tool_registry=None, max_turns=1)
+    assistant = TradingAgent(llm, allowed_tools=[], engine=engine)
+    monkeypatch.setattr(_noa_trading, "create_trading_assistant", lambda **_kw: assistant)
+
+    import hello_agents.api.follow_up_suggestions as follow_up_module
+
+    storage_ref = {}
+    persisted_before_followup = []
+
+    async def fake_plan_followups(**_kwargs):
+        # By the time follow-up planning runs, the assistant reply must already be in DB!
+        storage = storage_ref["storage"]
+        sessions = storage.list_sessions(storage_ref["uid"], 10)
+        assert len(sessions) == 1
+        msgs = storage.list_messages(sessions[0]["session_id"])
+        persisted_before_followup.append([m["content"] for m in msgs if m["role"] == "assistant"])
+        return {
+            "suggestions": [{"id": "act-1", "label": "查看 SOL 持仓", "kind": "message", "message": "查看我的 SOL 持仓"}],
+            "source": "llm_flash",
+            "model": "test-flash",
+            "reason": "ok",
+        }
+
+    monkeypatch.setattr(follow_up_module, "plan_contextual_follow_up_actions", fake_plan_followups)
+
+    app = app_module.create_app()
+    storage_ref["storage"] = app.state.services.storage
+    with TestClient(app, base_url="http://localhost:5173") as client:
+        uid = _login(client)
+        storage_ref["uid"] = uid
+        with client.stream(
+            "POST",
+            "/trading/chat/stream",
+            json={"message": "请用两句话介绍钱包管理", "user_id": uid},
+        ) as response:
+            assert response.status_code == 200
+            events = [json.loads(line) for line in response.iter_lines() if line]
+
+        types = [e["type"] for e in events]
+        assert "answer_complete" in types
+        assert "actions_ready" in types
+        assert types[-1] == "done"
+        assert types.index("answer_complete") < types.index("actions_ready") < types.index("done")
+        assert persisted_before_followup == [["第一段实时回复。\n第二段详细说明。"]]
+
+        actions_evt = events[types.index("actions_ready")]
+        assert actions_evt["quick_actions"][0]["label"] == "查看 SOL 持仓"
+        done_evt = events[-1]["response"]
+        assert done_evt["quick_actions"][0]["label"] == "查看 SOL 持仓"
+        stored_msgs = app.state.services.storage.list_messages(done_evt["session_id"])
+        assistant_msg = [m for m in stored_msgs if m["role"] == "assistant"][-1]
+        assert assistant_msg["meta"]["quick_actions"][0]["label"] == "查看 SOL 持仓"

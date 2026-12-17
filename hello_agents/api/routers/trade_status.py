@@ -13,6 +13,7 @@ from hello_agents.api.schemas import (
     PostSwapSuggestionsRequest,
     TradeStatusRequest,
     json_body_openapi,
+    read_json_dict,
 )
 from hello_agents.api.services.auth import authenticate_request
 
@@ -36,21 +37,16 @@ def build(services: ApplicationServices):
         客户端自由文本 error 不属于可信状态，服务端只接受枚举 error_code + stage，
         并优先使用当前登录钱包名下的交易意图状态。
         """
-        if req is None:
-            return JSONResponse(
-                status_code=500,
-                content={"ok": False, "error": "missing request context"},
-            )
-        try:
-            body = await req.json()
-        except Exception:
-            body = {}
-        if not isinstance(body, dict):
-            return JSONResponse(
-                status_code=400, content={"ok": False, "error": "请求格式无效"}
-            )
-        auth_session, auth_error = await authenticate_request(req.headers, auth_store)
-        if auth_error is not None:
+        body, body_error = await read_json_dict(req, empty_on_invalid_json=True)
+        if body_error is not None:
+            return body_error
+        assert body is not None
+        auth_session, auth_error = await authenticate_request(
+            req.headers,
+            auth_store,
+            services.auth_lookup_timeout_seconds,
+        )
+        if auth_error is not None or auth_session is None:
             return auth_error
         user_id = auth_session["user_id"]
         session_id = str(body.get("session_id") or "").strip()
@@ -298,17 +294,17 @@ def build(services: ApplicationServices):
     )
     async def trading_chat_post_swap_suggestions(req: Request):
         """Generate a receipt follow-up only from a confirmed, wallet-owned intent."""
-        if req is None:
-            return JSONResponse(status_code=500, content={"ok": False, "error": "missing request context"})
-        try:
-            body = await req.json()
-            if not isinstance(body, dict):
-                raise ValueError("invalid body")
-        except (ValueError, TypeError):
-            return JSONResponse(status_code=400, content={"ok": False, "error": "请求格式无效"})
-        auth_session, error = await authenticate_request(req.headers, auth_store)
-        if error is not None:
-            return error
+        body, body_error = await read_json_dict(req)
+        if body_error is not None:
+            return body_error
+        assert body is not None
+        auth_session, auth_error = await authenticate_request(
+            req.headers,
+            auth_store,
+            services.auth_lookup_timeout_seconds,
+        )
+        if auth_error is not None or auth_session is None:
+            return auth_error
         user_id = auth_session["user_id"]
         request_id = str(body.get("request_id") or "").strip()
         session_id = str(body.get("session_id") or "").strip()

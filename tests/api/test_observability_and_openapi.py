@@ -22,6 +22,7 @@ def _create_client(monkeypatch, tmp_path) -> TestClient:
     monkeypatch.setenv("USER_PROFILE_DB_PATH", str(tmp_path / "obs.db"))
     monkeypatch.setenv("USER_PROFILE_SKIP_JSON_MIGRATE", "1")
     monkeypatch.setenv("PRICE_ALERT_MONITOR_ENABLED", "0")
+    monkeypatch.setenv("TRUSTED_HOSTS", "testserver,localhost,127.0.0.1")
     monkeypatch.setattr(configuration_module, "_probe_llm_api_key", lambda: None)
     return TestClient(app_module.create_app())
 
@@ -42,13 +43,26 @@ def test_openapi_contains_pydantic_schemas_for_core_routes(monkeypatch, tmp_path
     schema = app_module.create_app().openapi()
     paths = schema["paths"]
     assert "requestBody" in paths["/trading/chat"]["post"]
+    assert (
+        paths["/trading/chat"]["post"]["requestBody"]["content"]["application/json"]["schema"]["$ref"]
+        == "#/components/schemas/ChatTurnRequest"
+    )
     assert "requestBody" in paths["/wallet/auth/nonce"]["post"]
     assert "requestBody" in paths["/wallet/link"]["post"]
     assert "requestBody" in paths["/alerts"]["post"]
     assert "requestBody" in paths["/memory"]["post"]
-    assert "ChatTurnResponse" in schema["components"]["schemas"]
-    assert "PortfolioResponse" in schema["components"]["schemas"]
-    assert "WalletNonceResponse" in schema["components"]["schemas"]
+    for schema_name in (
+        "ChatTurnRequest",
+        "ChatTurnResponse",
+        "WalletNonceRequest",
+        "WalletNonceResponse",
+        "WalletLinkRequest",
+        "PriceAlertCreateRequest",
+        "MemoryCreateRequest",
+        "PortfolioResponse",
+        "SwapOrderRequest",
+    ):
+        assert schema_name in schema["components"]["schemas"]
 
 
 def test_trace_id_header_and_prometheus_metrics_endpoint(monkeypatch, tmp_path):
@@ -121,3 +135,86 @@ def test_json_log_formatter_and_metric_path_normalization():
     assert normalize_metric_path(
         "/trading/solana/tokens/So11111111111111111111111111111111111111112/risk"
     ) == "/trading/solana/tokens/:address/risk"
+
+
+def test_metrics_exposes_llm_calls_tokens_and_bounds_model_cardinality(monkeypatch, tmp_path):
+    from hello_agents.observability.metrics import MetricsRegistry
+
+    reg = MetricsRegistry()
+    reg.observe_llm_call(
+        provider="gemini",
+        model="gemini-4-neon",
+        status="ok",
+        finish_reason="stop",
+        duration_seconds=0.42,
+        prompt_tokens=100,
+        completion_tokens=40,
+        reasoning_tokens=25,
+    )
+    for idx in range(70):
+        reg.observe_llm_call(provider="gemini", model=f"extra-model-{idx}", status="ok")
+    text = reg.render_prometheus()
+    assert 'noa_llm_calls_total{provider="gemini",model="gemini-4-neon",status="ok",finish_reason="stop"} 1' in text
+    assert 'noa_llm_tokens_total{provider="gemini",model="gemini-4-neon",kind="reasoning"} 25' in text
+    assert 'noa_llm_call_duration_seconds_count{provider="gemini",model="gemini-4-neon"} 1' in text
+    assert 'model="__other__"' in text
+
+    with _create_client(monkeypatch, tmp_path) as client:
+        metrics_resp = client.get("/metrics")
+        assert metrics_resp.status_code == 200
+        assert "noa_llm_calls_total" in metrics_resp.text
+
+
+def test_metrics_multiproc_aggregates_live_pids_and_prunes_dead_pids(tmp_path, monkeypatch):
+    import json
+    import os
+    from hello_agents.observability import metrics as metrics_module
+    from hello_agents.observability.metrics import MetricsRegistry
+
+    mp_dir = tmp_path / "prom-multiproc"
+    mp_dir.mkdir(parents=True)
+    monkeypatch.setenv("PROMETHEUS_MULTIPROC_DIR", str(mp_dir))
+
+    # Write a peer snapshot under a live PID (parent process) and a dead PID snapshot.
+    live_peer_pid = os.getppid() if os.getppid() != os.getpid() else os.getpid()
+    if live_peer_pid == os.getpid():
+        live_peer_pid = os.getpid() + 1000001
+        monkeypatch.setattr(metrics_module, "_pid_is_dead", lambda pid: pid == 99999999)
+    peer_file = mp_dir / f"pid-{live_peer_pid}.json"
+    peer_file.write_text(
+        json.dumps(
+            {
+                "pid": live_peer_pid,
+                "http_requests": [["GET", "/health", "200", 3]],
+                "rate_limit_rejected": [["chat-ip", 2]],
+            }
+        ),
+        encoding="utf-8",
+    )
+    dead_file = mp_dir / "pid-99999999.json"
+    dead_file.write_text(
+        json.dumps(
+            {
+                "pid": 99999999,
+                "http_requests": [["GET", "/dead", "500", 9]],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    reg = MetricsRegistry()
+    reg.observe_http_request(method="GET", path="/health", status_code=200, duration_seconds=0.05)
+    rendered = reg.render_prometheus()
+
+    assert 'noa_http_requests_total{method="GET",path="/health",status="200"} 4' in rendered
+    assert 'noa_rate_limit_rejected_total{bucket="chat-ip"} 2' in rendered
+    assert f'noa_worker_info{{pid="{os.getpid()}"}} 1' in rendered
+    assert f'noa_worker_info{{pid="{live_peer_pid}"}} 1' in rendered
+    assert "/dead" not in rendered
+    assert not dead_file.exists()
+    assert peer_file.exists()
+
+    own_file = mp_dir / f"pid-{os.getpid()}.json"
+    assert own_file.exists()
+    reg.cleanup_process_file()
+    assert not own_file.exists()

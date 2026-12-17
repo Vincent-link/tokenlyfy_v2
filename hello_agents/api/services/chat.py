@@ -13,7 +13,10 @@ import hello_agents.api.services.concepts as concepts_service
 import hello_agents.api.services.wallet as wallet_service
 import hello_agents.api.trading_chat_ui as trading_chat_ui_module
 import hello_agents.trading as trading_module
+import hello_agents.trading.intent as trading_intent_module
 from hello_agents.api.dependencies import ApplicationServices
+from hello_agents.api.executors import run_in_external_io
+from hello_agents.api.i18n import t
 from .chat_types import CancelCheck, ChatExecutor, EventSink
 
 from .chat_shortcuts import (
@@ -22,6 +25,7 @@ from .chat_shortcuts import (
     handle_portfolio_card,
     handle_price_alert,
     handle_swap_control,
+    resolve_concept_intent_fallback,
 )
 
 from .agent_chat import run_agent_chat
@@ -75,7 +79,9 @@ def build(services: ApplicationServices) -> ChatExecutor:
         if shortcut is not None:
             return shortcut
 
-        history_rows = await asyncio.to_thread(_storage.list_messages, session_id)
+        history_rows = await asyncio.to_thread(
+            _storage.list_messages, session_id, limit=100, latest=True
+        )
         history_rows = chat_response_module.repair_protocol_artifact_history(
             history_rows
         )
@@ -83,15 +89,29 @@ def build(services: ApplicationServices) -> ChatExecutor:
         wallet_asset_refs = trading_chat_ui_module.asset_refs_from_wallet_snapshot(
             getattr(profile, "wallet_tokens_snapshot", None) or {}
         )
-        await status("Flash 语义解析 · 识别意图与操作参数")
-        intent = await asyncio.to_thread(
-            trading_module.classify_trading_intent,
-            message,
-            history=history_rows[-12:],
-            asset_refs=[{**ref, "source": "user_selection"} for ref in selected_assets]
-            + wallet_asset_refs,
-            use_llm=True,
-        )
+        await status(t("status.semantic_parse"))
+        combined_asset_refs = [
+            {**ref, "source": "user_selection"} for ref in selected_assets
+        ] + wallet_asset_refs
+        if (
+            trading_module.classify_trading_intent
+            is trading_intent_module.classify_trading_intent
+        ):
+            intent = await trading_intent_module.aclassify_trading_intent(
+                message,
+                history=history_rows[-12:],
+                asset_refs=combined_asset_refs,
+                use_llm=True,
+            )
+        else:
+            intent = await run_in_external_io(
+                trading_module.classify_trading_intent,
+                message,
+                history=history_rows[-12:],
+                asset_refs=combined_asset_refs,
+                use_llm=True,
+            )
+        intent = resolve_concept_intent_fallback(message, intent)
         semantics = intent.semantics or {}
 
         shortcut = await handle_reviewed_answer(
@@ -130,12 +150,16 @@ def build(services: ApplicationServices) -> ChatExecutor:
         if shortcut is not None:
             return shortcut
 
-        await status("会话上下文 · 同步钱包与历史消息")
+        await status(t("status.session_context"))
         session_context = await asyncio.to_thread(
             context_budget_module.prepare_session_context,
             _storage,
             session_id,
-            model_id=trading_module.get_fast_model_id(),
+            model_id=(
+                trading_module.get_reasoning_model_id()
+                if intent.use_reasoning
+                else trading_module.get_fast_model_id()
+            ),
         )
         history = [
             {"role": row["role"], "content": row["content"]}
@@ -216,7 +240,7 @@ def build(services: ApplicationServices) -> ChatExecutor:
         )
         metadata_refs: List[Dict[str, str]] = []
         if metadata_mints:
-            await status("资产信息 · 按 mint 核对兑换币种")
+            await status(t("status.asset_info_mint"))
             metadata_refs = [
                 ref
                 for ref in await asyncio.gather(
@@ -233,10 +257,10 @@ def build(services: ApplicationServices) -> ChatExecutor:
         )
         fresh_assets: Optional[List[Dict[str, str]]] = None
         if needs_balance:
-            await status("钱包余额 · 核实本次可用数量与代币精度")
+            await status(t("status.wallet_balance_verify"))
             try:
                 fresh_assets = await asyncio.wait_for(
-                    asyncio.to_thread(
+                    run_in_external_io(
                         wallet_service._fresh_chat_wallet_assets, profile
                     ),
                     timeout=10,
@@ -333,6 +357,8 @@ def build(services: ApplicationServices) -> ChatExecutor:
             system_prompt_extra=system_prompt_extra,
             user_id=user_id,
             user_meta=user_meta,
+            on_llm_success=services.record_llm_runtime_success,
+            on_llm_error=services.record_llm_runtime_failure,
         )
 
     return _execute_chat_turn

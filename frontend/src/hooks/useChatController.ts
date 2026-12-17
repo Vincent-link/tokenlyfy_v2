@@ -3,6 +3,7 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import {
   postSwapSuggestions,
   postTradingChatStream,
+  type ChatQuickAction,
   type ChatSwapIntentPayload,
   type ChatTradeStatusPayload,
   type TradingChatResponse,
@@ -14,6 +15,7 @@ import {
   apiRequestAbortReason,
 } from '../api/client';
 import { getRecommendedPrompts } from '../api/prompts';
+import { useI18n } from '../i18n/I18nContext';
 import { getChatSessionDetail } from '../api/sessions';
 import { HISTORY_LOAD_TIMEOUT_ERROR, HISTORY_LOAD_TIMEOUT_MS, Message, RECOMMENDED_PROMPTS_TIMEOUT_MS, friendlyChatError, messageRenderKey, sessionMessagesToView, shouldRetryChatWithoutSession, solanaAddressFromUserId } from '../components/chat/messages';
 import {
@@ -56,6 +58,7 @@ export function useChatController() {
   const navigate = useNavigate();
   const location = useLocation();
   const { userId, authReady } = useAuthContext();
+  const { locale } = useI18n();
   const { bumpHistoryRefresh, newChatTick, bumpPortfolioRefresh } = useRefreshSignals();
   const { resumeSessionId, onResumeConsumed, setActiveSessionId } = useSessionNav();
   const [messages, setMessages] = useState<Message[]>([]);
@@ -188,34 +191,50 @@ export function useChatController() {
     recommendationAbortRef.current?.abort(new ApiRequestAbortedError('manual'));
     recommendationAbortRef.current = null;
     if (!userId) {
-      setRecommendationState({ status: 'idle', prompts: [] });
+      setRecommendationState({ status: 'idle', prompts: [], locale });
       return;
     }
     const timedRequest = createTimedAbortController(RECOMMENDED_PROMPTS_TIMEOUT_MS);
     recommendationAbortRef.current = timedRequest.controller;
     setRecommendationState((previous) => ({
-      ownerId: userId, status: 'loading',
-      prompts: previous.ownerId === userId ? previous.prompts : [],
+      ownerId: userId,
+      locale,
+      status: 'loading',
+      prompts: previous.ownerId === userId && previous.locale === locale ? previous.prompts : [],
       fallbackBatch: previous.ownerId === userId ? (previous.fallbackBatch ?? 0) + 1 : 0,
     }));
     try {
       const response = await getRecommendedPrompts(userId, {
         signal: timedRequest.controller.signal,
+        locale,
       });
       if (recommendationRequestRef.current !== requestId) return;
       const prompts = response.ok ? normalizeRecommendedPrompts(response.prompts) : [];
       setRecommendationState((previous) => ({
         ...previous,
         ownerId: userId,
+        locale,
         status: prompts.length > 0 ? 'ready' : 'error',
-        prompts: prompts.length > 0 ? prompts : previous.prompts,
+        prompts:
+          prompts.length > 0
+            ? prompts
+            : previous.ownerId === userId && previous.locale === locale
+              ? previous.prompts
+              : [],
       }));
     } catch {
       if (
         recommendationRequestRef.current === requestId &&
         (!timedRequest.controller.signal.aborted || timedRequest.didTimeout())
       ) {
-        setRecommendationState((previous) => ({ ...previous, ownerId: userId, status: 'error' }));
+        setRecommendationState((previous) => ({
+          ...previous,
+          ownerId: userId,
+          locale,
+          status: 'error',
+          prompts:
+            previous.ownerId === userId && previous.locale === locale ? previous.prompts : [],
+        }));
       }
     } finally {
       timedRequest.clear();
@@ -223,7 +242,7 @@ export function useChatController() {
         recommendationAbortRef.current = null;
       }
     }
-  }, [authReady, userId]);
+  }, [authReady, locale, userId]);
 
   useEffect(() => {
     setActiveSessionId(resumeSessionId || sessionId);
@@ -479,6 +498,35 @@ export function useChatController() {
     abortControllerRef.current = controller;
     const isCurrentRequest = () => chatRequestGenerationRef.current === requestGeneration
       && requestScopeRef.current === requestScope;
+    let committedViaAnswerComplete = false;
+    let committedMessageId: number | null = null;
+    const patchCommittedActions = (
+      messageId: number | null | undefined,
+      quickActions: ChatQuickAction[] | undefined,
+    ) => {
+      if (!quickActions) return;
+      const targetId = messageId ?? committedMessageId;
+      setMessages((previous) => {
+        let targetIndex = -1;
+        if (targetId !== null && targetId !== undefined) {
+          targetIndex = previous.findIndex(
+            (msg) => msg.role === 'assistant' && msg.id === targetId,
+          );
+        }
+        if (targetIndex < 0) {
+          for (let i = previous.length - 1; i >= 0; i -= 1) {
+            if (previous[i]?.role === 'assistant') {
+              targetIndex = i;
+              break;
+            }
+          }
+        }
+        if (targetIndex < 0) return previous;
+        return previous.map((msg, idx) =>
+          idx === targetIndex ? { ...msg, quick_actions: quickActions } : msg,
+        );
+      });
+    };
     const onStreamEvent = (event: TradingChatStreamEvent) => {
       if (
         !isCurrentRequest()
@@ -510,6 +558,32 @@ export function useChatController() {
           setThinkingDurationMs(elapsed);
         }
         queueStreamingDelta(event.delta);
+      } else if (event.type === 'answer_replace') {
+        discardBufferedStream();
+        if (thinkingDurationMsRef.current === undefined && thinkingStartedAtRef.current !== null) {
+          const elapsed = Math.max(100, Date.now() - thinkingStartedAtRef.current);
+          thinkingDurationMsRef.current = elapsed;
+          setThinkingDurationMs(elapsed);
+        }
+        setStreamingReply(typeof event.content === 'string' ? event.content : '');
+      } else if (event.type === 'answer_complete') {
+        const initialRes = event.response;
+        if (initialRes.ok && initialRes.session_id) {
+          setSessionId(initialRes.session_id);
+          setStoredTradingSessionId(initialRes.session_id);
+        }
+        if (initialRes.ok && initialRes.reply !== undefined && !committedViaAnswerComplete) {
+          const hydrated = continued
+            ? { ...initialRes, swap_intent: withContinuedSwapDraft(initialRes.swap_intent, continued.intent, continued.draft) }
+            : initialRes;
+          discardBufferedStream();
+          setStreamingReply('');
+          applyAssistantPayload(hydrated);
+          committedViaAnswerComplete = true;
+          committedMessageId = hydrated.assistant_message_id ?? null;
+        }
+      } else if (event.type === 'actions_ready') {
+        patchCommittedActions(event.message_id ?? null, event.quick_actions);
       }
     };
     const runChat = async (sid: string | undefined) => {
@@ -525,7 +599,7 @@ export function useChatController() {
       return response;
     };
     const appendRequestFailure = (error: unknown) => {
-      if (!isCurrentRequest()) return;
+      if (!isCurrentRequest() || committedViaAnswerComplete) return;
       const abortReason = apiRequestAbortReason(error);
       const timeoutMessage = abortReason === 'first_event_timeout'
         ? '服务在 15 秒内未开始响应，本次请求已结束。原问题已保留，可以直接重新发送。'
@@ -568,13 +642,19 @@ export function useChatController() {
       }
       if (res.ok && res.reply !== undefined) {
         discardBufferedStream();
-        applyAssistantPayload(res);
-      } else {
+        if (committedViaAnswerComplete) {
+          patchCommittedActions(res.assistant_message_id ?? null, res.quick_actions ?? undefined);
+        } else {
+          applyAssistantPayload(res);
+        }
+      } else if (!committedViaAnswerComplete) {
         setMessages((prev) => [...prev, { role: 'assistant', content: `错误: ${res.error ?? '未知'}` }]);
       }
     } catch (e) {
       if (!isCurrentRequest()) return;
-      if (!controller.signal.aborted && shouldRetryChatWithoutSession(e)) {
+      if (!committedViaAnswerComplete && !controller.signal.aborted && shouldRetryChatWithoutSession(e)) {
+        committedViaAnswerComplete = false;
+        committedMessageId = null;
         clearStoredTradingSessionId();
         setSessionId(undefined);
         discardBufferedStream();
@@ -597,8 +677,12 @@ export function useChatController() {
           }
           if (res.ok && res.reply !== undefined) {
             discardBufferedStream();
-            applyAssistantPayload(res);
-          } else {
+            if (committedViaAnswerComplete) {
+              patchCommittedActions(res.assistant_message_id ?? null, res.quick_actions ?? undefined);
+            } else {
+              applyAssistantPayload(res);
+            }
+          } else if (!committedViaAnswerComplete) {
             setMessages((prev) => [...prev, { role: 'assistant', content: `错误: ${res.error ?? '未知'}` }]);
           }
         } catch (e2) {

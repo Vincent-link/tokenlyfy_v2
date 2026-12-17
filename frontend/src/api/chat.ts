@@ -3,6 +3,13 @@ import type { MemoryUpdatePayload } from './memory';
 import type { PriceAlertDraft } from './alerts';
 import type { EngineEvent } from '../lib/engineEvents';
 import type { ChatSelectedAsset } from '../lib/chatAssets';
+import type {
+  ChatSelectedAssetPayload,
+  ChatTurnRequest,
+  ChatTurnResponse as GeneratedChatTurnResponse,
+  PostSwapSuggestionsRequest,
+  TradeStatusRequest,
+} from '../types/api.generated';
 
 export interface ChatQuickAction {
   id: string;
@@ -75,11 +82,32 @@ export interface ChatReplyState {
   retryable?: boolean;
 }
 
-export interface TradingChatResponse extends ChatReplyState {
+export interface TradingChatResponse
+  extends Partial<
+      Omit<
+        GeneratedChatTurnResponse,
+        | 'ok'
+        | 'user_id'
+        | 'quick_actions'
+        | 'portfolio_card'
+        | 'deposit_card'
+        | 'swap_intent'
+        | 'trade_draft'
+        | 'price_alert_draft'
+        | 'execution_events'
+        | 'memory_update'
+        | 'context_usage'
+        | 'reply_state'
+        | 'error_code'
+        | 'retryable'
+        | 'actions_source'
+        | 'actions_model'
+        | 'actions_reason'
+      >
+    >,
+    ChatReplyState {
   ok: boolean;
-  reply?: string;
   user_id?: string;
-  session_id?: string;
   quick_actions?: ChatQuickAction[];
   portfolio_card?: ChatPortfolioCardPayload | null;
   deposit_card?: ChatDepositCardPayload | null;
@@ -88,16 +116,11 @@ export interface TradingChatResponse extends ChatReplyState {
   price_alert_draft?: PriceAlertDraft | null;
   /** 兼容旧响应；界面只展示脱敏后的 analysis_steps，不展示模型私有推理。 */
   thinking?: string | null;
-  analysis_steps?: string[];
   execution_events?: EngineEvent[];
-  stream_mode?:
-    | 'provider_native'
-    | 'deterministic_shortcut'
-    | 'compatibility_fallback'
-    | 'non_stream';
-  delivery_mode?: 'live_stream' | 'buffered_verified' | 'deterministic_shortcut' | 'non_stream';
   memory_update?: MemoryUpdatePayload | null;
-  assistant_message_id?: number | null;
+  actions_source?: string;
+  actions_model?: string | null;
+  actions_reason?: string;
   context_usage?: {
     budget?: Record<string, number>;
     total_messages?: number;
@@ -115,6 +138,16 @@ export type TradingChatStreamEvent =
   | { type: 'engine_event'; event: EngineEvent }
   | { type: 'intent'; intent: Record<string, unknown> }
   | { type: 'answer_delta'; delta: string }
+  | { type: 'answer_replace'; content: string }
+  | { type: 'answer_complete'; response: TradingChatResponse }
+  | {
+      type: 'actions_ready';
+      message_id?: number | null;
+      quick_actions: ChatQuickAction[];
+      actions_source?: string;
+      actions_model?: string | null;
+      actions_reason?: string;
+    }
   | { type: 'done'; response: TradingChatResponse }
   | { type: 'error'; error: string };
 
@@ -132,14 +165,15 @@ export function postTradingChat(
   sessionId?: string,
   selectedAssets?: ChatSelectedAsset[],
 ): Promise<TradingChatResponse> {
+  const payload: ChatTurnRequest = {
+    message,
+    ...(selectedAssets?.length && { selected_assets: selectedAssets as ChatSelectedAssetPayload[] }),
+    ...(userId && { user_id: userId }),
+    ...(sessionId && { session_id: sessionId }),
+  };
   return apiPost<TradingChatResponse>(
     '/trading/chat',
-    {
-      message,
-      ...(selectedAssets?.length && { selected_assets: selectedAssets }),
-      ...(userId && { user_id: userId }),
-      ...(sessionId && { session_id: sessionId }),
-    },
+    payload,
     userId ? { 'x-user-id': userId } : undefined,
   );
 }
@@ -153,14 +187,15 @@ export async function postTradingChatStream(
   selectedAssets?: ChatSelectedAsset[],
 ): Promise<TradingChatResponse> {
   let result: TradingChatResponse | undefined;
+  const payload: ChatTurnRequest = {
+    message,
+    user_id: userId,
+    ...(selectedAssets?.length && { selected_assets: selectedAssets as ChatSelectedAssetPayload[] }),
+    ...(sessionId && { session_id: sessionId }),
+  };
   await apiPostNdjson<TradingChatStreamEvent>(
     '/trading/chat/stream',
-    {
-      message,
-      user_id: userId,
-      ...(selectedAssets?.length && { selected_assets: selectedAssets }),
-      ...(sessionId && { session_id: sessionId }),
-    },
+    payload,
     (event) => {
       onEvent(event);
       if (event.type === 'done') result = event.response;
@@ -184,19 +219,20 @@ export function postTradeStatus(params: {
   requestId?: string;
   userId?: string;
 }): Promise<TradeStatusResponse> {
+  const payload: TradeStatusRequest & { signature?: string } = {
+    session_id: params.sessionId,
+    status: params.status,
+    ...(params.amount && { amount: params.amount }),
+    ...(params.inputSymbol && { input_symbol: params.inputSymbol }),
+    ...(params.outputSymbol && { output_symbol: params.outputSymbol }),
+    ...(params.signature && { signature: params.signature }),
+    ...(params.errorCode && { error_code: params.errorCode }),
+    ...(params.stage && { stage: params.stage }),
+    ...(params.requestId && { request_id: params.requestId }),
+  };
   return apiPost<TradeStatusResponse>(
     '/trading/chat/trade-status',
-    {
-      session_id: params.sessionId,
-      status: params.status,
-      ...(params.amount && { amount: params.amount }),
-      ...(params.inputSymbol && { input_symbol: params.inputSymbol }),
-      ...(params.outputSymbol && { output_symbol: params.outputSymbol }),
-      ...(params.signature && { signature: params.signature }),
-      ...(params.errorCode && { error_code: params.errorCode }),
-      ...(params.stage && { stage: params.stage }),
-      ...(params.requestId && { request_id: params.requestId }),
-    },
+    payload,
     params.userId ? { 'x-user-id': params.userId } : undefined,
   );
 }
@@ -217,9 +253,13 @@ export function postSwapSuggestions(params: {
   requestId: string;
   userId?: string;
 }): Promise<PostSwapSuggestionsResponse> {
+  const payload: PostSwapSuggestionsRequest = {
+    session_id: params.sessionId,
+    request_id: params.requestId,
+  };
   return apiPost<PostSwapSuggestionsResponse>(
     '/trading/chat/post-swap-suggestions',
-    { session_id: params.sessionId, request_id: params.requestId },
+    payload,
     params.userId ? { 'x-user-id': params.userId } : undefined,
     { timeoutMs: 15_000 },
   );

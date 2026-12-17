@@ -3,9 +3,18 @@
 from __future__ import annotations
 
 import os
-from typing import List
+from typing import Any, Dict, List
 from urllib.parse import urlsplit
 
+from hello_agents.core.providers import (
+    BAILIAN_HOSTS as _BAILIAN_HOSTS,
+    GEMINI_OPENAI_HOSTS as _GEMINI_OPENAI_HOSTS,
+    OFFICIAL_KEY_REUSE_HOSTS as _OFFICIAL_KEY_REUSE_HOSTS,
+    gemini_thinking_effort,
+    is_gemini_target,
+    low_latency_thinking_kwargs,
+    supports_dashscope_thinking_toggle,
+)
 from hello_agents.wallet import ChainId, parse_chain_id
 
 
@@ -32,7 +41,7 @@ def get_confirm_before_tx() -> bool:
 def get_max_turns() -> int:
     """Tool-Use 最大轮数"""
     try:
-        return max(1, min(15, int(os.getenv("TRADING_MAX_TURNS", "10"))))
+        return max(2, min(15, int(os.getenv("TRADING_MAX_TURNS", "10"))))
     except ValueError:
         return 10
 
@@ -40,7 +49,7 @@ def get_max_turns() -> int:
 def get_reasoning_max_turns() -> int:
     """复杂意图使用推理模型时的 Tool-Use 最大轮数（可略高）"""
     try:
-        return max(1, min(20, int(os.getenv("TRADING_REASONING_MAX_TURNS", "12"))))
+        return max(2, min(20, int(os.getenv("TRADING_REASONING_MAX_TURNS", "12"))))
     except ValueError:
         return 12
 
@@ -114,27 +123,61 @@ def reasoning_model_configured() -> bool:
 # ---------------------------------------------------------------------------
 
 DEFAULT_INTENT_LLM_MODEL_ID = "qwen3.8-flash"
+DEFAULT_GEMINI_INTENT_LLM_MODEL_ID = "gemini-3.5-flash-lite"
 DEFAULT_INTENT_LLM_BASE_URL = "https://dashscope.aliyuncs.com/compatible-mode/v1"
-_BAILIAN_HOSTS = {
-    "dashscope.aliyuncs.com",
-    "dashscope-intl.aliyuncs.com",
-    "dashscope-us.aliyuncs.com",
+_INTENT_KEY_PLACEHOLDERS = {
+    "your-api-key-here",
+    "your-dashscope-api-key",
+    "your-deepseek-api-key",
+    "your-gemini-api-key",
+    "replace-me",
 }
 
 
+def is_gemini_endpoint(base_url: str | None = None, model: str | None = None) -> bool:
+    """Return True when the target base_url or model points at Google Gemini."""
+    return is_gemini_target(base_url=base_url, model=model)
+
+
+def strip_json_code_fence(raw: str) -> str:
+    """Strip optional leading/trailing markdown code fences around JSON payloads."""
+    text = raw.strip()
+    if text.startswith("```") and text.endswith("```"):
+        newline = text.find("\n")
+        if newline != -1:
+            inner = text[newline + 1 : -3].strip()
+            if inner:
+                return inner
+        else:
+            inner = text[3:-3].strip()
+            if inner.lower().startswith("json"):
+                inner = inner[4:].strip()
+            return inner
+    return text
+
+
 def get_intent_llm_model_id() -> str:
-    """意图与结构提取模型；默认 qwen3.8-flash。"""
-    return (os.getenv("INTENT_LLM_MODEL_ID") or "").strip() or DEFAULT_INTENT_LLM_MODEL_ID
+    """意图与结构提取模型；Gemini 默认 gemini-3.5-flash-lite，百炼默认 qwen3.8-flash。"""
+    explicit = (os.getenv("INTENT_LLM_MODEL_ID") or "").strip()
+    if explicit:
+        return explicit
+    try:
+        host = (urlsplit(get_intent_llm_base_url()).hostname or "").lower()
+    except ValueError:
+        host = ""
+    if host in _GEMINI_OPENAI_HOSTS:
+        return DEFAULT_GEMINI_INTENT_LLM_MODEL_ID
+    return DEFAULT_INTENT_LLM_MODEL_ID
 
 
 def get_intent_llm_base_url() -> str:
-    """显式地址优先；主模型的官方 DashScope 区域也可直接复用。"""
+    """显式地址优先；主模型的官方 DashScope / Gemini 地址也可直接复用。"""
     explicit = (os.getenv("INTENT_LLM_BASE_URL") or "").strip()
     if explicit:
         return explicit
     main_base = (os.getenv("LLM_BASE_URL") or "").strip()
     try:
-        if urlsplit(main_base).hostname in _BAILIAN_HOSTS:
+        if (urlsplit(main_base).hostname or "").lower() in _OFFICIAL_KEY_REUSE_HOSTS:
             return main_base
     except ValueError:
         pass
@@ -150,26 +193,28 @@ def get_intent_llm_timeout() -> int:
 
 
 def get_intent_llm_api_key() -> str | None:
-    """仅向官方地址复用 DashScope 密钥；自定义代理必须显式提供密钥。"""
+    """仅向官方地址复用对应密钥；自定义代理必须显式提供密钥。"""
     try:
-        host = urlsplit(get_intent_llm_base_url()).hostname
-        main_host = urlsplit((os.getenv("LLM_BASE_URL") or "").strip()).hostname
+        host = (urlsplit(get_intent_llm_base_url()).hostname or "").lower()
+        main_host = (urlsplit((os.getenv("LLM_BASE_URL") or "").strip()).hostname or "").lower()
     except ValueError:
         return None
     names = ["INTENT_LLM_API_KEY"]
     if host in _BAILIAN_HOSTS:
         names.append("DASHSCOPE_API_KEY")
-        if host == main_host:
-            names.append("LLM_API_KEY")
+    elif host in _GEMINI_OPENAI_HOSTS:
+        names.extend(["GOOGLE_API_KEY", "GEMINI_API_KEY"])
+    if host in _OFFICIAL_KEY_REUSE_HOSTS and host == main_host:
+        names.append("LLM_API_KEY")
     for name in names:
         raw = (os.getenv(name) or "").strip()
-        if raw and raw not in ("your-api-key-here", "your-dashscope-api-key", "your-deepseek-api-key"):
+        if raw and raw.lower() not in _INTENT_KEY_PLACEHOLDERS:
             return raw
     return None
 
 
-def build_intent_llm():
-    """构建 Qwen Flash 结构提取器；未配置时交由调用方安全降级。"""
+def build_intent_llm(*, max_retries: int | None = None):
+    """构建轻量结构提取器（默认百炼 Qwen Flash，兼容 Gemini 及其他 OpenAI 协议服务）。"""
     from hello_agents.core.llm import HelloAgentsLLM
 
     base_url = get_intent_llm_base_url()
@@ -177,18 +222,30 @@ def build_intent_llm():
     if (parsed.scheme != "https" or not parsed.hostname or parsed.username
             or parsed.password or parsed.query or parsed.fragment):
         raise ValueError("意图 LLM 需要有效的 HTTPS API 地址")
-    qwen_key = get_intent_llm_api_key()
-    if qwen_key:
-        return HelloAgentsLLM(
-            model=get_intent_llm_model_id(),
-            api_key=qwen_key,
-            base_url=base_url,
-            provider="qwen",
-            temperature=0,
-            max_tokens=1400,
-            timeout=get_intent_llm_timeout(),
-        )
+    api_key = get_intent_llm_api_key()
+    if api_key:
+        host = parsed.hostname.lower()
+        if host in _BAILIAN_HOSTS:
+            provider = "qwen"
+        elif host in _GEMINI_OPENAI_HOSTS:
+            provider = "gemini"
+        else:
+            provider = "auto"
+        model_id = get_intent_llm_model_id()
+        temperature = None if is_gemini_endpoint(base_url, model_id) else 0
+        llm_kwargs: Dict[str, Any] = {
+            "model": model_id,
+            "api_key": api_key,
+            "base_url": base_url,
+            "provider": provider,
+            "temperature": temperature,
+            "max_tokens": 1400,
+            "timeout": get_intent_llm_timeout(),
+        }
+        if max_retries is not None:
+            llm_kwargs["max_retries"] = max_retries
+        return HelloAgentsLLM(**llm_kwargs)
     raise RuntimeError(
-        "意图 LLM 未配置：请设置 INTENT_LLM_API_KEY / DASHSCOPE_API_KEY，"
-        "或复用同一官方 DashScope 地址的 LLM_API_KEY"
+        "意图 LLM 未配置：请设置 INTENT_LLM_API_KEY / DASHSCOPE_API_KEY / GOOGLE_API_KEY / GEMINI_API_KEY，"
+        "或复用同一官方 DashScope / Gemini 地址的 LLM_API_KEY"
     )

@@ -102,3 +102,34 @@ test('formatThinkingDuration formats sub-second, multi-second, and minute durati
   assert.equal(formatThinkingDuration(14_600), '15 秒');
   assert.equal(formatThinkingDuration(72_000), '1 分 12 秒');
 });
+
+test('parseThinkingSteps and summarizeThinkingSteps classify English execution steps cleanly', () => {
+  const steps = parseThinkingSteps(
+    [
+      'Intent Recognition · Required on-chain data identified',
+      'Wallet Balance Tool · Fetching latest balance',
+      'Answer Generation · Organizing results',
+      'Result Verification · Completed (0.4s)',
+      'Follow-up Suggestions · Timed out',
+    ],
+    { isStreaming: true },
+  );
+  assert.deepEqual(steps, [
+    { title: 'Intent Recognition', detail: 'Required on-chain data identified', state: 'done' },
+    { title: 'Wallet Balance Tool', detail: 'Fetching latest balance', state: 'active' },
+    { title: 'Answer Generation', detail: 'Organizing results', state: 'active' },
+    { title: 'Result Verification', detail: 'Completed', duration: '0.4s', state: 'done' },
+    { title: 'Follow-up Suggestions', detail: 'Timed out', state: 'warning' },
+  ]);
+  assert.equal(
+    summarizeThinkingSteps([
+      { title: 'Semantic Parsing' },
+      { title: 'Session Context' },
+      { title: 'Wallet Balance Tool' },
+      { title: 'Answer Generation' },
+      { title: 'Result Verification' },
+      { title: 'Follow-up Suggestions' },
+    ]),
+    'Semantic Parsing → Wallet Balance Tool → Result Verification',
+  );
+});

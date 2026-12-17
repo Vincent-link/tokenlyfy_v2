@@ -3,16 +3,20 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import logging
+import math
 import os
+import re
 import time
+from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from typing import Any, Dict, List, Optional
 
 from .jupiter import JupiterClient, JupiterError
 from .constants import CORE_MINTS, SOL_MINT
-from .models import DiscoveryCandidate, SolanaToken, SwapOrderRequest
-from .risk import assess_token_risk
+from .models import DiscoveryCandidate, SolanaToken, SwapOrderRequest, TokenRiskAssessment
+from .risk import assess_long_tail_execution_risk, assess_token_risk
 from .storage import TradeIntentStore
 from .errors import (
     TradingPolicyError,
@@ -38,6 +42,18 @@ from .semantic_validation import (
 from .capabilities import SEMANTIC_TRANSACTION_VALIDATION_AVAILABLE
 
 _logger = logging.getLogger(__name__)
+_BASE58_MINT_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
+_SEARCH_CACHE_MAX_ENTRIES = 128
+_SEARCH_MAX_LIMIT = 50
+
+
+def _search_cache_key(query: str) -> str:
+    cleaned = query.strip()
+    if not cleaned:
+        return ""
+    if _BASE58_MINT_RE.fullmatch(cleaned):
+        return cleaned
+    return cleaned.lower()
 
 
 def _log_submission_error(exc: Exception, request_id: str, operation: str, started_at: float) -> None:
@@ -46,15 +62,20 @@ def _log_submission_error(exc: Exception, request_id: str, operation: str, start
     Exception messages, provider payloads and signed transaction bytes must
     never enter logs. A submission error still leaves the outcome unknown.
     """
-    upstream = isinstance(exc, JupiterError)
-    status = exc.status_code if upstream else None
-    status = status if type(status) is int and 400 <= status <= 599 else None
-    provider = public_error_details({"provider": exc.provider}).get("provider", "unknown") if upstream else "unknown"
+    if isinstance(exc, JupiterError):
+        raw_status = exc.status_code
+        provider = public_error_details({"provider": exc.provider}).get("provider", "unknown")
+        code_label = public_upstream_code(exc.code)
+    else:
+        raw_status = None
+        provider = "unknown"
+        code_label = "INTERNAL_ERROR"
+    status = raw_status if type(raw_status) is int and 400 <= raw_status <= 599 else None
     _logger.warning(
         "solana_submission_unconfirmed request_id=%s operation=%s provider=%s "
         "code=%s upstream_status=%s exception_type=%s cause_type=%s duration_ms=%s",
         safe_provider_request_id(request_id) or "unknown", operation, provider,
-        public_upstream_code(exc.code) if upstream else "INTERNAL_ERROR", status,
+        code_label, status,
         type(exc).__name__, type(exc.__cause__).__name__ if exc.__cause__ else "none",
         round((time.monotonic() - started_at) * 1000),
     )
@@ -69,17 +90,47 @@ class SolanaTradingService:
         transaction_validator: Any = validate_signed_transaction,
         semantic_validation_available: bool = SEMANTIC_TRANSACTION_VALIDATION_AVAILABLE,
         semantic_validator: Any = None,
+        coingecko_client: Any = None,
     ) -> None:
         self.client = client
         self.intents = intents
         self._transaction_validator = transaction_validator
         self._semantic_validation_available = bool(semantic_validation_available)
         self._semantic_validator = semantic_validator or MetisTransactionValidator(client)
+        self.coingecko_client = coingecko_client
         self.max_order_usd = _positive_config_decimal("SOLANA_MAX_ORDER_USD", "1000")
         self.max_price_impact_pct = _positive_config_decimal(
             "SOLANA_MAX_PRICE_IMPACT_PCT",
             "3",
         )
+        self.discovery_cache_ttl_seconds = _non_negative_config_float(
+            "SOLANA_DISCOVERY_CACHE_TTL_SECONDS",
+            45.0,
+        )
+        self.discovery_stale_ttl_seconds = max(
+            self.discovery_cache_ttl_seconds,
+            _non_negative_config_float("SOLANA_DISCOVERY_STALE_TTL_SECONDS", 600.0),
+        )
+        self.search_cache_ttl_seconds = _non_negative_config_float(
+            "SOLANA_SEARCH_CACHE_TTL_SECONDS",
+            30.0,
+        )
+        self._discovery_cache: Dict[
+            tuple[str, str, int],
+            tuple[float, float, List[DiscoveryCandidate]],
+        ] = {}
+        self._discovery_inflight: Dict[
+            tuple[str, str, int],
+            asyncio.Task[tuple[float, float, List[DiscoveryCandidate]]],
+        ] = {}
+        self._search_cache: Dict[
+            str,
+            tuple[float, List[Dict[str, Any]]],
+        ] = {}
+        self._search_inflight: Dict[
+            str,
+            asyncio.Task[List[Dict[str, Any]]],
+        ] = {}
 
     @property
     def trading_enabled(self) -> bool:
@@ -148,17 +199,54 @@ class SolanaTradingService:
     async def _assert_wallet_active_async(self, wallet_address: str) -> None:
         await asyncio.to_thread(self._assert_wallet_active, wallet_address)
 
-    async def search(self, query: str, *, limit: int = 20) -> List[Dict[str, Any]]:
+    async def _fetch_search_live(self, query: str, cache_key: str) -> List[Dict[str, Any]]:
         raw = await self.client.search_tokens(query)
         out: List[Dict[str, Any]] = []
-        for row in raw[: max(1, min(limit, 50))]:
+        for row in raw[:_SEARCH_MAX_LIMIT]:
             try:
                 token = SolanaToken.from_jupiter(row)
             except (TypeError, ValueError):
                 continue
             risk = assess_token_risk(token)
             out.append({**token.model_dump(mode="json"), "risk": risk.model_dump(mode="json")})
+        if self.search_cache_ttl_seconds > 0 and cache_key:
+            if len(self._search_cache) >= _SEARCH_CACHE_MAX_ENTRIES and cache_key not in self._search_cache:
+                oldest_key = min(self._search_cache, key=lambda k: self._search_cache[k][0])
+                self._search_cache.pop(oldest_key, None)
+            self._search_cache[cache_key] = (time.monotonic(), copy.deepcopy(out))
         return out
+
+    async def search(self, query: str, *, limit: int = 20) -> List[Dict[str, Any]]:
+        bounded_limit = max(1, min(limit, _SEARCH_MAX_LIMIT))
+        cleaned_query = query.strip()
+        cache_key = _search_cache_key(cleaned_query)
+        if not cache_key:
+            return copy.deepcopy((await self._fetch_search_live(query, ""))[:bounded_limit])
+        if self.search_cache_ttl_seconds > 0:
+            cached = self._search_cache.get(cache_key)
+            if cached is not None:
+                fetched_mono, rows = cached
+                if time.monotonic() - fetched_mono <= self.search_cache_ttl_seconds:
+                    return copy.deepcopy(rows[:bounded_limit])
+
+        task = self._search_inflight.get(cache_key)
+        if task is None or task.done():
+            task = asyncio.create_task(self._fetch_search_live(cleaned_query, cache_key))
+            self._search_inflight[cache_key] = task
+
+            def _cleanup_inflight(
+                completed: asyncio.Task[List[Dict[str, Any]]],
+                key: str = cache_key,
+            ) -> None:
+                if self._search_inflight.get(key) is completed:
+                    self._search_inflight.pop(key, None)
+                if not completed.cancelled():
+                    completed.exception()
+
+            task.add_done_callback(_cleanup_inflight)
+
+        rows = await asyncio.shield(task)
+        return copy.deepcopy(rows[:bounded_limit])
 
     async def token(self, mint: str) -> SolanaToken:
         rows = await self.client.search_tokens(mint)
@@ -167,13 +255,67 @@ class SolanaTradingService:
                 return SolanaToken.from_jupiter(row)
         raise JupiterError("未找到该 Solana token")
 
-    async def discover(
+    def get_cached_discovery(
         self,
         *,
         category: str = "toporganicscore",
         interval: str = "1h",
         limit: int = 10,
-    ) -> List[DiscoveryCandidate]:
+    ) -> Optional[Dict[str, Any]]:
+        if self.discovery_cache_ttl_seconds <= 0:
+            return None
+        key = (category, interval, limit)
+        entry = self._discovery_cache.get(key)
+        if entry is None:
+            return None
+        fetched_mono, fetched_wall, candidates = entry
+        if time.monotonic() - fetched_mono > self.discovery_cache_ttl_seconds:
+            return None
+        return {
+            "candidates": list(candidates),
+            "stale": False,
+            "cached": True,
+            "cached_at": datetime.fromtimestamp(fetched_wall, tz=timezone.utc).isoformat(),
+        }
+
+    def has_inflight_discovery(
+        self,
+        *,
+        category: str = "toporganicscore",
+        interval: str = "1h",
+        limit: int = 10,
+    ) -> bool:
+        task = self._discovery_inflight.get((category, interval, limit))
+        return task is not None and not task.done()
+
+    def get_stale_discovery(
+        self,
+        *,
+        category: str = "toporganicscore",
+        interval: str = "1h",
+        limit: int = 10,
+    ) -> Optional[Dict[str, Any]]:
+        key = (category, interval, limit)
+        entry = self._discovery_cache.get(key)
+        if entry is None:
+            return None
+        fetched_mono, fetched_wall, candidates = entry
+        if time.monotonic() - fetched_mono > self.discovery_stale_ttl_seconds:
+            return None
+        return {
+            "candidates": list(candidates),
+            "stale": True,
+            "cached": True,
+            "cached_at": datetime.fromtimestamp(fetched_wall, tz=timezone.utc).isoformat(),
+        }
+
+    async def _fetch_discovery_live(
+        self,
+        *,
+        category: str,
+        interval: str,
+        limit: int,
+    ) -> tuple[float, float, List[DiscoveryCandidate]]:
         raw = await self.client.category(category, interval, min(max(limit * 4, 20), 100))
         candidates: List[DiscoveryCandidate] = []
         for row in raw:
@@ -192,7 +334,85 @@ class SolanaTradingService:
             candidates.append(DiscoveryCandidate(token=token, risk=risk, rationale=rationale))
             if len(candidates) >= limit:
                 break
-        return candidates
+        entry = (time.monotonic(), time.time(), candidates)
+        key = (category, interval, limit)
+        if len(self._discovery_cache) >= 32 and key not in self._discovery_cache:
+            oldest_key = min(self._discovery_cache, key=lambda k: self._discovery_cache[k][0])
+            self._discovery_cache.pop(oldest_key, None)
+        self._discovery_cache[key] = entry
+        return entry
+
+    async def discover_with_meta(
+        self,
+        *,
+        category: str = "toporganicscore",
+        interval: str = "1h",
+        limit: int = 10,
+    ) -> Dict[str, Any]:
+        cached = self.get_cached_discovery(
+            category=category,
+            interval=interval,
+            limit=limit,
+        )
+        if cached is not None:
+            return cached
+        key = (category, interval, limit)
+
+        task = self._discovery_inflight.get(key)
+        if task is None or task.done():
+            task = asyncio.create_task(
+                self._fetch_discovery_live(category=category, interval=interval, limit=limit)
+            )
+            self._discovery_inflight[key] = task
+
+            def _cleanup_inflight(
+                completed: asyncio.Task[tuple[float, float, List[DiscoveryCandidate]]],
+                cache_key: tuple[str, str, int] = key,
+            ) -> None:
+                if self._discovery_inflight.get(cache_key) is completed:
+                    self._discovery_inflight.pop(cache_key, None)
+                if not completed.cancelled():
+                    completed.exception()
+
+            task.add_done_callback(_cleanup_inflight)
+
+        try:
+            _fetched_mono, fetched_wall, candidates = await asyncio.shield(task)
+        except JupiterError as exc:
+            stale = self.get_stale_discovery(category=category, interval=interval, limit=limit)
+            if stale is not None:
+                _logger.warning(
+                    "solana_discovery_served_stale category=%s interval=%s code=%s",
+                    category,
+                    interval,
+                    exc.code or "UPSTREAM_ERROR",
+                )
+                return stale
+            raise
+        return {
+            "candidates": list(candidates),
+            "stale": False,
+            "cached": False,
+            "cached_at": datetime.fromtimestamp(fetched_wall, tz=timezone.utc).isoformat(),
+        }
+
+    async def discover(
+        self,
+        *,
+        category: str = "toporganicscore",
+        interval: str = "1h",
+        limit: int = 10,
+    ) -> List[DiscoveryCandidate]:
+        result = await self.discover_with_meta(
+            category=category,
+            interval=interval,
+            limit=limit,
+        )
+        return result["candidates"]
+
+    async def rpc_call(self, method: str, params: Optional[List[Any]] = None) -> Any:
+        """Forward an allowlisted read-only Solana JSON-RPC call via the backend RPC pool."""
+        return await self.client.rpc_call(method, params)
 
     async def preview(
         self,
@@ -212,7 +432,7 @@ class SolanaTradingService:
         submission = self._pair_submission_status(input_token, output_token)
         check_route = submission["enabled"] and bool(wallet_address)
         costs = None
-        if check_route:
+        if check_route and wallet_address is not None:
             await self._assert_wallet_active_async(wallet_address)
         try:
             quote = await self.client.order(
@@ -235,13 +455,28 @@ class SolanaTradingService:
                 )
             raise
         self._validate_quote(quote, input_asset=input_token.symbol)
-        if check_route:
+        trade_risk, execution_audit = await self._apply_execution_audit(
+            request=request,
+            input_token=input_token,
+            output_token=output_token,
+            assessed_token=assessed_token,
+            trade_risk=trade_risk,
+            quote=quote,
+            enforce_block=False,
+        )
+        if execution_audit is not None and execution_audit.get("verdict") == "block":
+            submission = {
+                "enabled": False,
+                "code": "EXECUTION_RISK_BLOCKED",
+                "details": {"route_reason": "execution_risk"},
+            }
+        if check_route and wallet_address is not None:
             quote, validation, error = await self._review_route_with_fallback(
                 request, wallet_address, quote, input_asset=input_token.symbol,
             )
-            if error is None:
+            if error is None and validation is not None:
                 costs = self._validated_costs(validation)
-            else:
+            elif error is not None:
                 details = public_error_details(error.details)
                 submission = {"enabled": False, "code": public_policy_code(error.code), "details": details}
                 _logger.warning("solana_preview_route_blocked code=%s reason=%s",
@@ -257,6 +492,7 @@ class SolanaTradingService:
             input_balance=balance,
             submission=submission,
             costs=costs,
+            execution_audit=execution_audit,
         )
 
     async def _validate_order_transaction(
@@ -296,7 +532,7 @@ class SolanaTradingService:
                     and isinstance(label, str) and label in supported_dex_labels()
                     and label not in excluded and attempt < 2
                 )
-                if not can_retry:
+                if not isinstance(label, str) or not can_retry:
                     return order, None, exc
                 excluded.add(label)
                 _logger.info("solana_route_fallback attempt=%s excluded_dex=%s", attempt + 2, label)
@@ -411,8 +647,31 @@ class SolanaTradingService:
         )
         if error is not None:
             raise error
+        if validation is None:
+            raise TradingPolicyError(
+                "Jupiter 暂时未返回可签名交易，请重新获取报价",
+                code="TRANSACTION_NOT_READY",
+                details={"provider": "jupiter"},
+                retryable=True,
+            )
+        trade_risk, execution_audit = await self._apply_execution_audit(
+            request=request,
+            input_token=input_token,
+            output_token=output_token,
+            assessed_token=assessed_token,
+            trade_risk=trade_risk,
+            quote=order,
+            enforce_block=True,
+        )
         transaction = safe_encoded_transaction(order.get("transaction"))
         request_id = safe_provider_request_id(order.get("requestId"))
+        if not transaction or not request_id:
+            raise TradingPolicyError(
+                "Jupiter 暂时未返回可签名交易，请重新获取报价",
+                code="TRANSACTION_NOT_READY",
+                details={"provider": "jupiter"},
+                retryable=True,
+            )
         await asyncio.to_thread(
             self.intents.create,
             request_id=request_id,
@@ -436,6 +695,7 @@ class SolanaTradingService:
             order,
             input_balance=balance,
             costs=self._validated_costs(validation),
+            execution_audit=execution_audit,
         )
         return {
             **preview,
@@ -668,6 +928,7 @@ class SolanaTradingService:
                 wallet_address,
                 error_code="signature_unavailable",
                 error_message="尚未取得链上签名，无法自动确认是否广播",
+                respect_lease=True,
             )
             return await asyncio.to_thread(
                 self.intent_status,
@@ -677,7 +938,8 @@ class SolanaTradingService:
             )
 
         chain_status = await self.client.signature_status(signature)
-        previous = intent.get("execute") if isinstance(intent.get("execute"), dict) else {}
+        raw_execute = intent.get("execute")
+        previous: Dict[str, Any] = raw_execute if isinstance(raw_execute, dict) else {}
         if chain_status is None:
             order = intent.get("order") or {}
             expired_slot = await self.client.expired_blockhash_slot(
@@ -709,6 +971,7 @@ class SolanaTradingService:
                 wallet_address,
                 error_code="signature_not_found",
                 error_message="链上暂未找到该签名，请稍后再次核对",
+                respect_lease=True,
             )
         elif chain_status.get("err") is not None:
             await asyncio.to_thread(
@@ -729,6 +992,7 @@ class SolanaTradingService:
                     wallet_address,
                     error_code="transaction_review_missing",
                     error_message="旧交易缺少独立审核记录，需要人工核对",
+                    respect_lease=True,
                 )
                 return await asyncio.to_thread(
                     self.intent_status,
@@ -738,12 +1002,31 @@ class SolanaTradingService:
                 )
             try:
                 verified = await self._semantic_validator.verify_confirmed(intent)
-            except (TradingPolicyError, ValueError, KeyError, TypeError, IndexError):
+            except TradingPolicyError:
                 await asyncio.to_thread(
                     self.intents.halt_wallet, wallet_address, request_id
                 )
                 raise TradingPolicyError("链上交易结果与审核内容不符，已暂停该钱包的后续交易",
                                          code="WALLET_TRADING_HALTED", http_status=409)
+            except (ValueError, KeyError, TypeError, IndexError) as exc:
+                # Transient malformed RPC getTransaction payload must not permanently
+                # halt a healthy wallet; mark inconclusive and retry later.
+                _log_submission_error(exc, request_id, "verify_confirmed", time.monotonic())
+                await asyncio.to_thread(
+                    self.intents.mark_unknown,
+                    request_id,
+                    user_id,
+                    wallet_address,
+                    error_code="verification_inconclusive",
+                    error_message="链上交易明细校验暂未完成，请稍后重试",
+                    respect_lease=True,
+                )
+                return await asyncio.to_thread(
+                    self.intent_status,
+                    user_id=user_id,
+                    wallet_address=wallet_address,
+                    request_id=request_id,
+                )
             if not verified:
                 return self._public_intent(intent)
             await asyncio.to_thread(
@@ -834,6 +1117,24 @@ class SolanaTradingService:
                     "max_order_usd": _decimal_text(self.max_order_usd),
                 },
             )
+        out_usd_raw = quote.get("outUsdValue")
+        if out_usd_raw is not None and out_usd_raw != "":
+            try:
+                out_usd = _finite_decimal(out_usd_raw, positive=False)
+            except ValueError as exc:
+                raise TradingPolicyError(
+                    "Jupiter 报价返回无效的输出美元估值，请重新报价",
+                    code="INVALID_QUOTE_USD_VALUE",
+                    details={"provider": "jupiter"},
+                    retryable=True,
+                ) from exc
+            if order_usd >= Decimal("10") and out_usd <= Decimal("0"):
+                raise TradingPolicyError(
+                    "Jupiter 报价输出估值为零，请重新核对报价后再继续",
+                    code="INVALID_QUOTE_USD_VALUE",
+                    details={"provider": "jupiter"},
+                    retryable=True,
+                )
         try:
             price_impact = abs(
                 _finite_decimal(_quote_price_impact(quote), positive=False)
@@ -953,6 +1254,101 @@ class SolanaTradingService:
                 retryable=False,
             ) from cause
 
+    async def _apply_execution_audit(
+        self,
+        *,
+        request: SwapOrderRequest,
+        input_token: SolanaToken,
+        output_token: SolanaToken,
+        assessed_token: SolanaToken,
+        trade_risk: TokenRiskAssessment,
+        quote: Dict[str, Any],
+        enforce_block: bool,
+    ) -> tuple[TokenRiskAssessment, Dict[str, Any] | None]:
+        """Run optional CoinGecko long-tail execution audit for non-core pairs."""
+        if self.coingecko_client is None or assessed_token.mint in CORE_MINTS:
+            return trade_risk, None
+
+        from hello_agents.coingecko.execution_audit import audit_execution_quality
+
+        async def _audit_fetch():
+            bundle = await self.coingecko_client.fetch_solana_market_bundle(
+                assessed_token.mint
+            )
+            cg_input = (
+                bundle[0]
+                if assessed_token.mint == input_token.mint
+                else await self.coingecko_client.fetch_token(input_token.mint)
+            )
+            return bundle, cg_input
+
+        try:
+            (token, pools, security, ohlcv), cg_input = await asyncio.wait_for(
+                _audit_fetch(),
+                timeout=4.0,
+            )
+            audit_quote = quote if assessed_token.mint == output_token.mint else None
+            audit = audit_execution_quality(
+                input_mint=request.input_mint,
+                output_mint=request.output_mint,
+                amount_ui=_human(request.amount, input_token.decimals),
+                amount_atomic=request.amount,
+                input_price_usd=getattr(cg_input, "price_usd", None),
+                token=token,
+                pools=pools,
+                security=security,
+                ohlcv_24h=ohlcv,
+                jupiter_quote=audit_quote,
+                source_mode=getattr(self.coingecko_client, "source_mode", "live_geckoterminal"),
+            )
+            cg_risk = assess_long_tail_execution_risk(audit)
+        except Exception as exc:
+            _logger.warning(
+                "coingecko_execution_audit_failed exception_type=%s",
+                type(exc).__name__,
+            )
+            if (
+                enforce_block
+                and os.getenv("EXECUTION_AUDIT_FAIL_CLOSED", "").strip().lower()
+                in {"1", "true", "yes"}
+            ):
+                raise TradingPolicyError(
+                    "执行质量审计暂不可用，请稍后重试",
+                    code="EXECUTION_AUDIT_UNAVAILABLE",
+                    retryable=True,
+                ) from exc
+            return trade_risk, None
+
+        severity = {"low": 0, "medium": 1, "high": 2, "critical": 3}
+        worse_level = (
+            cg_risk.level
+            if severity.get(cg_risk.level, 0) > severity.get(trade_risk.level, 0)
+            else trade_risk.level
+        )
+        merged_risk = TokenRiskAssessment(
+            score=min(trade_risk.score, cg_risk.score),
+            level=worse_level,
+            eligible_for_discovery=trade_risk.eligible_for_discovery and cg_risk.eligible_for_discovery,
+            eligible_for_swap=trade_risk.eligible_for_swap and cg_risk.eligible_for_swap,
+            reasons=list(dict.fromkeys([*trade_risk.reasons, *cg_risk.reasons])),
+            warnings=list(dict.fromkeys([*trade_risk.warnings, *cg_risk.warnings])),
+            metrics={**trade_risk.metrics, "execution_audit": cg_risk.metrics},
+        )
+        audit_payload = audit.model_dump(mode="json")
+        if enforce_block and audit.verdict == "block":
+            raise TradingPolicyError(
+                "长尾执行风险过高，已由 CoinGecko Execution Guard 拦截",
+                code="EXECUTION_RISK_BLOCKED",
+                details={
+                    "verdict": audit.verdict,
+                    "score": audit.score,
+                    "route_reason": "execution_risk",
+                    "blockers": list(audit.blockers[:3]),
+                },
+                retryable=False,
+            )
+        return merged_risk, audit_payload
+
     @staticmethod
     def _risk_token(input_token: SolanaToken, output_token: SolanaToken) -> SolanaToken:
         """Show the non-core asset's warnings when a user is exiting into a core asset."""
@@ -984,10 +1380,14 @@ class SolanaTradingService:
         input_balance: Dict[str, Any] | None = None,
         submission: Dict[str, Any] | None = None,
         costs: Dict[str, Any] | None = None,
+        execution_audit: Dict[str, Any] | None = None,
     ) -> Dict[str, Any]:
         out_amount = str(quote.get("outAmount") or "0")
         min_amount = str(quote.get("otherAmountThreshold") or out_amount)
-        platform_fee = quote.get("platformFee") if isinstance(quote.get("platformFee"), dict) else {}
+        raw_platform_fee = quote.get("platformFee")
+        platform_fee: Dict[str, Any] = (
+            raw_platform_fee if isinstance(raw_platform_fee, dict) else {}
+        )
         fee_bps = _integer(quote.get("feeBps"))
         platform_fee_bps = _integer(platform_fee.get("feeBps"))
         referral_configured = bool(getattr(self.client, "referral_enabled", False))
@@ -1034,6 +1434,7 @@ class SolanaTradingService:
             "inputBalance": input_balance,
             "submission": submission,
             **({"costs": costs} if costs is not None else {}),
+            **({"executionAudit": execution_audit} if execution_audit is not None else {}),
             "execution": {
                 "inputMint": request.input_mint,
                 "outputMint": request.output_mint,
@@ -1140,6 +1541,19 @@ def _positive_config_decimal(name: str, default: str) -> Decimal:
         return _finite_decimal(os.getenv(name, default), positive=True)
     except ValueError as exc:
         raise ValueError(f"{name} 必须配置为有限正数") from exc
+
+
+def _non_negative_config_float(name: str, default: float) -> float:
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    try:
+        parsed = float(raw.strip())
+    except ValueError:
+        return default
+    if not math.isfinite(parsed) or parsed < 0:
+        return default
+    return parsed
 
 
 def _decimal_text(value: Decimal) -> str:

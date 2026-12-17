@@ -1,12 +1,14 @@
 import asyncio
 import json
+from pathlib import Path
 import time
 
 import pytest
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 
-from hello_agents.solana_trading.api import (
+from hello_agents.api.trading_storage import TradingStorage
+from hello_agents.api.routers.solana_trading import (
     FRONTEND_DISCOVERY_TIMEOUT_SECONDS,
     FRONTEND_QUOTE_TIMEOUT_SECONDS,
     SERVER_DEADLINE_SAFETY_MARGIN_SECONDS,
@@ -21,6 +23,9 @@ from hello_agents.solana_trading.api import (
 )
 from hello_agents.solana_trading.errors import TradingPolicyError
 from hello_agents.solana_trading.jupiter import JupiterError
+from hello_agents.solana_trading.models import DiscoveryCandidate, SolanaToken, TokenRiskAssessment
+from hello_agents.solana_trading.service import SolanaTradingService
+from hello_agents.solana_trading.storage import TradeIntentStore
 
 
 @pytest.mark.parametrize(
@@ -417,5 +422,144 @@ def test_prepare_preserves_structured_sol_reserve_error_contract():
                 "provider": "jupiter",
             },
         }
+
+    asyncio.run(run())
+
+
+def _fake_jupiter_row(mint: str, symbol: str) -> dict:
+    return {
+        "id": mint,
+        "symbol": symbol,
+        "name": symbol,
+        "decimals": 6,
+        "isVerified": True,
+        "holderCount": 50_000,
+        "organicScore": 90,
+        "liquidity": 5_000_000,
+        "firstPool": {"createdAt": "2022-01-01T00:00:00Z"},
+        "audit": {
+            "mintAuthorityDisabled": True,
+            "freezeAuthorityDisabled": True,
+            "topHoldersPercentage": 10,
+        },
+        "stats24h": {"buyVolume": 1_000_000, "sellVolume": 900_000},
+    }
+
+
+def _make_discovery_service(db_dir: Path, client) -> SolanaTradingService:
+    db_dir.mkdir(parents=True, exist_ok=True)
+    storage = TradingStorage(db_path=str(db_dir / "discover-rate-limits.db"), migrate_json=False)
+    return SolanaTradingService(client, TradeIntentStore(storage), semantic_validation_available=False)
+
+
+def test_discover_split_rate_limits_and_singleflight_coalescing(tmp_path: Path, monkeypatch):
+    class CountingDiscoveryClient:
+        def __init__(self) -> None:
+            self.calls = 0
+            self.started = asyncio.Event()
+            self.release = asyncio.Event()
+            self.gate = False
+
+        async def category(self, category: str, interval: str, limit: int):
+            self.calls += 1
+            if self.gate:
+                self.started.set()
+                await self.release.wait()
+            return [_fake_jupiter_row("So11111111111111111111111111111111111111112", f"SOL-{category}")]
+
+    async def run() -> None:
+        # Case 1: 2 distinct cold categories hit miss limit; 3rd cold fails 429, warm succeeds.
+        monkeypatch.setenv("SOLANA_DISCOVERY_CACHE_TTL_SECONDS", "60")
+        monkeypatch.setenv("SOLANA_DISCOVERY_RATE_LIMIT_IP", "2")
+        monkeypatch.setenv("SOLANA_DISCOVERY_CACHED_RATE_LIMIT_IP", "10")
+        client1 = CountingDiscoveryClient()
+        app1 = FastAPI()
+        app1.include_router(build_solana_trading_router(_make_discovery_service(tmp_path / "case1", client1), object()))
+
+        async with AsyncClient(transport=ASGITransport(app=app1), base_url="http://test") as http_client:
+            r1 = await http_client.get("/trading/solana/discover?category=toporganicscore&interval=1h&limit=10")
+            r2 = await http_client.get("/trading/solana/discover?category=toptraded&interval=1h&limit=10")
+            r3 = await http_client.get("/trading/solana/discover?category=toptrending&interval=1h&limit=10")
+            r4 = await http_client.get("/trading/solana/discover?category=toporganicscore&interval=1h&limit=10")
+
+        assert r1.status_code == 200 and r1.json()["cached"] is False
+        assert r2.status_code == 200 and r2.json()["cached"] is False
+        assert r3.status_code == 429 and r3.json()["code"] == "RATE_LIMITED"
+        assert r4.status_code == 200 and r4.json()["cached"] is True
+        assert client1.calls == 2
+
+        # Case 2: 1 cold + 3 warm succeed under cached limit 4; 5th (even warm) hits 429.
+        monkeypatch.setenv("SOLANA_DISCOVERY_RATE_LIMIT_IP", "1")
+        monkeypatch.setenv("SOLANA_DISCOVERY_CACHED_RATE_LIMIT_IP", "4")
+        client2 = CountingDiscoveryClient()
+        app2 = FastAPI()
+        app2.include_router(build_solana_trading_router(_make_discovery_service(tmp_path / "case2", client2), object()))
+
+        async with AsyncClient(transport=ASGITransport(app=app2), base_url="http://test") as http_client:
+            responses = [
+                await http_client.get("/trading/solana/discover?category=toporganicscore&interval=1h&limit=10")
+                for _ in range(5)
+            ]
+        assert [resp.status_code for resp in responses] == [200, 200, 200, 200, 429]
+        assert responses[4].json()["code"] == "RATE_LIMITED"
+        assert client2.calls == 1
+
+        # Case 3: In-flight coalescing bypasses miss limit so 4 concurrent cold calls succeed with 1 upstream call.
+        monkeypatch.setenv("SOLANA_DISCOVERY_RATE_LIMIT_IP", "1")
+        monkeypatch.setenv("SOLANA_DISCOVERY_CACHED_RATE_LIMIT_IP", "10")
+        client3 = CountingDiscoveryClient()
+        client3.gate = True
+        app3 = FastAPI()
+        app3.include_router(build_solana_trading_router(_make_discovery_service(tmp_path / "case3", client3), object()))
+
+        async with AsyncClient(transport=ASGITransport(app=app3), base_url="http://test") as http_client:
+            first_task = asyncio.create_task(
+                http_client.get("/trading/solana/discover?category=toporganicscore&interval=1h&limit=10")
+            )
+            await client3.started.wait()
+            others = [
+                asyncio.create_task(
+                    http_client.get("/trading/solana/discover?category=toporganicscore&interval=1h&limit=10")
+                )
+                for _ in range(3)
+            ]
+            await asyncio.sleep(0)
+            client3.release.set()
+            concurrent_responses = await asyncio.gather(first_task, *others)
+
+        assert all(resp.status_code == 200 for resp in concurrent_responses)
+        assert client3.calls == 1
+
+        # Case 4: Minimal stub service without get_cached_discovery/has_inflight_discovery respects miss limit=1.
+        monkeypatch.setenv("SOLANA_DISCOVERY_RATE_LIMIT_IP", "1")
+        monkeypatch.setenv("SOLANA_DISCOVERY_CACHED_RATE_LIMIT_IP", "10")
+
+        class MinimalStubService:
+            def __init__(self) -> None:
+                self.calls = 0
+
+            async def discover(self, *, category: str, interval: str, limit: int):
+                del category, interval, limit
+                self.calls += 1
+                token = SolanaToken.from_jupiter(
+                    _fake_jupiter_row("So11111111111111111111111111111111111111112", "SOL")
+                )
+                risk = TokenRiskAssessment(
+                    score=95,
+                    level="low",
+                    eligible_for_discovery=True,
+                    eligible_for_swap=True,
+                )
+                return [DiscoveryCandidate(token=token, risk=risk, rationale=["liquid"])]
+
+        stub = MinimalStubService()
+        app4 = FastAPI()
+        app4.include_router(build_solana_trading_router(stub, object()))
+        async with AsyncClient(transport=ASGITransport(app=app4), base_url="http://test") as http_client:
+            first = await http_client.get("/trading/solana/discover")
+            second = await http_client.get("/trading/solana/discover")
+        assert first.status_code == 200
+        assert second.status_code == 429 and second.json()["code"] == "RATE_LIMITED"
+        assert stub.calls == 1
 
     asyncio.run(run())

@@ -37,6 +37,7 @@ export async function componentHarness(file, exportName, imports, initialProps, 
       return slots[index].value;
     },
     useCallback: (callback, deps) => React.useMemo(() => callback, deps),
+    useSyncExternalStore: (_subscribe, getSnapshot) => getSnapshot(),
     useEffect: (effect, deps) => {
       const index = cursor++;
       const previous = slots[index];
@@ -56,6 +57,52 @@ export async function componentHarness(file, exportName, imports, initialProps, 
   const key = (name, parent) => name.startsWith('.') ? new URL(name, parent).href.replace(/\.tsx?$/, '') : name;
   const injected = new Map(Object.entries(imports).map(([name, value]) => [key(name, file), value]));
   const allowed = new Map([file, ...localModules].map((url) => [url.href.replace(/\.tsx?$/, ''), url]));
+  const i18nRoot = new URL('../../src/i18n', import.meta.url).href;
+  const embeddedWalletContextKey = new URL('../../src/context/EmbeddedWalletContext', import.meta.url).href;
+  const defaultEmbeddedWalletModule = {
+    useEmbeddedWallet: () => ({
+      enabled: false,
+      ready: true,
+      authenticated: false,
+      creatingWallet: false,
+      walletError: null,
+      retryWalletSetup: async () => {},
+      address: null,
+      publicKey: null,
+      email: null,
+      walletName: 'Privy',
+      modalOpen: false,
+      loginErrorCount: 0,
+      login: () => {},
+      logout: async () => {},
+      exportWallet: null,
+      signMessage: null,
+      signTransaction: null,
+    }),
+  };
+  const defaultI18nModule = {
+    LOCALE_STORAGE_KEY: 'noa_locale',
+    normalizeLocale: (raw) => (typeof raw === 'string' && raw.trim().toLowerCase().startsWith('en') ? 'en' : 'zh'),
+    readStoredLocale: () => 'zh',
+    syncDocumentLocale: () => {},
+    getLocale: () => 'zh',
+    setLocale: () => {},
+    toggleLocale: () => 'en',
+    subscribeLocale: () => () => {},
+    pickText: (zh) => zh,
+    formatNumberLocale: () => 'zh-CN',
+    localizeDiscoveryRiskText: (text) => text,
+  };
+  const defaultI18nContextModule = {
+    I18nProvider: ({ children }) => children,
+    useI18n: () => ({
+      locale: 'zh',
+      isEn: false,
+      setLocale: () => {},
+      toggleLocale: () => 'en',
+      pick: (zh) => zh,
+    }),
+  };
   const modules = new Map();
   function load(url) {
     if (modules.has(url.href)) return modules.get(url.href);
@@ -70,6 +117,9 @@ export async function componentHarness(file, exportName, imports, initialProps, 
         const resolved = key(name, url);
         if (injected.has(resolved)) return injected.get(resolved);
         if (allowed.has(resolved)) return load(allowed.get(resolved));
+        if (resolved === i18nRoot || resolved === `${i18nRoot}/index`) return defaultI18nModule;
+        if (resolved === `${i18nRoot}/I18nContext`) return defaultI18nContextModule;
+        if (resolved === embeddedWalletContextKey) return defaultEmbeddedWalletModule;
         throw new Error(`Missing isolated import ${name} from ${url.pathname}`);
       }, setTimeout: browser.setTimeout, clearTimeout: browser.clearTimeout, window: browser, localStorage: browser.localStorage,
       document: browser.document, crypto: browser.crypto, Map, Error, Date, Number, String, Boolean, Object, Array, Promise, Math, Set, AbortController, console,

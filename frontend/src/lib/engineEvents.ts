@@ -1,3 +1,5 @@
+import { getLocale, type Locale } from '../i18n/index.ts';
+
 /** Public execution telemetry only; never render arbitrary engine payloads. */
 export interface EngineEvent {
   type: 'run_started' | 'tool_started' | 'tool_completed'
@@ -20,6 +22,26 @@ const TOOL_LABELS: Record<string, string> = {
 const OUTCOMES: Record<string, string> = {
   success: '查询完成', error: '查询失败', timeout: '查询超时',
   cancelled: '已取消', denied: '未获准执行',
+};
+const TOOL_LABELS_EN: Record<string, string> = {
+  get_balance: 'Wallet Balance Tool',
+  discover_solana_assets: 'Asset Discovery Tool',
+  inspect_solana_token_risk: 'Token Risk Tool',
+  compare_solana_tokens: 'Token Compare Tool',
+  preview_tx: 'Trade Preview Tool',
+};
+const OUTCOMES_EN: Record<string, string> = {
+  success: 'Completed',
+  error: 'Failed',
+  timeout: 'Timed out',
+  cancelled: 'Cancelled',
+  denied: 'Denied',
+};
+const LABEL_TO_TOOL: Record<string, string> = {
+  ...Object.fromEntries(Object.entries(TOOL_LABELS).map(([tool, label]) => [label, tool])),
+  ...Object.fromEntries(Object.entries(TOOL_LABELS_EN).map(([tool, label]) => [label, tool])),
+  受限工具: 'unknown',
+  'Restricted Tool': 'unknown',
 };
 const TYPES = new Set([
   'run_started', 'tool_started', 'tool_completed',
@@ -52,31 +74,50 @@ export function appendEngineEvent(previous: EngineEvent[], raw: unknown): Engine
   return [...previous, clean];
 }
 
-export function engineProgressSteps(steps: string[], events: EngineEvent[]): string[] {
+export function engineProgressSteps(
+  steps: string[],
+  events: EngineEvent[],
+  locale: Locale = getLocale(),
+): string[] {
   const safeSteps = steps.filter((step): step is string => typeof step === 'string' && step.trim().length > 0);
   const tools = new Map<string, EngineEvent>();
   for (const event of events) {
     if (event.call_id) tools.set(event.call_id, event);
   }
   if (!tools.size) return safeSteps;
+  const isEn = locale === 'en';
+  const labels = isEn ? TOOL_LABELS_EN : TOOL_LABELS;
+  const outcomes = isEn ? OUTCOMES_EN : OUTCOMES;
+  const unknownLabel = isEn ? 'Restricted Tool' : '受限工具';
+  const unconfirmedStatus = isEn ? 'Unconfirmed' : '结果尚未确认';
+  const queryingStatus = isEn ? 'Querying' : '正在查询';
   const finished = events.some((event) => terminal(event.type));
   const toolSteps = [...tools.values()].map((event) => {
-    const label = TOOL_LABELS[event.tool_name ?? ''] ?? '受限工具';
-    const status = event.status ? OUTCOMES[event.status] : finished ? '结果尚未确认' : '正在查询';
-    const duration = event.elapsed_ms === undefined ? '' : `（${(event.elapsed_ms / 1000).toFixed(1)} 秒）`;
+    const label = labels[event.tool_name ?? ''] ?? unknownLabel;
+    const status = event.status ? outcomes[event.status] : finished ? unconfirmedStatus : queryingStatus;
+    const duration =
+      event.elapsed_ms === undefined
+        ? ''
+        : isEn
+          ? ` (${(event.elapsed_ms / 1000).toFixed(1)}s)`
+          : `（${(event.elapsed_ms / 1000).toFixed(1)} 秒）`;
     return `${label} · ${status}${duration}`;
   });
-  const prefixes = new Set(toolSteps.map((step) => step.split(' · ')[0]));
+  const canonicalKey = (step: string) => {
+    const prefix = step.split(' · ')[0];
+    return LABEL_TO_TOOL[prefix] ?? prefix;
+  };
+  const toolKeys = new Set(toolSteps.map(canonicalKey));
   const result: string[] = [];
   const inserted = new Set<string>();
   for (const step of safeSteps) {
-    const prefix = step.split(' · ')[0];
-    if (!prefixes.has(prefix)) result.push(step);
-    else if (!inserted.has(prefix)) {
-      result.push(...toolSteps.filter((line) => line.startsWith(`${prefix} · `)));
-      inserted.add(prefix);
+    const key = canonicalKey(step);
+    if (!toolKeys.has(key)) result.push(step);
+    else if (!inserted.has(key)) {
+      result.push(...toolSteps.filter((line) => canonicalKey(line) === key));
+      inserted.add(key);
     }
   }
-  result.push(...toolSteps.filter((step) => !inserted.has(step.split(' · ')[0])));
+  result.push(...toolSteps.filter((step) => !inserted.has(canonicalKey(step))));
   return result;
 }
