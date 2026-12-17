@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import argparse
 import os
+import sys
 from pathlib import Path
 import tempfile
 from typing import Any, Dict
@@ -83,7 +85,15 @@ def generate_typescript(openapi: Dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def main() -> None:
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--check",
+        action="store_true",
+        help="Verify that frontend/src/types/api.generated.ts is up to date.",
+    )
+    args = parser.parse_args()
+
     repo_root = Path(__file__).resolve().parents[1]
     out_path = repo_root / "frontend" / "src" / "types" / "api.generated.ts"
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -93,6 +103,7 @@ def main() -> None:
             "USER_PROFILE_DB_PATH": str(Path(tmp) / "openapi.db"),
             "USER_PROFILE_SKIP_JSON_MIGRATE": "1",
             "PRICE_ALERT_MONITOR_ENABLED": "0",
+            "EXECUTION_AUDIT_ENABLED": "1",
         }
         with (
             patch.dict(os.environ, env, clear=False),
@@ -106,9 +117,23 @@ def main() -> None:
             if callable(close_fn):
                 close_fn()
 
-    out_path.write_text(generate_typescript(openapi), encoding="utf-8")
+    rendered = generate_typescript(openapi)
+    if args.check:
+        existing = out_path.read_text(encoding="utf-8") if out_path.is_file() else ""
+        if existing != rendered:
+            print(
+                f"OpenAPI TypeScript contract is out of date at {out_path}. "
+                "Run `uv run --frozen --extra trading-api python scripts/generate_api_types.py`.",
+                file=sys.stderr,
+            )
+            return 1
+        print(f"OpenAPI TypeScript contract up to date ({out_path})")
+        return 0
+
+    out_path.write_text(rendered, encoding="utf-8")
     print(f"Generated {out_path} ({len((openapi.get('components') or {}).get('schemas') or {})} schemas, {len(openapi.get('paths') or {})} paths)")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

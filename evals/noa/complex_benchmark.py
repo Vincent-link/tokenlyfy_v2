@@ -409,6 +409,7 @@ def _run_case(case: EvaluationCase, config: BenchmarkConfig, repeat_index: int) 
             "USER_PROFILE_DB_PATH": str(Path(temporary) / "eval.db"),
             "USER_PROFILE_SKIP_JSON_MIGRATE": "1", "PRICE_ALERT_MONITOR_ENABLED": "0",
             "TRADING_REQUIRE_WALLET": "0", "TRADING_CORS_ORIGINS": "http://testserver",
+            "TRUSTED_HOSTS": "testserver,localhost,127.0.0.1",
             "APP_ENV": "test", "ENVIRONMENT": "test", "RATE_LIMIT_REDIS_URL": "",
             "TRADING_CHAT_DEADLINE_SECONDS": str(config.deadline_seconds),
             "FOLLOW_UP_LLM_ENABLED": "1", "TRADING_INTENT_LLM": "1",
@@ -422,7 +423,7 @@ def _run_case(case: EvaluationCase, config: BenchmarkConfig, repeat_index: int) 
             trading_chat_ui, price_alerts, solana_activities,
         )
         from hello_agents.api.services import wallet as wallet_service
-        from hello_agents.trading import recommendation
+        from hello_agents.trading import recommendation, ui_contracts
         from hello_agents.models.profile import UserProfile
         from hello_agents.core.llm import HelloAgentsLLM
         from hello_agents.solana_trading.service import SolanaTradingService
@@ -432,7 +433,17 @@ def _run_case(case: EvaluationCase, config: BenchmarkConfig, repeat_index: int) 
         base_url = config.base_url or "https://offline.invalid/v1"
         api_key = os.environ[config.api_key_env] if config.allow_network else "offline-not-a-credential"
         def make_llm(model_id: str) -> Any:
-            client = HelloAgentsLLM(model=model_id, base_url=base_url, api_key=api_key, provider="custom", temperature=0, max_tokens=config.max_tokens, timeout=config.request_timeout_seconds)
+            llm_kwargs: dict[str, Any] = {
+                "model": model_id,
+                "base_url": base_url,
+                "api_key": api_key,
+                "provider": "custom",
+                "max_tokens": config.max_tokens,
+                "timeout": config.request_timeout_seconds,
+            }
+            if "gemini" not in model_id.lower() and "generativelanguage.googleapis.com" not in base_url.lower():
+                llm_kwargs["temperature"] = 0
+            client = HelloAgentsLLM(**llm_kwargs)
             client._client.max_retries = 0
             stack.callback(client._client.close)
             return client
@@ -530,7 +541,7 @@ def _run_case(case: EvaluationCase, config: BenchmarkConfig, repeat_index: int) 
             (trading_chat_ui, "trusted_asset_refs_from_tool_result"),
             (trading_chat_ui, "structured_recommendation_from_refs"),
             (recommendation, "enforce_recommendation_reply"),
-            (trading_chat_ui, "enforce_reply_ui_contract"),
+            (ui_contracts, "enforce_reply_ui_contract"),
             (follow_up_suggestions, "plan_contextual_follow_up_actions"),
         ):
             stack.enter_context(patch.object(module, name, observer.stage(name, getattr(module, name))))

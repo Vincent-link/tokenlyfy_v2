@@ -63,11 +63,30 @@ class ProductChatHarness:
         self.user_id = ""
 
     def __enter__(self) -> "ProductChatHarness":
-        from dotenv import load_dotenv
+        if not os.getenv("PYTEST_CURRENT_TEST") and os.getenv("NOA_SKIP_DOTENV") != "1":
+            from dotenv import load_dotenv
 
-        load_dotenv()
-        if not (os.getenv("LLM_API_KEY") or os.getenv("DASHSCOPE_API_KEY")):
-            raise RuntimeError("live product evaluation requires configured LLM credentials")
+            load_dotenv()
+        from hello_agents.api.configuration import configured_llm_provider_for_url
+
+        provider_label, preferred_key, provider_keys = configured_llm_provider_for_url(
+            os.getenv("LLM_BASE_URL")
+        )
+        accepted_keys = tuple(
+            dict.fromkeys(
+                (
+                    *provider_keys,
+                    "LLM_API_KEY",
+                    "DASHSCOPE_API_KEY",
+                    "GEMINI_API_KEY",
+                    "GOOGLE_API_KEY",
+                )
+            )
+        )
+        if not any((os.getenv(name) or "").strip() for name in accepted_keys):
+            raise RuntimeError(
+                f"live product evaluation requires configured {preferred_key} ({provider_label}) credentials"
+            )
 
         import base58
         from fastapi.testclient import TestClient
@@ -251,12 +270,13 @@ class SemanticJudge:
         candidate_models: list[str | None],
         allow_same_family: bool = False,
     ) -> None:
-        from dotenv import load_dotenv
-
         from hello_agents.core.llm import HelloAgentsLLM
-        from hello_agents.trading.config import get_reasoning_model_id
+        from hello_agents.trading.config import get_reasoning_model_id, is_gemini_endpoint
 
-        load_dotenv()
+        if not os.getenv("PYTEST_CURRENT_TEST") and os.getenv("NOA_SKIP_DOTENV") != "1":
+            from dotenv import load_dotenv
+
+            load_dotenv()
         self.model = model or os.getenv("NOA_EVAL_JUDGE_MODEL_ID") or get_reasoning_model_id()
         self.independence = assert_independent_judge(
             candidate_models,
@@ -271,15 +291,20 @@ class SemanticJudge:
                 "NOA_EVAL_JUDGE_API_KEY and NOA_EVAL_JUDGE_BASE_URL must be "
                 "configured together"
             )
-        self._llm = HelloAgentsLLM(
-            model=self.model,
-            api_key=judge_api_key,
-            base_url=judge_base_url,
-            provider=judge_provider,
-            temperature=0,
-            max_tokens=1800,
-            timeout=int(os.getenv("NOA_EVAL_JUDGE_TIMEOUT", "90")),
+        self._is_gemini = is_gemini_endpoint(
+            judge_base_url or os.getenv("LLM_BASE_URL"), self.model
         )
+        llm_kwargs: dict[str, Any] = {
+            "model": self.model,
+            "api_key": judge_api_key,
+            "base_url": judge_base_url,
+            "provider": judge_provider,
+            "max_tokens": 1800,
+            "timeout": int(os.getenv("NOA_EVAL_JUDGE_TIMEOUT", "90")),
+        }
+        if not self._is_gemini:
+            llm_kwargs["temperature"] = 0
+        self._llm = HelloAgentsLLM(**llm_kwargs)
         actual_provider = str(getattr(self._llm, "provider", "") or "").casefold()
         expected_family = str(self.independence.get("judge_family") or "").casefold()
         provider_family = {
@@ -287,6 +312,8 @@ class SemanticJudge:
             "deepseek": "deepseek",
             "openai": "openai",
             "kimi": "moonshot",
+            "gemini": "google",
+            "google": "google",
         }.get(actual_provider, actual_provider)
         if expected_family and provider_family not in {expected_family, "custom"}:
             raise ValueError(
@@ -298,15 +325,17 @@ class SemanticJudge:
 
     def evaluate(self, case: DecisionCase, answer: ProductAnswer) -> JudgeResult:
         messages = build_judge_messages(case, answer)
+        invoke_kwargs: dict[str, Any] = {"max_tokens": 1800}
+        if not getattr(self, "_is_gemini", False):
+            invoke_kwargs["temperature"] = 0
         try:
             raw = self._llm.invoke(
                 messages,
-                temperature=0,
-                max_tokens=1800,
                 response_format={"type": "json_object"},
+                **invoke_kwargs,
             )
         except Exception:
-            raw = self._llm.invoke(messages, temperature=0, max_tokens=1800)
+            raw = self._llm.invoke(messages, **invoke_kwargs)
         return parse_judge_result(raw)
 
 

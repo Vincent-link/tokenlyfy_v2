@@ -19,6 +19,7 @@ from urllib.parse import urlparse
 
 from dotenv import dotenv_values
 
+from hello_agents.api.configuration import configured_llm_provider_for_url
 from hello_agents.solana_trading.capabilities import (
     SEMANTIC_TRANSACTION_VALIDATION_AVAILABLE,
 )
@@ -55,7 +56,7 @@ def _https_origin(value: str) -> bool:
         return False
     try:
         parsed = urlparse(value)
-        parsed.port
+        _ = parsed.port
     except ValueError:
         return False
     return bool(
@@ -76,7 +77,7 @@ def _vapid_subject(value: str) -> bool:
         return False
     try:
         parsed = urlparse(value)
-        parsed.port
+        _ = parsed.port
     except ValueError:
         return False
     if parsed.scheme == "mailto":
@@ -240,20 +241,63 @@ def validate(
     redis_url = config.get("RATE_LIMIT_REDIS_URL", "").strip()
     if not redis_url.startswith(("redis://", "rediss://")):
         errors.append("RATE_LIMIT_REDIS_URL 必须配置 Redis")
-    llm_url = urlparse(config.get("LLM_BASE_URL", ""))
+    turn_redis_url = config.get("CHAT_TURN_REDIS_URL", "").strip()
+    if turn_redis_url and not turn_redis_url.startswith(("redis://", "rediss://")):
+        errors.append("CHAT_TURN_REDIS_URL 若配置必须使用 redis:// 或 rediss://")
+
+    db_url = config.get("DATABASE_URL", "").strip().lower()
+    uses_pg = (
+        db_url.startswith(("postgresql://", "postgres://", "postgresql+psycopg://"))
+        or bool(config.get("POSTGRES_PASSWORD", "").strip())
+        or bool(config.get("PG_POOL_MAX_SIZE", "").strip())
+        or bool(config.get("WORKER_PG_POOL_MAX_SIZE", "").strip())
+    )
+    if uses_pg:
+        pool_specs = (
+            ("UVICORN_WORKERS", 1),
+            ("PG_POOL_MAX_SIZE", 12),
+            ("WORKER_PG_POOL_MAX_SIZE", 6),
+            ("PG_MAX_CONNECTIONS_BUDGET", 90),
+        )
+        parsed_pool: dict[str, int] = {}
+        for var_name, default_val in pool_specs:
+            raw_val = config.get(var_name, "").strip()
+            if not raw_val:
+                parsed_pool[var_name] = default_val
+                continue
+            try:
+                int_val = int(raw_val)
+            except ValueError:
+                errors.append(f"{var_name} 必须是正整数")
+                continue
+            if int_val <= 0:
+                errors.append(f"{var_name} 必须是正整数")
+                continue
+            parsed_pool[var_name] = int_val
+        if len(parsed_pool) == len(pool_specs):
+            required_conns = (
+                parsed_pool["UVICORN_WORKERS"] * parsed_pool["PG_POOL_MAX_SIZE"]
+                + parsed_pool["WORKER_PG_POOL_MAX_SIZE"]
+            )
+            budget = parsed_pool["PG_MAX_CONNECTIONS_BUDGET"]
+            if required_conns > budget:
+                errors.append(
+                    f"PostgreSQL 连接池总配额超限：{required_conns} > {budget} "
+                    f"(UVICORN_WORKERS={parsed_pool['UVICORN_WORKERS']} * "
+                    f"PG_POOL_MAX_SIZE={parsed_pool['PG_POOL_MAX_SIZE']} + "
+                    f"WORKER_PG_POOL_MAX_SIZE={parsed_pool['WORKER_PG_POOL_MAX_SIZE']})"
+                )
+    llm_url_raw = config.get("LLM_BASE_URL", "")
+    llm_url = urlparse(llm_url_raw)
     if llm_url.scheme != "https" or not llm_url.hostname:
         errors.append("LLM_BASE_URL 必须是 HTTPS 地址")
-    llm_key_names = (
-        "LLM_API_KEY",
-        "DASHSCOPE_API_KEY",
-        "DEEPSEEK_API_KEY",
-        "OPENAI_API_KEY",
-        "MODELSCOPE_API_KEY",
-        "MOONSHOT_API_KEY",
-        "ZHIPU_API_KEY",
+    provider_label, preferred_key, llm_key_names = configured_llm_provider_for_url(
+        llm_url_raw
     )
     if not any(_present_secret(config, name) for name in llm_key_names):
-        errors.append("必须配置一个非占位的 LLM API key")
+        errors.append(
+            f"必须配置一个非占位的 LLM API key（{preferred_key}，{provider_label}）"
+        )
 
     rpc = urlparse(config.get("SOLANA_RPC_URL", ""))
     if rpc.scheme != "https" or not rpc.hostname:
@@ -280,7 +324,11 @@ def validate(
             errors.append(str(exc))
             execution_stages[flag] = False
 
-    enabled_stages = [flag for flag, enabled in execution_stages.items() if enabled]
+    enabled_stages = [
+        flag
+        for flag, enabled in execution_stages.items()
+        if enabled and flag != "SOLANA_RECONCILE_ENABLED"
+    ]
     if not trading_enabled and enabled_stages:
         errors.append(
             "SOLANA_TRADING_ENABLED 关闭时不得开启阶段开关: " + ", ".join(enabled_stages)
@@ -290,6 +338,31 @@ def validate(
     semantic_error = "交易提交暂不可用：独立交易指令语义校验尚未完成"
     if execution_stages.get("SOLANA_SUBMIT_ENABLED") and not semantic_validation_available:
         errors.append(semantic_error)
+
+    referral_account = config.get("TOKENLYFY_REFERRAL_ACCOUNT", "").strip()
+    raw_referral_bps = config.get("TOKENLYFY_REFERRAL_FEE_BPS", "").strip()
+    try:
+        referral_bps = int(raw_referral_bps) if raw_referral_bps else 0
+    except ValueError:
+        referral_bps = -1
+    if referral_account or referral_bps != 0:
+        errors.append(
+            "已配置 TOKENLYFY_REFERRAL_ACCOUNT 或 TOKENLYFY_REFERRAL_FEE_BPS，但当前交易策略尚不支持 referral_fee 订单"
+        )
+
+    try:
+        from hello_agents.trading.fact_registry import load_fact_registry
+
+        registry = load_fact_registry()
+        if any(
+            registry.validate_reference(fact.id).status == "stale"
+            for fact in registry.facts
+        ):
+            warnings.append(
+                "官方协议事实库存在已超过复核截止日的条目，请尽快核验更新（solana_facts.v1.json）"
+            )
+    except Exception as exc:
+        warnings.append(f"无法校验官方协议事实库有效期（{type(exc).__name__}）")
 
     if profile == "controlled-beta":
         if trading_enabled:
