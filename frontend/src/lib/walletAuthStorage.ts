@@ -24,6 +24,64 @@ export function getWalletSessionConnectionState(
   return 'connected';
 }
 
+export interface ActiveWalletSession {
+  source: 'embedded' | 'browser' | 'none';
+  address: string | undefined;
+  connected: boolean;
+  walletName: string | undefined;
+  connectionState: WalletSessionConnectionState;
+}
+
+/** Resolve active signing wallet state across browser Wallet Standard extensions and Privy embedded wallets. */
+export function resolveActiveWalletSession(input: {
+  userId: string | undefined;
+  browserAddress: string | undefined;
+  browserConnected: boolean;
+  browserWalletName?: string;
+  embeddedAddress?: string | null;
+  embeddedAuthenticated?: boolean;
+  embeddedWalletName?: string;
+}): ActiveWalletSession {
+  const sessionAddress = addressFromTradingUserId(input.userId);
+  const embeddedAddr =
+    input.embeddedAuthenticated && input.embeddedAddress ? input.embeddedAddress : undefined;
+  const browserAddr = input.browserConnected ? input.browserAddress : undefined;
+
+  let source: 'embedded' | 'browser' | 'none' = 'none';
+  if (sessionAddress) {
+    if (embeddedAddr === sessionAddress) {
+      source = 'embedded';
+    } else if (browserAddr) {
+      source = 'browser';
+    } else {
+      // Do not fall back to an unrelated Privy wallet while a browser-wallet
+      // session is disconnected; preserve the Reconnect action instead of 'mismatch'.
+      source = 'none';
+    }
+  } else if (browserAddr) {
+    source = 'browser';
+  } else if (embeddedAddr) {
+    source = 'embedded';
+  }
+
+  const address = source === 'embedded' ? embeddedAddr : source === 'browser' ? browserAddr : undefined;
+  const connected = source !== 'none' && Boolean(address);
+  const walletName =
+    source === 'embedded'
+      ? input.embeddedWalletName || 'Privy'
+      : source === 'browser'
+        ? input.browserWalletName
+        : undefined;
+
+  return {
+    source,
+    address,
+    connected,
+    walletName,
+    connectionState: getWalletSessionConnectionState(input.userId, address, connected),
+  };
+}
+
 export function getStoredTradingUserId(): string | undefined {
   try {
     return localStorage.getItem(USER_KEY)?.trim() || undefined;

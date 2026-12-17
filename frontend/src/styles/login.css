@@ -66,25 +66,32 @@
 }
 
 .login-page-right {
+  position: relative;
   display: flex;
   flex-direction: column;
   justify-content: center;
-  padding: 3rem 4rem;
-  max-width: 480px;
+  padding: 1.75rem 3.25rem;
+  max-width: 540px;
   margin: 0 auto;
   width: 100%;
 }
 
+.login-page-topbar {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: 0.75rem;
+}
+
 .login-form-title {
-  margin: 0 0 0.35rem;
-  font-size: 1.75rem;
+  margin: 0 0 0.3rem;
+  font-size: 1.65rem;
   font-weight: 700;
 }
 
 .login-form-sub {
-  margin: 0 0 1.5rem;
+  margin: 0 0 1.05rem;
   color: var(--text-muted);
-  font-size: 0.9rem;
+  font-size: 0.88rem;
 }
 
 .login-wallet-btn {
@@ -112,6 +119,393 @@
 .login-wallet-btn:disabled {
   opacity: 0.65;
   cursor: not-allowed;
+}
+
+.login-wallet-btn-primary {
+  border-color: rgba(59, 130, 246, 0.72);
+  background: rgba(59, 130, 246, 0.22);
+  color: #eff6ff;
+}
+
+.login-wallet-btn-primary:hover:not(:disabled) {
+  border-color: #60a5fa;
+  background: rgba(59, 130, 246, 0.32);
+}
+
+.login-embedded-section {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.login-embedded-btn {
+  border-color: rgba(59, 130, 246, 0.72);
+  background: linear-gradient(135deg, rgba(59, 130, 246, 0.28), rgba(37, 99, 235, 0.18));
+  color: #eff6ff;
+}
+
+.login-embedded-btn:hover:not(:disabled) {
+  border-color: #60a5fa;
+  background: linear-gradient(135deg, rgba(59, 130, 246, 0.38), rgba(37, 99, 235, 0.26));
+}
+
+.login-embedded-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #93c5fd;
+}
+
+.login-embedded-hint {
+  margin: 0;
+  text-align: center;
+  font-size: 0.76rem;
+  line-height: 1.4;
+  color: var(--text-muted);
+}
+
+.login-embedded-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  font-size: 0.78rem;
+  color: var(--text-muted);
+}
+
+.login-embedded-account {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.login-embedded-switch {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  font-size: 0.78rem;
+  cursor: pointer;
+}
+
+.login-embedded-switch:hover:not(:disabled) {
+  text-decoration: underline;
+}
+
+.login-install-collapsible {
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--bg-elevated);
+  overflow: hidden;
+}
+
+.login-install-collapsible > summary {
+  padding: 0.78rem 0.95rem;
+  font-size: 0.84rem;
+  font-weight: 500;
+  color: var(--text-muted);
+  cursor: pointer;
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.login-install-collapsible > summary::-webkit-details-marker {
+  display: none;
+}
+
+.login-install-collapsible > summary::after {
+  content: '▾';
+  font-size: 0.75rem;
+  opacity: 0.7;
+  transition: transform 0.15s;
+}
+
+.login-install-collapsible[open] > summary::after {
+  transform: rotate(180deg);
+}
+
+.login-install-collapsible > summary:hover {
+  color: var(--text);
+}
+
+.login-install-collapsible .login-install-guide {
+  border: 0;
+  border-top: 1px solid var(--border);
+  border-radius: 0;
+}
+
+.login-install-guide {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+  padding: 0.85rem 0.95rem;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--bg-elevated);
+}
+
+.login-install-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.65rem;
+}
+
+.login-install-status-dot {
+  flex: 0 0 auto;
+  width: 9px;
+  height: 9px;
+  margin-top: 0.36rem;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 4px rgba(59, 130, 246, 0.16);
+}
+
+.login-install-title {
+  margin: 0 0 0.2rem;
+  font-size: 0.92rem;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.login-install-sub {
+  margin: 0;
+  font-size: 0.8rem;
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+
+.login-install-deeplink {
+  text-decoration: none;
+  border-color: rgba(171, 159, 242, 0.45);
+  background: rgba(171, 159, 242, 0.12);
+  color: #e9e4ff;
+}
+
+.login-install-deeplink:hover {
+  border-color: rgba(171, 159, 242, 0.75);
+  background: rgba(171, 159, 242, 0.2);
+}
+
+.login-install-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.login-install-card {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+  padding: 0.62rem 0.78rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-card);
+  color: var(--text);
+  text-decoration: none;
+  transition: border-color 0.15s, background 0.15s, transform 0.12s;
+}
+
+.login-install-card.is-recommended {
+  border-color: rgba(171, 159, 242, 0.32);
+  background: linear-gradient(135deg, rgba(171, 159, 242, 0.08), var(--bg-card) 60%);
+}
+
+.login-install-card:hover {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  transform: translateY(-1px);
+}
+
+.login-install-avatar {
+  flex: 0 0 auto;
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.login-install-avatar.is-phantom {
+  background: rgba(171, 159, 242, 0.18);
+  color: #ab9ff2;
+}
+
+.login-install-avatar.is-backpack {
+  background: rgba(227, 62, 63, 0.18);
+  color: #f87171;
+}
+
+.login-install-avatar.is-solflare {
+  background: rgba(252, 114, 39, 0.18);
+  color: #fb923c;
+}
+
+.login-install-card-body {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.16rem;
+}
+
+.login-install-card-top {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+}
+
+.login-install-card-name {
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.login-install-badge {
+  padding: 0.1rem 0.42rem;
+  border-radius: 999px;
+  background: rgba(171, 159, 242, 0.18);
+  color: #d8d0ff;
+  font-size: 0.7rem;
+  font-weight: 500;
+  line-height: 1.4;
+}
+
+.login-install-card-desc {
+  font-size: 0.76rem;
+  line-height: 1.4;
+  color: var(--text-muted);
+}
+
+.login-install-card-domain {
+  font-size: 0.71rem;
+  color: rgba(152, 152, 163, 0.78);
+}
+
+.login-install-cta {
+  flex: 0 0 auto;
+  padding: 0.34rem 0.62rem;
+  border-radius: 8px;
+  border: 1px solid var(--border-strong);
+  background: rgba(255, 255, 255, 0.04);
+  font-size: 0.76rem;
+  font-weight: 500;
+  color: var(--text);
+  white-space: nowrap;
+}
+
+.login-install-steps {
+  margin: 0;
+  padding: 0.5rem 0.65rem;
+  list-style: none;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.45rem;
+  border-radius: 10px;
+  border: 1px solid var(--border-subtle);
+  background: rgba(255, 255, 255, 0.02);
+}
+
+.login-install-step {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.74rem;
+  line-height: 1.35;
+  color: var(--text-muted);
+}
+
+.login-install-step-num {
+  flex: 0 0 auto;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(59, 130, 246, 0.16);
+  color: #93c5fd;
+  font-size: 0.7rem;
+  font-weight: 600;
+}
+
+.login-install-return-banner {
+  padding: 0.68rem 0.8rem;
+  border-radius: 10px;
+  border: 1px solid rgba(59, 130, 246, 0.42);
+  background: rgba(59, 130, 246, 0.1);
+  color: #bfdbfe;
+  font-size: 0.79rem;
+  line-height: 1.48;
+}
+
+.login-install-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.login-install-redetect {
+  align-self: center;
+  padding: 0.3rem 0.6rem;
+  border: 0;
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 0.78rem;
+  cursor: pointer;
+  transition: color 0.15s;
+}
+
+.login-install-redetect:hover:not(:disabled) {
+  color: var(--text);
+  text-decoration: underline;
+}
+
+.login-install-redetect:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.login-install-help {
+  border-top: 1px solid var(--border-subtle);
+  padding-top: 0.65rem;
+  font-size: 0.76rem;
+  color: var(--text-muted);
+}
+
+.login-install-help summary {
+  cursor: pointer;
+  color: var(--text-muted);
+  user-select: none;
+}
+
+.login-install-help summary:hover {
+  color: var(--text);
+}
+
+.login-install-help ul {
+  margin: 0.5rem 0 0;
+  padding-left: 1.15rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  line-height: 1.48;
+}
+
+@media (max-width: 640px) {
+  .login-install-steps {
+    grid-template-columns: 1fr;
+  }
+
+  .login-install-card {
+    align-items: flex-start;
+  }
 }
 
 .login-wallet-list {
@@ -258,7 +652,7 @@
 }
 
 .login-form-divider {
-  margin: 1.5rem 0 0.75rem;
+  margin: 1rem 0 0.5rem;
   text-align: center;
   font-size: 0.7rem;
   letter-spacing: 0.1em;
@@ -266,13 +660,13 @@
 }
 
 .login-form-note {
-  margin: 0 0 1.25rem;
-  line-height: 1.5;
+  margin: 0 0 0.65rem;
+  line-height: 1.48;
 }
 
 .login-form-legal {
-  margin: 0 0 1.5rem;
-  line-height: 1.5;
+  margin: 0 0 0.9rem;
+  line-height: 1.48;
 }
 
 .login-link {
@@ -282,6 +676,13 @@
 
 .login-link:hover {
   text-decoration: underline;
+}
+
+.login-skip-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem 1.25rem;
 }
 
 .login-skip {
