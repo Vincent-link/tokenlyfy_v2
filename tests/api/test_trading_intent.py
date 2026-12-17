@@ -209,6 +209,7 @@ def test_build_intent_llm_prefers_qwen(monkeypatch):
     monkeypatch.delenv("INTENT_LLM_API_KEY", raising=False)
     monkeypatch.delenv("INTENT_LLM_MODEL_ID", raising=False)
     monkeypatch.delenv("INTENT_LLM_BASE_URL", raising=False)
+    monkeypatch.delenv("LLM_BASE_URL", raising=False)
     monkeypatch.setenv("LLM_API_KEY", "sk-deepseek-should-not-use-for-intent")
     monkeypatch.setenv("LLM_MODEL_ID", "deepseek-v4-flash")
     monkeypatch.setattr("hello_agents.core.llm.HelloAgentsLLM", _FakeLLM)
@@ -274,6 +275,7 @@ def test_create_assistant_routing(monkeypatch):
             self.model = kwargs.get("model") or (args[0] if args else None)
             self.temperature = kwargs.get("temperature")
 
+    monkeypatch.delenv("LLM_FAST_MODEL_ID", raising=False)
     monkeypatch.setenv("LLM_MODEL_ID", "fast-model")
     monkeypatch.setenv("LLM_REASONING_MODEL_ID", "reason-model")
     monkeypatch.setenv("LLM_API_KEY", "test-key")

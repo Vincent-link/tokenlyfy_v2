@@ -22,7 +22,7 @@ from hello_agents.api.trading_storage import TradingStorage
 from hello_agents.core.llm import NoaLLMClient
 from hello_agents.infrastructure import http_client as http_client_module
 from hello_agents.observability.metrics import METRICS, MetricsRegistry
-from hello_agents.solana_trading.api import _snake_swap_body
+from hello_agents.api.routers.solana_trading import _snake_swap_body
 from hello_agents.solana_trading.jupiter import JupiterClient
 from hello_agents.solana_trading.models import SwapOrderRequest
 from hello_agents.solana_trading.semantic_validation import supported_dex_labels

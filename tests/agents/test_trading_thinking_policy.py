@@ -87,3 +87,50 @@ def test_explicit_caller_extra_body_is_not_overwritten():
     agent = TradingAgent(qwen, enable_thinking=False, engine=engine)
     agent.run([{"role": "user", "content": "hi"}], extra_body={"custom": 1})
     assert engine.calls[0]["kwargs"]["extra_body"] == {"custom": 1}
+
+
+def test_gemini_thinking_effort_mapping():
+    gemini_llm = SimpleNamespace(
+        provider="custom",
+        model="gemini-3.8-flash",
+        base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
+    )
+    assert _provider_thinking_kwargs(gemini_llm, enable_thinking=False) == {
+        "reasoning_effort": "low"
+    }
+    assert _provider_thinking_kwargs(gemini_llm, enable_thinking=True) == {
+        "reasoning_effort": "high"
+    }
+
+    engine = _CapturingEngine()
+    agent = TradingAgent(gemini_llm, enable_thinking=False, engine=engine)
+    agent.run([{"role": "user", "content": "hi"}])
+    assert engine.calls[0]["kwargs"]["reasoning_effort"] == "low"
+
+    agent.run([{"role": "user", "content": "hi"}], reasoning_effort="medium")
+    assert engine.calls[1]["kwargs"]["reasoning_effort"] == "medium"
+
+
+@pytest.mark.parametrize(
+    ("model", "enable", "expected"),
+    [
+        ("gemini-2.5-flash", False, "none"),
+        ("gemini-2.5-flash", True, "high"),
+        ("gemini-3.5-flash-lite", False, "minimal"),
+        ("gemini-3.6-flash", False, "minimal"),
+        ("gemini-3.8-flash", False, "low"),
+        ("gemini-4-hydrogen", False, "low"),
+        ("gemini-4-neon", False, "low"),
+        ("models/gemini-4-carbon", False, "low"),
+        ("models/gemini-4-carbon", True, "high"),
+    ],
+)
+def test_gemini_model_family_reasoning_effort_mapping(model, enable, expected):
+    llm = SimpleNamespace(
+        provider="gemini",
+        model=model,
+        base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
+    )
+    assert _provider_thinking_kwargs(llm, enable_thinking=enable) == {
+        "reasoning_effort": expected
+    }

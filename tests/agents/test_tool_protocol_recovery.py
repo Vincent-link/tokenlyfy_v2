@@ -467,3 +467,34 @@ def test_cancellation_after_protocol_marker_never_releases_or_repairs_it(method,
     result, streamed = invoke(agent, method, cancel_check=cancelled.is_set)
     assert result == streamed == ""
     assert len(llm.calls) == 1 and not executed and not agent.last_tool_results
+
+
+def _assert_valid_turn_structure(messages):
+    for index, msg in enumerate(messages):
+        if msg.get("role") == "assistant" and not msg.get("tool_calls"):
+            assert str(msg.get("content") or "").strip(), f"empty assistant turn at {index}"
+        if index > 0:
+            assert not (
+                messages[index - 1].get("role") == "user" and msg.get("role") == "user"
+            ), f"consecutive user turns at {index - 1}->{index}"
+
+
+@pytest.mark.parametrize("method", ["run", "run_stream"])
+def test_repair_turns_never_emit_empty_assistant_or_consecutive_users(method):
+    # Blank reply immediately after user message merges correction into user turn.
+    agent, llm, _ = build([response(""), response("最终核实结果。")], required=False)
+    assert invoke(agent, method)[0] == "最终核实结果。"
+    _assert_valid_turn_structure(llm.calls[1][0])
+
+    # Invalid tool call immediately after user message avoids consecutive user turns.
+    agent2, llm2, _ = build([response(calls=[call(name="")]), response("无法执行。")], required=False)
+    assert invoke(agent2, method)[0] == "无法执行。"
+    _assert_valid_turn_structure(llm2.calls[1][0])
+
+    # Blank final reply after a tool message inserts a non-empty assistant turn before correction.
+    agent3, llm3, _ = build(
+        [response("", calls=[call()]), response(""), response("已核对工具结果。")],
+        required=False,
+    )
+    assert invoke(agent3, method)[0] == "已核对工具结果。"
+    _assert_valid_turn_structure(llm3.calls[2][0])

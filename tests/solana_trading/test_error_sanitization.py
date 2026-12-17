@@ -6,7 +6,7 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 
 from hello_agents.api.trading_storage import TradingStorage
-from hello_agents.solana_trading.api import _error, build_solana_trading_router
+from hello_agents.api.routers.solana_trading import _error, build_solana_trading_router
 from hello_agents.solana_trading.errors import TradingPolicyError, jupiter_order_error
 from hello_agents.solana_trading.jupiter import JupiterError
 from hello_agents.solana_trading.service import SolanaTradingService

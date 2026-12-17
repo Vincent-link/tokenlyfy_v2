@@ -137,7 +137,7 @@ test('transaction implementation verifies program, authority, expiry and wallet 
   );
   assert.match(componentSource, /当前钱包账户与登录账户不一致/);
   assert.match(componentSource, /Noa 不持有私钥/);
-  assert.match(portfolioSource, /<th>操作<\/th>/);
+  assert.match(portfolioSource, /<th>(?:操作|\{pick\('操作',\s*'Action'\)\})<\/th>/);
   assert.match(portfolioSource, /StakePositionAction/);
   assert.match(portfolioSource, /VITE_NATIVE_STAKE_ACTIONS_ENABLED/);
   assert.match(portfolioSource, /管理功能内测中/);

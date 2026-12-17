@@ -349,3 +349,58 @@ def test_ranking_uses_configured_flash_and_structured_json(monkeypatch):
     )
     assert result["source"] == "llm"
     assert result["prompts"][0]["id"] == "wallet_gas_reserve"
+
+
+def test_gemini_recommended_prompts_json_schema_closes_client_and_async(monkeypatch):
+    import asyncio
+    from hello_agents.trading import config
+
+    state = {"closed": 0, "aclosed": 0, "calls": []}
+
+    class GeminiFlash:
+        base_url = "https://generativelanguage.googleapis.com/v1beta/openai/"
+        model = "gemini-3.5-flash-lite"
+        last_finish_reason = "stop"
+
+        def invoke(self, messages, **kwargs):
+            state["calls"].append(("sync", kwargs))
+            return '```json\n{"ranked_ids": ["wallet_gas_reserve"], "answered_ids": []}\n```'
+
+        async def ainvoke(self, messages, **kwargs):
+            state["calls"].append(("async", kwargs))
+            return '{"ranked_ids": ["wallet_gas_reserve"], "answered_ids": []}'
+
+        def close(self):
+            state["closed"] += 1
+
+        async def aclose(self):
+            state["aclosed"] += 1
+
+    fake = GeminiFlash()
+    monkeypatch.delenv("RECOMMENDED_PROMPTS_MODEL_ID", raising=False)
+    monkeypatch.setattr(config, "build_intent_llm", lambda **_k: fake)
+
+    sync_out = generate_personalized_recommendations(
+        connected=True, balance_summary="", wallet_tokens_snapshot=TOKEN_SNAPSHOT,
+    )
+    assert sync_out["source"] == "llm"
+    assert sync_out["prompts"][0]["id"] == "wallet_gas_reserve"
+    assert state["closed"] == 1
+    sync_kwargs = state["calls"][0][1]
+    assert sync_kwargs["response_format"]["type"] == "json_schema"
+    assert sync_kwargs["reasoning_effort"] == "minimal"
+    assert "temperature" not in sync_kwargs
+
+    async_out = asyncio.run(
+        prompt_module.agenerate_personalized_recommendations(
+            connected=True, balance_summary="", wallet_tokens_snapshot=TOKEN_SNAPSHOT,
+        )
+    )
+    assert async_out["source"] == "llm"
+    assert state["aclosed"] == 1
+
+    fake.last_finish_reason = "length"
+    truncated = generate_personalized_recommendations(
+        connected=True, balance_summary="", wallet_tokens_snapshot=TOKEN_SNAPSHOT,
+    )
+    assert truncated["source"] == "rules"

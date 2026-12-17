@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
-import { getDiscoveryQuoteAction } from '../src/lib/discoveryQuote.ts';
+import {
+  getDiscoveryCompareAction,
+  getDiscoveryQuoteAction,
+} from '../src/lib/discoveryQuote.ts';
 import { normalizeChatAssets } from '../src/lib/chatAssets.ts';
 
 const solMint = 'So11111111111111111111111111111111111111112';
@@ -29,4 +32,34 @@ for (const action of [sol, jup, pump]) {
   assert.ok(!action.draftMessage.includes(action.selected_assets[0].mint));
 }
 
-console.log('discoveryQuote: explicit buy drafts preserve mints and leave payment asset and amount to the user');
+const compareZh = getDiscoveryCompareAction(
+  { symbol: 'sol', mint: solMint },
+  { symbol: 'jup', mint: jupMint },
+  'zh',
+);
+assert.equal(compareZh?.label, '对比 SOL vs JUP');
+assert.match(compareZh?.draftMessage ?? '', /对比 SOL 和 JUP/);
+assert.deepEqual(compareZh?.selected_assets, [
+  { chain: 'solana', symbol: 'SOL', mint: solMint },
+  { chain: 'solana', symbol: 'JUP', mint: jupMint },
+]);
+
+const compareEn = getDiscoveryCompareAction(
+  { symbol: 'SOL', mint: solMint },
+  { symbol: 'BONK', mint: 'DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263' },
+  'en',
+);
+assert.equal(compareEn?.label, 'Compare SOL vs BONK');
+assert.match(compareEn?.draftMessage ?? '', /Compare SOL and BONK/);
+
+// Reject duplicate mint or invalid mint.
+assert.equal(
+  getDiscoveryCompareAction({ symbol: 'SOL', mint: solMint }, { symbol: 'SOL', mint: solMint }, 'zh'),
+  null,
+);
+assert.equal(
+  getDiscoveryCompareAction({ symbol: 'SOL', mint: solMint }, { symbol: 'BAD', mint: 'invalid-mint' }, 'en'),
+  null,
+);
+
+console.log('discoveryQuote: buy & compare drafts preserve mints cleanly');

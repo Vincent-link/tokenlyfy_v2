@@ -193,3 +193,81 @@ def test_http_and_threadpool_limits_are_configurable_and_bounded(monkeypatch) ->
     assert configured_threadpool_workers() == 256
     monkeypatch.setenv("API_THREADPOOL_WORKERS", "invalid")
     assert configured_threadpool_workers() == 32
+
+
+def test_compose_forwards_gemini_keys_fast_model_and_context_windows() -> None:
+    compose = (REPOSITORY_ROOT / "compose.yaml").read_text(encoding="utf-8")
+    api_block = _service_block(compose, "api")
+    for env_name in (
+        "GEMINI_API_KEY:",
+        "GOOGLE_API_KEY:",
+        "LLM_FAST_MODEL_ID:",
+        "TRADING_CONTEXT_WINDOW:",
+        "TRADING_GEMINI_CONTEXT_WINDOW:",
+    ):
+        assert env_name in api_block
+
+
+def test_compose_avoids_cross_vendor_model_defaults_and_fixes_demo_audit_envs(monkeypatch) -> None:
+    compose = (REPOSITORY_ROOT / "compose.yaml").read_text(encoding="utf-8")
+    api_block = _service_block(compose, "api")
+    worker_block = _service_block(compose, "worker")
+
+    assert "LLM_REASONING_MODEL_ID: ${LLM_REASONING_MODEL_ID:-}" in api_block
+    assert "INTENT_LLM_MODEL_ID: ${INTENT_LLM_MODEL_ID:-}" in api_block
+    assert "FOLLOW_UP_LLM_MODEL_ID: ${FOLLOW_UP_LLM_MODEL_ID:-}" in api_block
+    assert "SOLANA_ORDER_TTL_SECONDS:" in worker_block
+    assert "WORKER_HEARTBEAT_PATH:" in worker_block
+
+    for var in (
+        "LLM_REASONING_MODEL_ID",
+        "INTENT_LLM_MODEL_ID",
+        "FOLLOW_UP_LLM_MODEL_ID",
+        "INTENT_LLM_BASE_URL",
+        "INTENT_LLM_API_KEY",
+        "FOLLOW_UP_LLM_BASE_URL",
+        "FOLLOW_UP_LLM_API_KEY",
+        "LLM_API_KEY",
+    ):
+        monkeypatch.setenv(var, "")
+    monkeypatch.setenv("LLM_BASE_URL", "https://generativelanguage.googleapis.com/v1beta/openai/")
+    monkeypatch.setenv("GEMINI_API_KEY", "AQ.Ab8_synthetic_gemini_key_12345")
+    monkeypatch.setenv("LLM_MODEL_ID", "gemini-3.8-flash")
+    monkeypatch.setenv("FOLLOW_UP_LLM_ENABLED", "1")
+
+    from hello_agents.api import follow_up_suggestions
+    from hello_agents.trading import config as trading_config
+
+    assert trading_config.get_intent_llm_model_id() == "gemini-3.5-flash-lite"
+    assert trading_config.get_reasoning_model_id() == "gemini-3.8-flash"
+    selector_cfg = follow_up_suggestions._selector_config()
+    assert selector_cfg is not None
+    assert selector_cfg["model"] == "gemini-3.5-flash-lite"
+
+    hackathon_df = (REPOSITORY_ROOT / "deploy/hackathon.Dockerfile").read_text(encoding="utf-8")
+    render_yaml = (REPOSITORY_ROOT / "render.yaml").read_text(encoding="utf-8")
+    assert 'VITE_ENABLE_EXECUTION_AUDIT="1"' in hackathon_df
+    assert "EXECUTION_AUDIT_ENABLED=1" in hackathon_df
+    assert "EXECUTION_AUDIT_ENABLED" in render_yaml
+
+
+def test_compose_isolates_redis_locks_and_configures_multiworker_postgres_budget() -> None:
+    compose = (REPOSITORY_ROOT / "compose.yaml").read_text(encoding="utf-8")
+    compose_pg = (REPOSITORY_ROOT / "compose.postgres.yaml").read_text(encoding="utf-8")
+
+    locks_block = _service_block(compose, "redis-locks")
+    assert "--maxmemory-policy\n      - noeviction" in locks_block
+    assert "read_only: true" in locks_block
+    assert "no-new-privileges:true" in locks_block
+    assert "cap_drop:\n      - ALL" in locks_block
+
+    api_block = _service_block(compose, "api")
+    assert "CHAT_TURN_REDIS_URL: ${CHAT_TURN_REDIS_URL:-redis://redis-locks:6379/0}" in api_block
+    assert "redis-locks:" in api_block
+
+    pg_api_block = _service_block(compose_pg, "api")
+    pg_worker_block = _service_block(compose_pg, "worker")
+    assert "PG_POOL_MAX_SIZE: ${PG_POOL_MAX_SIZE:-12}" in pg_api_block
+    assert "PROMETHEUS_MULTIPROC_DIR: ${PROMETHEUS_MULTIPROC_DIR:-/tmp/noa-metrics}" in pg_api_block
+    assert "redis-locks:" in pg_api_block
+    assert "PG_POOL_MAX_SIZE: ${WORKER_PG_POOL_MAX_SIZE:-6}" in pg_worker_block

@@ -183,3 +183,93 @@ def test_context_budget_selects_tail_and_persists_summary(tmp_path):
     assert summary is not None
     assert summary["summarized_through_message_id"] > 0
     assert summary["state"]["constraints"]
+
+
+def test_recall_throttles_touch_memories_and_skips_redundant_writes(tmp_path):
+    from datetime import datetime, timedelta, timezone
+    from sqlalchemy import update
+    from hello_agents.infrastructure.tables import user_memories
+
+    storage = _storage(tmp_path)
+    service = MemoryService(storage)
+    owner = "addr_sol_WalletThrottle"
+    service.handle_command(owner, "记住我的风险偏好是保守")
+    mem_id = storage.list_memories(owner)[0]["id"]
+    assert storage.get_memory(owner, mem_id)["last_used_at"] is None
+
+    service.recall(owner, "SOL", token_budget=2_000)
+    first_touched = storage.get_memory(owner, mem_id)["last_used_at"]
+    assert first_touched is not None
+
+    with storage.connect() as conn:
+        changes_before = conn.total_changes
+
+    service.recall(owner, "SOL", token_budget=2_000)
+    storage.touch_memories(owner, [mem_id], min_interval_seconds=300)
+
+    with storage.connect() as conn:
+        assert conn.total_changes == changes_before
+    assert storage.get_memory(owner, mem_id)["last_used_at"] == first_touched
+
+    stale_ts = (datetime.now(timezone.utc) - timedelta(minutes=10)).isoformat()
+    with storage.connect() as conn:
+        conn.execute(
+            update(user_memories)
+            .where(user_memories.c.id == mem_id)
+            .values(last_used_at=stale_ts)
+        )
+        conn.commit()
+
+    service.recall(owner, "SOL", token_budget=2_000)
+    refreshed_ts = storage.get_memory(owner, mem_id)["last_used_at"]
+    assert refreshed_ts is not None and refreshed_ts > stale_ts
+
+
+def test_english_memory_commands_extraction_and_negative_guards(tmp_path):
+    storage = _storage(tmp_path)
+    service = MemoryService(storage)
+    owner = "addr_sol_WalletEn"
+
+    assert service.handle_command(owner, "Don't forget to check SOL fees") == {"handled": False}
+    assert service.handle_command(owner, "Do you remember my last swap?") == {"handled": False}
+
+    remembered = service.handle_command(
+        owner,
+        "Please remember my risk tolerance is conservative, max single trade 50 USDC, "
+        "liquidity at least 1M USD, listed at least 30 days, avoid BONK, watch JUP",
+        locale="en",
+    )
+    assert remembered["handled"] is True
+    assert remembered["memory_update"]["action"] == "stored"
+    assert remembered["reply"].startswith("Remembered:\n\n")
+    items = remembered["memory_update"]["items"]
+    by_key = {item["memory_key"]: item for item in items}
+    assert {
+        "risk_preference",
+        "max_trade_amount",
+        "minimum_liquidity_usd",
+        "minimum_listing_age_days",
+        "excluded_asset:BONK",
+        "watchlist:JUP",
+    } <= set(by_key)
+    assert by_key["risk_preference"]["structured_value"] == {"value": "保守"}
+    assert by_key["risk_preference"]["content"] == "Risk preference: conservative"
+    assert by_key["max_trade_amount"]["content"] == "Max single trade: 50 USDC"
+    assert by_key["minimum_liquidity_usd"]["content"] == "Minimum liquidity: $1,000,000"
+    assert by_key["minimum_listing_age_days"]["content"] == "Exclude tokens listed fewer than 30 days"
+
+    shown = service.handle_command(owner, "What do you remember about me?", locale="en")
+    assert shown["handled"] is True
+    assert shown["memory_update"]["action"] == "listed"
+    assert shown["reply"].startswith("Here is what I currently remember:")
+
+    forgotten = service.handle_command(owner, "Forget BONK", locale="en")
+    assert forgotten["handled"] is True
+    assert forgotten["memory_update"]["action"] == "forgotten"
+    assert forgotten["memory_update"]["count"] >= 1
+
+    cleared = service.handle_command(owner, "Clear all my memories", locale="en")
+    assert cleared["handled"] is True
+    assert cleared["memory_update"]["action"] == "cleared"
+    assert storage.list_memories(owner) == []
+

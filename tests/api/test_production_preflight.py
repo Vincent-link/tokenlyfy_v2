@@ -208,12 +208,16 @@ def test_master_kill_switch_rejects_enabled_execution_stages() -> None:
         "SOLANA_TRADE_PIPELINE_V2",
         "SOLANA_PREPARE_ENABLED",
         "SOLANA_SUBMIT_ENABLED",
-        "SOLANA_RECONCILE_ENABLED",
     ):
         config = _safe_config()
         config[flag] = "1"
         errors, _ = validate(config, "controlled-beta", semantic_validation_available=True)
         assert any("阶段开关" in error and flag in error for error in errors)
+
+    ro_reconcile = _safe_config()
+    ro_reconcile["SOLANA_RECONCILE_ENABLED"] = "1"
+    errors, _ = validate(ro_reconcile, "controlled-beta", semantic_validation_available=True)
+    assert errors == []
 
 
 def test_submit_is_blocked_without_semantic_validation_in_every_profile() -> None:
@@ -227,3 +231,56 @@ def test_submit_is_blocked_without_semantic_validation_in_every_profile() -> Non
     )
     errors, _ = validate(config, "controlled-beta", semantic_validation_available=False)
     assert errors == ["交易提交暂不可用：独立交易指令语义校验尚未完成"]
+
+
+def test_preflight_accepts_gemini_and_google_api_keys() -> None:
+    for env_name in ("GEMINI_API_KEY", "GOOGLE_API_KEY"):
+        config = _safe_config()
+        config.pop("LLM_API_KEY")
+        config["LLM_BASE_URL"] = "https://generativelanguage.googleapis.com/v1beta/openai/"
+        config[env_name] = "AQ.Ab8_synthetic_gemini_key_value_123456"
+        errors, warnings = validate(config, "controlled-beta")
+        assert errors == []
+        assert warnings == []
+
+
+def test_preflight_rejects_mismatched_provider_key_for_gemini_url() -> None:
+    config = _safe_config()
+    config.pop("LLM_API_KEY")
+    config["LLM_BASE_URL"] = "https://generativelanguage.googleapis.com/v1beta/openai/"
+    config["DEEPSEEK_API_KEY"] = "sk-deepseek-key-not-gemini-123456"
+
+    errors, _ = validate(config, "controlled-beta")
+    assert any("GEMINI_API_KEY" in error and "Google Gemini" in error for error in errors)
+
+
+def test_preflight_validates_postgres_pool_budget_and_turn_redis_url() -> None:
+    within_budget = _safe_config()
+    within_budget.update(
+        {
+            "DATABASE_URL": "postgresql://noa:secret@postgres:5432/noa",
+            "UVICORN_WORKERS": "4",
+            "PG_POOL_MAX_SIZE": "12",
+            "WORKER_PG_POOL_MAX_SIZE": "6",
+            "CHAT_TURN_REDIS_URL": "redis://redis-locks:6379/0",
+        }
+    )
+    errors, warnings = validate(within_budget, "controlled-beta")
+    assert errors == []
+    assert warnings == []
+
+    over_budget = dict(within_budget)
+    over_budget["UVICORN_WORKERS"] = "6"
+    over_budget["PG_POOL_MAX_SIZE"] = "16"
+    over_errors, _ = validate(over_budget, "controlled-beta")
+    assert any("PostgreSQL 连接池总配额超限" in err for err in over_errors)
+
+    bad_int = dict(within_budget)
+    bad_int["PG_POOL_MAX_SIZE"] = "not-a-number"
+    bad_int_errors, _ = validate(bad_int, "controlled-beta")
+    assert any("PG_POOL_MAX_SIZE 必须是正整数" in err for err in bad_int_errors)
+
+    bad_turn_redis = dict(within_budget)
+    bad_turn_redis["CHAT_TURN_REDIS_URL"] = "http://redis-locks:6379/0"
+    bad_redis_errors, _ = validate(bad_turn_redis, "controlled-beta")
+    assert any("CHAT_TURN_REDIS_URL" in err for err in bad_redis_errors)

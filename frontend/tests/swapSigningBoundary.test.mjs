@@ -13,7 +13,13 @@ class Transaction {
   serialize() { return new Uint8Array([1, 2, 3]); }
   static deserialize() { return new Transaction(); }
 }
-class ApiError extends Error {}
+class ApiError extends Error {
+  constructor(status, payload = {}) {
+    super(payload.error || `HTTP ${status}`);
+    this.status = status;
+    this.code = payload.code;
+  }
+}
 async function isolatedSwap(client = {}) {
   const source = await readFile(new URL('../src/api/swap.ts', import.meta.url), 'utf8');
   const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 } }).outputText;
@@ -113,4 +119,29 @@ test('server-proven expiry ends recovery without being reported as a chain failu
     apiGet: async () => ({ ok: true, intent: { requestId: 'order-1', state: 'expired' } }),
   });
   await assert.rejects(api.sign(prepared(), wallet(async () => new Transaction())), (error) => error instanceof recovery.SwapOrderExpiredError);
+});
+
+test('deterministic pre-submit ApiError rethrows immediately without entering reconciliation', async () => {
+  let getCalls = 0;
+  const api = await isolatedSwap({
+    apiPost: async () => { throw new ApiError(400, { code: 'TRANSACTION_POLICY_REJECTED', error: 'policy rejected' }); },
+    apiGet: async () => { getCalls += 1; return { ok: true, intent: { requestId: 'order-1', state: 'unknown' } }; },
+  });
+  await assert.rejects(api.sign(prepared(), wallet(async () => new Transaction())), (error) => {
+    assert.ok(error instanceof ApiError);
+    assert.equal(error.code, 'TRANSACTION_POLICY_REJECTED');
+    return true;
+  });
+  assert.equal(getCalls, 0);
+
+  const apiHalted = await isolatedSwap({
+    apiPost: async () => { throw new ApiError(503, { code: 'SUBMIT_DISABLED', error: 'submit disabled' }); },
+    apiGet: async () => { getCalls += 1; return { ok: true, intent: { requestId: 'order-1', state: 'unknown' } }; },
+  });
+  await assert.rejects(apiHalted.sign(prepared(), wallet(async () => new Transaction())), (error) => {
+    assert.ok(error instanceof ApiError);
+    assert.equal(error.code, 'SUBMIT_DISABLED');
+    return true;
+  });
+  assert.equal(getCalls, 0);
 });

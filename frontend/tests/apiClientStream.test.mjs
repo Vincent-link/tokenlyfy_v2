@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { setLocale } from '../src/i18n/index.ts';
 import {
   ApiRequestAbortedError,
   apiGet,
@@ -183,6 +184,32 @@ test('apiGet short-circuits already-aborted signals and normalizes string abort 
     assert.equal(fetchCalls, 1);
     assert.ok(seenSignalReason instanceof ApiRequestAbortedError);
   } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('apiGet sends Accept-Language from active locale, preserves caller override, and localizes abort messages', async () => {
+  const originalFetch = globalThis.fetch;
+  const seenHeaders = [];
+  globalThis.fetch = async (_url, init) => {
+    seenHeaders.push(init.headers);
+    return new Response(JSON.stringify({ ok: true }), { status: 200 });
+  };
+  try {
+    setLocale('zh');
+    await apiGet('/health');
+    assert.equal(seenHeaders[0]['Accept-Language'], 'zh');
+    assert.equal(new ApiRequestAbortedError('manual').message, '请求已取消');
+
+    setLocale('en');
+    await apiGet('/health');
+    assert.equal(seenHeaders[1]['Accept-Language'], 'en');
+    assert.equal(new ApiRequestAbortedError('manual').message, 'Request cancelled');
+
+    await apiGet('/health', undefined, { 'Accept-Language': 'zh-TW' });
+    assert.equal(seenHeaders[2]['Accept-Language'], 'zh-TW');
+  } finally {
+    setLocale('zh');
     globalThis.fetch = originalFetch;
   }
 });

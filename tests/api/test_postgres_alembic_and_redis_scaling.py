@@ -9,16 +9,33 @@ import shutil
 import socket
 import subprocess
 import time
+from typing import Any
 
 from alembic import command as alembic_command
 from alembic.config import Config as AlembicConfig
 import pytest
+from sqlalchemy import create_engine, insert, inspect, select, text
+from sqlalchemy.schema import CreateTable
 
 from hello_agents.api.chat_runtime import RedisSessionTurnRegistry, SessionTurnRegistry
 from hello_agents.api.rate_limit import RedisSlidingWindowRateLimiter, allow_rate_limit
 from hello_agents.api.trading_storage import TradingStorage
 from hello_agents.api.wallet_auth import WalletAuthStore
-from hello_agents.infrastructure.postgres import translate_sql_for_postgres
+import hello_agents.infrastructure.postgres as postgres_mod
+from hello_agents.infrastructure.database import (
+    acquire_write_lock,
+    compile_statement,
+    dialect_insert,
+    ensure_tables,
+    table_columns,
+    table_exists,
+)
+from hello_agents.infrastructure.tables import (
+    AUTH_TABLES,
+    chat_messages,
+    chat_sessions,
+    metadata as schema_metadata,
+)
 from hello_agents.solana_trading.storage import TradeIntentStore
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -30,27 +47,235 @@ def _free_port() -> int:
         return int(sock.getsockname()[1])
 
 
-def test_sql_translator_for_postgres():
-    sql, cap = translate_sql_for_postgres("BEGIN IMMEDIATE")
-    assert sql is None and cap is False
-
-    sql, cap = translate_sql_for_postgres(
-        "INSERT INTO chat_messages (session_id, role, content, created_at) VALUES (?, ?, ?, ?)",
-        has_params=True,
+def test_sqlalchemy_core_tables_and_dialect_compilation(tmp_path, monkeypatch):
+    assert not hasattr(postgres_mod, "translate_sql_for_postgres")
+    pg_source = (REPO_ROOT / "hello_agents" / "infrastructure" / "postgres.py").read_text(
+        encoding="utf-8"
     )
-    assert sql is not None and "%s" in sql and sql.endswith("RETURNING id") and cap is True
+    assert "translate_sql_for_postgres" not in pg_source
+    assert "import re" not in pg_source
 
-    sql, cap = translate_sql_for_postgres(
-        "INSERT OR IGNORE INTO chat_sessions (session_id, user_id) VALUES (?, ?)",
-        has_params=True,
-    )
-    assert sql is not None and "ON CONFLICT DO NOTHING" in sql and cap is False
+    # All persistence modules must be free of legacy SQLite-specific idioms.
+    scan_targets = [
+        REPO_ROOT / "hello_agents" / "infrastructure" / "schema.py",
+        REPO_ROOT / "hello_agents" / "api" / "wallet_auth.py",
+        REPO_ROOT / "hello_agents" / "solana_trading" / "storage.py",
+        *(REPO_ROOT / "hello_agents" / "infrastructure" / "repositories").glob("*.py"),
+    ]
+    forbidden = ("PRAGMA table_info", "INSERT OR IGNORE", "INSERT OR REPLACE", "sqlite_master", "lastrowid")
+    for path in scan_targets:
+        content = path.read_text(encoding="utf-8")
+        for token in forbidden:
+            assert token not in content, f"{token!r} still present in {path}"
 
-    sql, cap = translate_sql_for_postgres(
-        "SELECT * FROM t WHERE note = 'why?' AND id = ?",
-        has_params=True,
+    # Verify canonical MetaData table and column sets match Alembic head on SQLite.
+    db_file = tmp_path / "alembic_core_check.db"
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.setenv("USER_PROFILE_DB_PATH", str(db_file))
+    cfg = AlembicConfig(str(REPO_ROOT / "alembic.ini"))
+    cfg.set_main_option("script_location", str(REPO_ROOT / "migrations"))
+    alembic_command.upgrade(cfg, "head")
+
+    engine = create_engine(f"sqlite:///{db_file}")
+    try:
+        inspector = inspect(engine)
+        alembic_tables = {
+            name
+            for name in inspector.get_table_names()
+            if name != "alembic_version" and not name.startswith("user_memories_fts")
+        }
+        assert set(schema_metadata.tables) == alembic_tables
+        for table_name, table in schema_metadata.tables.items():
+            reflected_cols = {col["name"] for col in inspector.get_columns(table_name)}
+            assert set(table.columns.keys()) == reflected_cols, (
+                f"Column drift in {table_name}"
+            )
+    finally:
+        engine.dispose()
+
+    # Verify explicit PostgreSQL vs SQLite compilation.
+    from hello_agents.infrastructure.database import _PG_DIALECT, _SQLITE_DIALECT
+
+    pg_ddl = str(CreateTable(chat_messages, if_not_exists=True).compile(dialect=_PG_DIALECT))
+    sqlite_ddl = str(CreateTable(chat_messages, if_not_exists=True).compile(dialect=_SQLITE_DIALECT))
+    assert "BIGSERIAL" in pg_ddl
+    assert "AUTOINCREMENT" in sqlite_ddl
+
+    pg_upsert, pg_upsert_params = compile_statement(
+        dialect_insert("postgresql", chat_sessions)
+        .values(
+            session_id="s1",
+            user_id="u1",
+            title="t",
+            created_at="2026-01-01",
+            updated_at="2026-01-01",
+        )
+        .on_conflict_do_nothing(),
+        "postgresql",
     )
-    assert sql == "SELECT * FROM t WHERE note = 'why?' AND id = %s"
+    assert "ON CONFLICT DO NOTHING" in pg_upsert
+    assert "%(session_id)s" in pg_upsert and pg_upsert_params["session_id"] == "s1"
+
+    sqlite_upsert, sqlite_upsert_params = compile_statement(
+        dialect_insert("sqlite", chat_sessions)
+        .values(
+            session_id="s1",
+            user_id="u1",
+            title="t",
+            created_at="2026-01-01",
+            updated_at="2026-01-01",
+        )
+        .on_conflict_do_nothing(),
+        "sqlite",
+    )
+    assert "ON CONFLICT DO NOTHING" in sqlite_upsert
+    assert sqlite_upsert_params[0] == "s1"
+
+    ret_pg, _ = compile_statement(
+        insert(chat_messages)
+        .values(session_id="s1", role="user", content="why?", created_at="2026-01-01")
+        .returning(chat_messages.c.id),
+        "postgresql",
+    )
+    assert "RETURNING chat_messages.id" in ret_pg
+    assert "?" not in ret_pg
+
+    sel_pg, sel_pg_params = compile_statement(
+        select(chat_sessions).where(chat_sessions.c.title == "why?"),
+        "postgresql",
+    )
+    assert "%(title_1)s" in sel_pg and sel_pg_params["title_1"] == "why?"
+
+    sel_sqlite, sel_sqlite_params = compile_statement(
+        select(chat_sessions).where(chat_sessions.c.title == "why?"),
+        "sqlite",
+    )
+    assert "?" in sel_sqlite and sel_sqlite_params == ("why?",)
+
+    in_stmt = select(chat_sessions.c.session_id).where(
+        chat_sessions.c.session_id.in_(["a", "b"])
+    )
+    in_sqlite, in_sqlite_params = compile_statement(in_stmt, "sqlite")
+    assert "POSTCOMPILE" not in in_sqlite and in_sqlite_params == ("a", "b")
+    in_pg, in_pg_params = compile_statement(in_stmt, "postgresql")
+    assert "POSTCOMPILE" not in in_pg
+    assert set(in_pg_params.values()) == {"a", "b"}
+
+    empty_in_stmt = select(chat_sessions.c.session_id).where(
+        chat_sessions.c.session_id.in_([])
+    )
+    empty_sqlite, empty_sqlite_params = compile_statement(empty_in_stmt, "sqlite")
+    assert "POSTCOMPILE" not in empty_sqlite and empty_sqlite_params == ()
+    empty_pg, empty_pg_params = compile_statement(empty_in_stmt, "postgresql")
+    assert "POSTCOMPILE" not in empty_pg and empty_pg_params == {}
+
+
+def test_postgres_connection_proxy_executes_compiled_core_without_qmarks():
+    class _FakeDesc:
+        def __init__(self, name: str) -> None:
+            self.name = name
+
+    class _FakeCursor:
+        def __init__(self, log: list[tuple[str, Any]]) -> None:
+            self._log = log
+            self.description = [_FakeDesc("id")]
+            self.rowcount = 1
+            self._rows: list[tuple[Any, ...]] = []
+
+        def execute(self, sql: str, params: Any = None) -> None:
+            self._log.append((sql, params))
+            if "information_schema.columns" in sql:
+                self.description = [_FakeDesc("name")]
+                self._rows = [("token",), ("last_seen_at",)]
+            elif "information_schema.tables" in sql:
+                self.description = [_FakeDesc("?column?")]
+                self._rows = [(1,)]
+            elif "RETURNING" in sql:
+                self.description = [_FakeDesc("id")]
+                self._rows = [(42,)]
+            elif "SELECT %(x)s AS x" in sql:
+                self.description = [_FakeDesc("x")]
+                self._rows = [(1,)]
+            else:
+                self._rows = []
+
+        def executemany(self, sql: str, seq: Any) -> None:
+            self._log.append((sql, list(seq)))
+
+        def fetchone(self) -> Any:
+            if not self._rows:
+                return None
+            return postgres_mod._hybrid_row_factory(self)(self._rows[0])
+
+        def fetchall(self) -> list[Any]:
+            factory = postgres_mod._hybrid_row_factory(self)
+            return [factory(row) for row in self._rows]
+
+        def close(self) -> None:
+            pass
+
+    class _FakePsycopgConn:
+        def __init__(self) -> None:
+            self.executed: list[tuple[str, Any]] = []
+
+        def cursor(self, row_factory: Any = None) -> _FakeCursor:
+            return _FakeCursor(self.executed)
+
+        def commit(self) -> None:
+            pass
+
+        def rollback(self) -> None:
+            pass
+
+        def close(self) -> None:
+            pass
+
+    raw = _FakePsycopgConn()
+    proxy = postgres_mod._PostgresConnectionProxy(raw, owns_connection=False)
+
+    ensure_tables(proxy, AUTH_TABLES)
+    acquire_write_lock(proxy, "schema:init")
+    assert table_exists(proxy, "wallet_auth_sessions") is True
+    assert table_columns(proxy, "wallet_auth_sessions") == {"token", "last_seen_at"}
+    proxy.execute(
+        dialect_insert(proxy, chat_sessions)
+        .values(
+            session_id="s1",
+            user_id="u1",
+            title=None,
+            created_at="2026-01-01",
+            updated_at="2026-01-01",
+        )
+        .on_conflict_do_nothing()
+    )
+    msg_row = proxy.execute(
+        insert(chat_messages)
+        .values(
+            session_id="s1",
+            role="user",
+            content="hi",
+            meta=None,
+            created_at="2026-01-01",
+        )
+        .returning(chat_messages.c.id)
+    ).fetchone()
+    assert msg_row is not None and msg_row["id"] == 42
+
+    literal_row = proxy.execute(
+        text("SELECT :x AS x WHERE 'why?' = 'why?'"),
+        {"x": 1},
+    ).fetchone()
+    assert literal_row is not None and literal_row["x"] == 1
+
+    for sql_text, _params in raw.executed:
+        stripped = sql_text.replace("'why?'", "")
+        assert "?" not in stripped, f"Unexpected qmark in PG query: {sql_text}"
+    sql_joined = "\n".join(sql for sql, _ in raw.executed)
+    assert "pg_advisory_xact_lock" in sql_joined
+    assert "information_schema.tables" in sql_joined
+    assert "information_schema.columns" in sql_joined
+    assert "ON CONFLICT DO NOTHING" in sql_joined
+    assert "RETURNING chat_messages.id" in sql_joined
 
 
 def test_alembic_upgrade_and_downgrade_on_sqlite(tmp_path, monkeypatch):

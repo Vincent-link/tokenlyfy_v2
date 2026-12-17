@@ -25,10 +25,12 @@ function createBrowser() {
 }
 
 function createImports() {
+  const MarkdownStub = ({ children }) => ({ type: 'markdown', props: { children } });
   return {
+    './SafeMarkdown': { SafeMarkdown: MarkdownStub },
     'react-markdown': {
       __esModule: true,
-      default: ({ children }) => ({ type: 'markdown', props: { children } }),
+      default: MarkdownStub,
     },
     'remark-gfm': {
       __esModule: true,
@@ -281,5 +283,286 @@ test('DepositModal exposes aria-labelledby and closes on Escape key', async () =
   } finally {
     view.unmount();
     assert.equal(listeners.has('keydown'), false);
+  }
+});
+
+test('ChatPortfolioCard empty state exposes quick deposit, signed-address copy, and ZH/EN i18n without leaking on non-empty holdings', async () => {
+  const walletAddress = '9UWXtestSolanaWalletAddress111111111111111s6Jj';
+  const userId = `addr_sol_${walletAddress}`;
+  const copiedValues = [];
+  const clearedTimers = [];
+  let nextTimerId = 10;
+  let clipboardError = null;
+  let currentLocale = 'zh';
+  let portfolioResponse = {
+    ok: true,
+    user_id: userId,
+    sync_status: 'fresh',
+    connections: [{ chain_id: 'solana', address: 'UntrustedOtherAddress11111111111111111111111' }],
+    by_chain_tokens: { solana: [{ kind: 'native', symbol: 'SOL', amount_human: '0' }] },
+  };
+  let depositClicks = 0;
+
+  const browser = {
+    ...createBrowser(),
+    setTimeout: (_fn, _delay) => ++nextTimerId,
+    clearTimeout: (id) => clearedTimers.push(id),
+    navigator: {
+      clipboard: {
+        writeText: async (value) => {
+          if (clipboardError) throw clipboardError;
+          copiedValues.push(value);
+        },
+      },
+    },
+  };
+
+  const portfolioLocalModules = [
+    '../src/lib/chatAssets.ts',
+    '../src/lib/chatPortfolio.ts',
+    '../src/lib/portfolioSwapEntry.ts',
+    '../src/lib/nativeStakeFeature.ts',
+    '../src/components/portfolio/format.ts',
+  ].map((path) => new URL(path, import.meta.url));
+
+  const portfolioImports = {
+    '../api/client': {
+      ApiRequestAbortedError: class ApiRequestAbortedError extends Error {},
+    },
+    '../api/portfolio': {
+      getWalletPortfolio: async () => portfolioResponse,
+    },
+    '../context/TradingContext': {
+      useAuthContext: () => ({ userId, authReady: true }),
+      useRefreshSignals: () => ({ portfolioRefreshTick: 0 }),
+    },
+    '../i18n/I18nContext': {
+      useI18n: () => ({
+        locale: currentLocale,
+        isEn: currentLocale === 'en',
+        setLocale: () => {},
+        toggleLocale: () => {},
+        pick: (zh, en) => (currentLocale === 'en' ? en : zh),
+      }),
+    },
+    './TokenAvatar': { TokenAvatar: () => null },
+    './ChatPortfolioCard.module.css': { default: { sellButton: 'sellButton' } },
+  };
+
+  const view = await componentHarness(
+    new URL('../src/components/ChatPortfolioCard.tsx', import.meta.url),
+    'ChatPortfolioCard',
+    portfolioImports,
+    {
+      value: { owner_id: userId, chain: 'solana' },
+      isHistory: false,
+      onDetails: () => {},
+      onDeposit: () => { depositClicks += 1; },
+    },
+    browser,
+    portfolioLocalModules,
+  );
+  try {
+    assert.ok(view.text().includes('未查询到可用代币持仓。'));
+    const depositBtn = view.find((node) => node.type === 'button' && hasClass(node, 'chat-portfolio-deposit-btn'));
+    const copyBtn = view.find((node) => node.type === 'button' && hasClass(node, 'chat-portfolio-copy-btn'));
+    assert.ok(depositBtn, 'expected quick deposit button in empty state');
+    assert.ok(copyBtn, 'expected copy address button in empty state');
+    assert.equal(nodeText(depositBtn), '充值 SOL / USDC');
+    assert.equal(nodeText(copyBtn), '复制充值地址');
+    assert.ok(view.text().includes('仅支持通过 Solana（SOL / SPL）网络向当前绑定地址充值。'));
+
+    await view.act(() => depositBtn.props.onClick());
+    assert.equal(depositClicks, 1);
+
+    await view.act(() => copyBtn.props.onClick());
+    assert.deepEqual(copiedValues, [walletAddress]);
+    const copiedBtn = view.find((node) => node.type === 'button' && hasClass(node, 'chat-portfolio-copy-btn'));
+    assert.equal(nodeText(copiedBtn), '已复制地址 ✓');
+
+    clipboardError = new Error('clipboard denied');
+    await view.act(() => copiedBtn.props.onClick());
+    assert.equal(copiedValues.length, 1);
+    assert.equal(
+      nodeText(view.find((node) => node.type === 'button' && hasClass(node, 'chat-portfolio-copy-btn'))),
+      '复制失败，请手动复制',
+    );
+
+    currentLocale = 'en';
+    portfolioResponse = {
+      ok: true,
+      user_id: userId,
+      sync_status: 'cached',
+      synced_at: '2026-12-16T10:00:00Z',
+      connections: [{ chain_id: 'solana', address: walletAddress }],
+      by_chain_tokens: { solana: [{ kind: 'native', symbol: 'SOL', amount_human: '0' }] },
+    };
+    await view.update({
+      value: { owner_id: userId, chain: 'solana' },
+      isHistory: true,
+      onDetails: () => {},
+      onDeposit: () => { depositClicks += 1; },
+    });
+    assert.ok(view.text().includes('No available token balances found.'));
+    assert.equal(nodeText(view.find((node) => hasClass(node, 'chat-portfolio-deposit-btn'))), 'Deposit SOL / USDC');
+    assert.equal(nodeText(view.find((node) => hasClass(node, 'chat-portfolio-copy-btn'))), 'Copy Deposit Address');
+    assert.ok(view.text().includes('Deposit via the Solana (SOL / SPL) network only to your bound address.'));
+
+    await view.act(() => view.find((node) => hasClass(node, 'chat-portfolio-copy-btn')).props.onClick());
+    assert.equal(
+      nodeText(view.find((node) => hasClass(node, 'chat-portfolio-copy-btn'))),
+      'Copy failed — copy manually',
+    );
+
+    portfolioResponse = {
+      ok: true,
+      user_id: userId,
+      sync_status: 'cached',
+      connections: [{ chain_id: 'solana', address: walletAddress }],
+      by_chain_tokens: { solana: [] },
+    };
+    await view.act(() => view.find((node) => node.props?.['aria-label'] === 'Refresh holdings').props.onClick());
+    assert.ok(view.text().includes('No snapshot cached yet — click Refresh to sync.'));
+
+    portfolioResponse = {
+      ok: true,
+      user_id: userId,
+      sync_status: 'fresh',
+      connections: [{ chain_id: 'solana', address: walletAddress }],
+      by_chain_tokens: { solana: [{ kind: 'native', symbol: 'SOL', amount_human: '0.5', usd_estimate: '75' }] },
+    };
+    await view.update({ isHistory: false });
+    assert.equal(view.find((node) => hasClass(node, 'chat-portfolio-empty')), undefined);
+    assert.equal(view.find((node) => hasClass(node, 'chat-portfolio-deposit-btn')), undefined);
+    assert.equal(view.find((node) => hasClass(node, 'chat-portfolio-copy-btn')), undefined);
+  } finally {
+    view.unmount();
+    assert.ok(clearedTimers.length >= 1, 'expected copy feedback timer cleanup on unmount or reset');
+  }
+});
+
+test('ChatPortfolioCard refuses untrusted connection address when userId is not addr_sol_ and ChatMessageList gates onDeposit', async () => {
+  const legacyUserId = 'legacy-user-1';
+  const legacyPortfolioImports = {
+    '../api/client': { ApiRequestAbortedError: class ApiRequestAbortedError extends Error {} },
+    '../api/portfolio': {
+      getWalletPortfolio: async () => ({
+        ok: true,
+        user_id: legacyUserId,
+        sync_status: 'fresh',
+        connections: [{ chain_id: 'solana', address: 'UntrustedOtherAddress11111111111111111111111' }],
+        by_chain_tokens: { solana: [] },
+      }),
+    },
+    '../context/TradingContext': {
+      useAuthContext: () => ({ userId: legacyUserId, authReady: true }),
+      useRefreshSignals: () => ({ portfolioRefreshTick: 0 }),
+    },
+    './TokenAvatar': { TokenAvatar: () => null },
+    './ChatPortfolioCard.module.css': { default: { sellButton: 'sellButton' } },
+  };
+  const legacyView = await componentHarness(
+    new URL('../src/components/ChatPortfolioCard.tsx', import.meta.url),
+    'ChatPortfolioCard',
+    legacyPortfolioImports,
+    {
+      value: { owner_id: legacyUserId, chain: 'solana' },
+      isHistory: false,
+      onDetails: () => {},
+      onDeposit: () => {},
+    },
+    createBrowser(),
+    [
+      '../src/lib/chatAssets.ts',
+      '../src/lib/chatPortfolio.ts',
+      '../src/lib/portfolioSwapEntry.ts',
+      '../src/lib/nativeStakeFeature.ts',
+      '../src/components/portfolio/format.ts',
+    ].map((path) => new URL(path, import.meta.url)),
+  );
+  try {
+    assert.ok(legacyView.text().includes('未查询到可用代币持仓。'));
+    assert.equal(legacyView.find((node) => hasClass(node, 'chat-portfolio-deposit-btn')), undefined);
+    assert.equal(legacyView.find((node) => hasClass(node, 'chat-portfolio-copy-btn')), undefined);
+  } finally {
+    legacyView.unmount();
+  }
+
+  let depositOpened = 0;
+  const PortfolioCardStub = ({ onDeposit }) => ({ type: 'portfolio-stub', props: { onDeposit } });
+  const listImports = {
+    '../../lib/chatHistoryPolicy': {
+      getReplyRetryMessage: () => undefined,
+      isRecoverableReply: () => false,
+      isSupportedSwapIntent: () => false,
+    },
+    '../../lib/chatTradeLifecycle': { tradeCardInvalidationReason: () => undefined },
+    '../../lib/swapRecovery': { isUnresolvedSwapStatus: () => false },
+    '../AssetIdentity': { AssetIdentity: () => null },
+    '../ChatDepositCard': { ChatDepositCard: () => null },
+    '../ChatMemoryCard': { ChatMemoryCard: () => null },
+    '../ChatPortfolioCard': { ChatPortfolioCard: PortfolioCardStub },
+    '../ChatPriceAlertCard': { ChatPriceAlertCard: () => null },
+    '../ChatSwapReviewCard': { ChatSwapReviewCard: () => null },
+    '../ChatTradeStatusCard': { ChatTradeStatusCard: () => null },
+    './AssistantMessageContent': {
+      AssistantMessageContent: ({ children }) => ({ type: 'assistant-stub', props: { children } }),
+      ChatExecutionTrace: () => null,
+    },
+    './messages': { messageRenderKey: (m, i) => `msg-${m.id ?? i}` },
+  };
+  const makeController = (depositAddress) => ({
+    bumpHistoryRefresh: () => {},
+    bumpPortfolioRefresh: () => {},
+    depositAddress,
+    editedSwapDrafts: { current: new Map() },
+    effectiveTradeStatus: () => undefined,
+    empty: false,
+    handleInlineAction: () => {},
+    historyLoading: false,
+    loadPostSwapFollowUp: async () => {},
+    loading: false,
+    messages: [
+      {
+        id: 1,
+        role: 'assistant',
+        content: '你的持仓如下。',
+        portfolio_card: { owner_id: 'addr_sol_9UWX1111', chain: 'solana' },
+      },
+    ],
+    navigate: () => {},
+    requestHistorySwapQuote: () => {},
+    retryAssistantReply: () => {},
+    sessionId: 'sess-1',
+    setDepositOpen: (open) => {
+      if (open) depositOpened += 1;
+    },
+    setMessages: () => {},
+    statusCardIndexes: new Set(),
+    submitMessage: async () => {},
+    swapCardRefs: { current: new Map() },
+    unresolvedTrade: undefined,
+    updateTradeStatus: () => {},
+  });
+
+  const listView = await componentHarness(
+    new URL('../src/components/chat/ChatMessageList.tsx', import.meta.url),
+    'ChatMessageList',
+    listImports,
+    { controller: makeController('9UWX1111') },
+    createBrowser(),
+    [],
+  );
+  try {
+    const card = listView.find((node) => node.type === 'portfolio-stub');
+    assert.equal(typeof card.props.onDeposit, 'function');
+    card.props.onDeposit();
+    assert.equal(depositOpened, 1);
+
+    await listView.update({ controller: makeController('') });
+    const cardWithoutAddr = listView.find((node) => node.type === 'portfolio-stub');
+    assert.equal(cardWithoutAddr.props.onDeposit, undefined);
+  } finally {
+    listView.unmount();
   }
 });

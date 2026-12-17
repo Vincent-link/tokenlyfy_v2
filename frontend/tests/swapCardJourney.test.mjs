@@ -11,6 +11,7 @@ import * as errors from '../src/lib/swapErrorPolicy.ts';
 import * as failure from '../src/lib/tradeStatusFailure.ts';
 import * as submission from '../src/lib/swapSubmissionPolicy.ts';
 import * as amountMath from '../src/lib/swapAmount.ts';
+import * as walletStorage from '../src/lib/walletAuthStorage.ts';
 
 class ApiError extends Error {
   constructor(code) { super(code); this.code = code; }
@@ -42,7 +43,12 @@ async function card(overrides = {}, props = {}, sessionStorage = storage()) {
     '../api/portfolio': { getWalletPortfolio: async () => ({ ok: true, by_chain_tokens: { solana: [{ mint: 'usdc', amount_human: '12' }] } }) },
     './AssetIdentity': { AssetIdentity: () => null },
     '../api/client': { ApiError },
-    '../lib/walletAuthStorage': { addressFromTradingUserId: () => 'wallet-A', getStoredTradingUserId: () => 'addr_sol_wallet-A', getWalletSessionConnectionState: () => 'connected' },
+    '../lib/walletAuthStorage': {
+      addressFromTradingUserId: () => 'wallet-A',
+      getStoredTradingUserId: () => 'addr_sol_wallet-A',
+      getWalletSessionConnectionState: () => 'connected',
+      resolveActiveWalletSession: walletStorage.resolveActiveWalletSession,
+    },
     '../hooks/useSolanaWalletConnect': { useSolanaWalletConnect: () => ({ connecting: false }) },
     '../context/TradingContext': {
       useTradingContext: () => ({ userId: 'addr_sol_wallet-A' }),
@@ -62,6 +68,7 @@ async function card(overrides = {}, props = {}, sessionStorage = storage()) {
     amount: '10', inputSymbol: 'USDC', outputSymbol: 'JUP', inputMint: 'usdc', outputMint: 'jup', sessionId: 'session-1', autoPreview: true,
     onTradeStatus: (status) => statuses.push(status), onDraftChange: (draft) => edits.push(draft), ...props,
   }, browser, [
+    '../src/hooks/useActiveSigningWallet.ts',
     '../src/hooks/useSwapController.ts',
     '../src/components/swap/SwapAmountField.tsx',
     '../src/components/swap/SwapReviewBody.tsx',
@@ -267,3 +274,25 @@ for (const terminal of ['expired', 'confirmed']) {
     } finally { view.unmount(); }
   });
 }
+
+test('high price impact or low tech score renders danger alert and red CTA button', async () => {
+  const highImpactView = await card({
+    previewSwapByTokens: async (amount) => ({
+      ...quote(amount),
+      priceImpactPct: '4.2',
+      risk: { score: 45, warnings: ['头部持仓集中度很高'] },
+    }),
+  });
+  try {
+    const dangerAlert = highImpactView.find(
+      (node) => typeof node.props?.className === 'string' && node.props.className.includes('chat-swap-review-danger'),
+    );
+    assert.ok(dangerAlert, 'severe risk quote should render a danger alert box');
+    assert.match(highImpactView.text(), /4\.2000%.*45\/100/);
+    const prepareButton = highImpactView.button('准备交易');
+    assert.ok(prepareButton);
+    assert.match(String(prepareButton.props?.className || ''), /\bis-danger\b/);
+  } finally {
+    highImpactView.unmount();
+  }
+});

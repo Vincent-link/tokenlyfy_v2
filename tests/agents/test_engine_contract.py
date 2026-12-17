@@ -301,3 +301,30 @@ def test_finish_is_idempotent():
     run.finish("run_completed", "success")
     run.finish("run_failed", "error")
     assert_terminal(events, "run_completed")
+
+
+def test_observer_slots_lazy_default_and_env_override(monkeypatch):
+    from hello_agents.agents import engine as module
+
+    previous = module._OBSERVER_SLOTS
+    try:
+        module.configure_observer_slots(None)
+        monkeypatch.delenv("TRADING_OBSERVER_MAX_CONCURRENCY", raising=False)
+        monkeypatch.setenv("API_THREADPOOL_WORKERS", "64")
+        slots_default = module.get_observer_slots()
+        acquired = [slots_default.acquire(blocking=False) for _ in range(65)]
+        assert acquired.count(True) == 64
+        for ok in acquired:
+            if ok:
+                slots_default.release()
+
+        module.configure_observer_slots(None)
+        monkeypatch.setenv("TRADING_OBSERVER_MAX_CONCURRENCY", "12")
+        slots_override = module.get_observer_slots()
+        acquired_override = [slots_override.acquire(blocking=False) for _ in range(15)]
+        assert acquired_override.count(True) == 12
+        for ok in acquired_override:
+            if ok:
+                slots_override.release()
+    finally:
+        module._OBSERVER_SLOTS = previous

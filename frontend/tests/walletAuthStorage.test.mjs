@@ -5,6 +5,7 @@ import {
   clearStoredTradingUserId,
   clearWeb3Auth,
   getStoredTradingUserId,
+  resolveActiveWalletSession,
   setStoredTradingUserId,
 } from '../src/lib/walletAuthStorage.ts';
 
@@ -71,4 +72,23 @@ test('wallet address extraction accepts supported ids and rejects empty input', 
   assert.equal(addressFromTradingUserId('addr_evm_0xAbC'), '0xAbC');
   assert.equal(addressFromTradingUserId('  '), undefined);
   assert.equal(addressFromTradingUserId(undefined), undefined);
+});
+
+test('disconnected browser session preserves disconnected state even when Privy is signed in with another address', () => {
+  const session = resolveActiveWalletSession({
+    userId: 'addr_sol_PhantomWallet',
+    browserAddress: undefined,
+    browserConnected: false,
+    browserWalletName: 'Phantom',
+    embeddedAddress: 'PrivyWallet',
+    embeddedAuthenticated: true,
+    embeddedWalletName: 'Privy',
+  });
+  assert.deepEqual(session, {
+    source: 'none',
+    address: undefined,
+    connected: false,
+    walletName: undefined,
+    connectionState: 'disconnected',
+  });
 });

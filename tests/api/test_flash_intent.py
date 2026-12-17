@@ -257,3 +257,84 @@ def test_intent_endpoint_rejects_credentials_in_url(monkeypatch, base):
     monkeypatch.setenv("INTENT_LLM_API_KEY", "test-key")
     with pytest.raises(ValueError, match="HTTPS"):
         config.build_intent_llm()
+
+
+def test_gemini_intent_inherits_base_url_keys_and_omits_temperature(monkeypatch):
+    for key in ("INTENT_LLM_BASE_URL", "INTENT_LLM_API_KEY", "INTENT_LLM_MODEL_ID", "DASHSCOPE_API_KEY", "GOOGLE_API_KEY", "GEMINI_API_KEY", "LLM_API_KEY"):
+        monkeypatch.delenv(key, raising=False)
+
+    monkeypatch.setenv("LLM_BASE_URL", "https://generativelanguage.googleapis.com/v1beta/openai/")
+    monkeypatch.setenv("LLM_API_KEY", "main-gemini-key")
+
+    assert config.get_intent_llm_base_url() == "https://generativelanguage.googleapis.com/v1beta/openai/"
+    assert config.get_intent_llm_model_id() == "gemini-3.5-flash-lite"
+    assert config.get_intent_llm_api_key() == "main-gemini-key"
+
+    monkeypatch.setenv("GEMINI_API_KEY", "gemini-env-key")
+    assert config.get_intent_llm_api_key() == "gemini-env-key"
+
+    monkeypatch.setenv("GOOGLE_API_KEY", "google-env-key")
+    assert config.get_intent_llm_api_key() == "google-env-key"
+
+    llm = config.build_intent_llm()
+    try:
+        assert llm.provider == "gemini"
+        assert llm.model == "gemini-3.5-flash-lite"
+        assert llm.temperature is None
+        req = llm._build_request([{"role": "user", "content": "hi"}])
+        assert "temperature" not in req
+    finally:
+        llm.close()
+
+
+def test_gemini_intent_uses_json_schema_minimal_effort_closes_client_and_checks_length(
+    monkeypatch, caplog
+):
+    import asyncio
+
+    events = {"closed": 0, "aclosed": 0, "calls": []}
+
+    class GeminiFakeLLM:
+        base_url = "https://generativelanguage.googleapis.com/v1beta/openai/"
+        model = "gemini-3.5-flash-lite"
+        last_finish_reason = "stop"
+
+        def invoke(self, messages, **kwargs):
+            events["calls"].append(("sync", kwargs))
+            return json.dumps(_response())
+
+        async def ainvoke(self, messages, **kwargs):
+            events["calls"].append(("async", kwargs))
+            return json.dumps(_response())
+
+        def close(self):
+            events["closed"] += 1
+
+        async def aclose(self):
+            events["aclosed"] += 1
+
+    fake = GeminiFakeLLM()
+    monkeypatch.setenv("TRADING_INTENT_LLM", "1")
+    monkeypatch.setattr(config, "build_intent_llm", lambda: fake)
+
+    sync_res = module.classify_trading_intent("用 0.1 SOL 换 USDC")
+    assert sync_res.source == "llm"
+    assert events["closed"] == 1
+    sync_kwargs = events["calls"][0][1]
+    assert sync_kwargs["response_format"]["type"] == "json_schema"
+    assert sync_kwargs["response_format"]["json_schema"]["strict"] is True
+    assert sync_kwargs["reasoning_effort"] == "minimal"
+    assert "temperature" not in sync_kwargs
+    assert "extra_body" not in sync_kwargs
+
+    async_res = asyncio.run(module.aclassify_trading_intent("用 0.1 SOL 换 USDC"))
+    assert async_res.source == "llm"
+    assert events["aclosed"] == 1
+    assert events["calls"][1][0] == "async"
+
+    # finish_reason="length" triggers fail-closed max_tokens_exhausted even on parseable JSON.
+    fake.last_finish_reason = "length"
+    with caplog.at_level("WARNING", logger="hello_agents.trading.intent"):
+        truncated = module.classify_trading_intent("用 0.1 SOL 换 USDC")
+    assert truncated.source == "fallback"
+    assert "error_code=max_tokens_exhausted" in caplog.text
