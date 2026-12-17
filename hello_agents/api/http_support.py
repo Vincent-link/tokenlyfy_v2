@@ -8,6 +8,7 @@ from fastapi.responses import JSONResponse
 import hello_agents.api.chat_runtime as chat_runtime_module
 import hello_agents.api.diagnostics as diagnostics_module
 from hello_agents.api.dependencies import ApplicationServices
+from hello_agents.api.i18n import t
 from hello_agents.api.rate_limit import allow_rate_limit
 from hello_agents.observability.metrics import METRICS
 
@@ -47,7 +48,7 @@ def build(services: ApplicationServices):
             content={
                 "ok": False,
                 "code": "CHAT_RATE_LIMITED",
-                "error": "请求过于频繁，请稍后重试",
+                "error": t("error.rate_limited"),
             },
             headers={"Retry-After": str(chat_runtime.rate_window_seconds)},
         )
@@ -92,7 +93,7 @@ def build(services: ApplicationServices):
             content={
                 "ok": False,
                 "code": code,
-                "error": "请求过于频繁，请稍后重试",
+                "error": t("error.rate_limited"),
             },
             headers={"Retry-After": str(expensive_rate_limits.window_seconds)},
         )

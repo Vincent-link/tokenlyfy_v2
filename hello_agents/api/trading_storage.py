@@ -84,8 +84,22 @@ class TradingStorage:
     def touch_session(self, session_id: str) -> None:
         return self.sessions.touch_session(session_id)
 
-    def list_messages(self, session_id: str) -> List[Dict[str, Any]]:
-        return self.sessions.list_messages(session_id)
+    def list_messages(
+        self,
+        session_id: str,
+        *,
+        limit: Optional[int] = None,
+        after_id: Optional[int] = None,
+        before_id: Optional[int] = None,
+        latest: bool = False,
+    ) -> List[Dict[str, Any]]:
+        return self.sessions.list_messages(
+            session_id,
+            limit=limit,
+            after_id=after_id,
+            before_id=before_id,
+            latest=latest,
+        )
 
     def append_messages(
         self, session_id: str, pairs: List[Tuple[str, str, Optional[str]]]
@@ -298,6 +312,56 @@ class TradingStorage:
             user_id=user_id, wallet_address=wallet_address, chain=chain
         )
 
+    def delete_portfolio_checkpoint(
+        self, *, user_id: str, wallet_address: str, chain: str | None = "solana"
+    ) -> None:
+        return self.ledger.delete_portfolio_checkpoint(
+            user_id=user_id, wallet_address=wallet_address, chain=chain
+        )
+
+    def get_portfolio_checkpoint(
+        self, *, user_id: str, wallet_address: str, chain: str = "solana"
+    ) -> Optional[Dict[str, Any]]:
+        return self.ledger.get_portfolio_checkpoint(
+            user_id=user_id, wallet_address=wallet_address, chain=chain
+        )
+
+    def save_portfolio_checkpoint(
+        self,
+        *,
+        user_id: str,
+        wallet_address: str,
+        schema_version: int,
+        activity_count: int,
+        fingerprint: str,
+        state_json: str,
+        chain: str = "solana",
+    ) -> None:
+        return self.ledger.save_portfolio_checkpoint(
+            user_id=user_id,
+            wallet_address=wallet_address,
+            schema_version=schema_version,
+            activity_count=activity_count,
+            fingerprint=fingerprint,
+            state_json=state_json,
+            chain=chain,
+        )
+
+    def get_portfolio_ledger_fingerprint(
+        self,
+        *,
+        user_id: str,
+        wallet_address: str,
+        schema_version: int = 1,
+        chain: str = "solana",
+    ) -> str:
+        return self.ledger.get_portfolio_ledger_fingerprint(
+            user_id=user_id,
+            wallet_address=wallet_address,
+            schema_version=schema_version,
+            chain=chain,
+        )
+
     def get_session_summary(self, session_id: str) -> Optional[Dict[str, Any]]:
         return self.memory.get_session_summary(session_id)
 
@@ -418,8 +482,18 @@ class TradingStorage:
     ) -> int:
         return self.memory.forget_memories(owner_id, namespace=namespace, query=query)
 
-    def touch_memories(self, owner_id: str, memory_ids: List[str]) -> None:
-        return self.memory.touch_memories(owner_id, memory_ids)
+    def touch_memories(
+        self,
+        owner_id: str,
+        memory_ids: List[str],
+        *,
+        min_interval_seconds: int = 0,
+    ) -> None:
+        return self.memory.touch_memories(
+            owner_id,
+            memory_ids,
+            min_interval_seconds=min_interval_seconds,
+        )
 
     def record_memory_event(
         self,

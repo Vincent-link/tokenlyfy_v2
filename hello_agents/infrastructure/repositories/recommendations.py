@@ -4,10 +4,38 @@ from __future__ import annotations
 import json
 import logging
 from typing import Any, Dict, List, Optional, Sequence
-from hello_agents.infrastructure.database import Repository, acquire_write_lock
+from sqlalchemy import bindparam, select
+from hello_agents.infrastructure.database import (
+    Repository,
+    acquire_write_lock,
+    dialect_insert,
+)
+from hello_agents.infrastructure.tables import (
+    prompt_impressions,
+    prompt_recommendation_cache,
+)
 from .common import _utc_now_iso
 
 logger = logging.getLogger(__name__)
+
+
+def _impression_upsert_stmt(conn: Any) -> Any:
+    stmt = dialect_insert(conn, prompt_impressions).values(
+        user_id=bindparam("user_id"),
+        prompt_id=bindparam("prompt_id"),
+        shown_at=bindparam("shown_at"),
+        show_count=1,
+    )
+    return stmt.on_conflict_do_update(
+        index_elements=[
+            prompt_impressions.c.user_id,
+            prompt_impressions.c.prompt_id,
+        ],
+        set_={
+            "shown_at": stmt.excluded.shown_at,
+            "show_count": prompt_impressions.c.show_count + 1,
+        },
+    )
 
 
 class RecommendationsRepository(Repository):
@@ -23,14 +51,13 @@ class RecommendationsRepository(Repository):
         now: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
         current = now or _utc_now_iso()
+        stmt = select(prompt_recommendation_cache).where(
+            prompt_recommendation_cache.c.user_id == user_id,
+            prompt_recommendation_cache.c.context_hash == context_hash,
+            prompt_recommendation_cache.c.expires_at > current,
+        )
         with self.connect() as conn:
-            row = conn.execute(
-                """
-                SELECT * FROM prompt_recommendation_cache
-                WHERE user_id = ? AND context_hash = ? AND expires_at > ?
-                """,
-                (user_id, context_hash, current),
-            ).fetchone()
+            row = conn.execute(stmt).fetchone()
         if not row:
             return None
         data = dict(row)
@@ -53,39 +80,35 @@ class RecommendationsRepository(Repository):
     ) -> None:
         created = created_at or _utc_now_iso()
         with self.connect() as conn:
-            conn.execute(
-                """
-                INSERT INTO prompt_recommendation_cache (
-                    user_id, context_hash, prompts_json, source, created_at, expires_at
-                ) VALUES (?, ?, ?, ?, ?, ?)
-                ON CONFLICT(user_id) DO UPDATE SET
-                    context_hash = excluded.context_hash,
-                    prompts_json = excluded.prompts_json,
-                    source = excluded.source,
-                    created_at = excluded.created_at,
-                    expires_at = excluded.expires_at
-                """,
-                (
-                    user_id,
-                    context_hash,
-                    json.dumps(list(prompts), ensure_ascii=False),
-                    source,
-                    created,
-                    expires_at,
-                ),
+            stmt = dialect_insert(conn, prompt_recommendation_cache).values(
+                user_id=user_id,
+                context_hash=context_hash,
+                prompts_json=json.dumps(list(prompts), ensure_ascii=False),
+                source=source,
+                created_at=created,
+                expires_at=expires_at,
             )
+            stmt = stmt.on_conflict_do_update(
+                index_elements=[prompt_recommendation_cache.c.user_id],
+                set_={
+                    col: getattr(stmt.excluded, col)
+                    for col in ("context_hash", "prompts_json", "source", "created_at", "expires_at")
+                },
+            )
+            conn.execute(stmt)
             conn.commit()
 
     def list_recent_prompt_ids(self, user_id: str, since: str) -> List[str]:
+        stmt = (
+            select(prompt_impressions.c.prompt_id)
+            .where(
+                prompt_impressions.c.user_id == user_id,
+                prompt_impressions.c.shown_at >= since,
+            )
+            .order_by(prompt_impressions.c.shown_at.desc())
+        )
         with self.connect() as conn:
-            rows = conn.execute(
-                """
-                SELECT prompt_id FROM prompt_impressions
-                WHERE user_id = ? AND shown_at >= ?
-                ORDER BY shown_at DESC
-                """,
-                (user_id, since),
-            ).fetchall()
+            rows = conn.execute(stmt).fetchall()
         return [str(row["prompt_id"]) for row in rows]
 
     def record_prompt_impressions(
@@ -106,17 +129,14 @@ class RecommendationsRepository(Repository):
         if not clean_ids:
             return
         with self.connect() as conn:
-            for prompt_id in clean_ids:
-                conn.execute(
-                    """
-                    INSERT INTO prompt_impressions (user_id, prompt_id, shown_at, show_count)
-                    VALUES (?, ?, ?, 1)
-                    ON CONFLICT(user_id, prompt_id) DO UPDATE SET
-                        shown_at = excluded.shown_at,
-                        show_count = prompt_impressions.show_count + 1
-                    """,
-                    (user_id, prompt_id, shown),
-                )
+            stmt = _impression_upsert_stmt(conn)
+            conn.executemany(
+                stmt,
+                [
+                    {"user_id": user_id, "prompt_id": prompt_id, "shown_at": shown}
+                    for prompt_id in clean_ids
+                ],
+            )
             conn.commit()
 
     def take_prompt_recommendation_batch(
@@ -128,25 +148,33 @@ class RecommendationsRepository(Repository):
         recent_user_messages: Sequence[str] = (),
     ) -> List[Dict[str, Any]]:
         """Select and record each exposure atomically, including cache hits."""
-
+        recent_stmt = (
+            select(prompt_impressions.c.prompt_id)
+            .where(
+                prompt_impressions.c.user_id == user_id,
+                prompt_impressions.c.shown_at >= since,
+            )
+            .order_by(
+                prompt_impressions.c.shown_at.desc(),
+                prompt_impressions.c.prompt_id.desc(),
+            )
+        )
         with self.connect() as conn:
             acquire_write_lock(conn, f"recommendations:{user_id}")
-            recent = conn.execute(
-                "SELECT prompt_id FROM prompt_impressions "
-                "WHERE user_id = ? AND shown_at >= ? ORDER BY shown_at DESC, prompt_id DESC",
-                (user_id, since),
-            ).fetchall()
+            recent = conn.execute(recent_stmt).fetchall()
             prompts = self.select_batch(
                 candidates,
                 recently_shown_ids=[str(row["prompt_id"]) for row in recent],
                 recent_user_messages=recent_user_messages,
             )
             shown_at = _utc_now_iso()
+            stmt = _impression_upsert_stmt(conn)
             conn.executemany(
-                "INSERT INTO prompt_impressions (user_id, prompt_id, shown_at, show_count) "
-                "VALUES (?, ?, ?, 1) ON CONFLICT(user_id, prompt_id) DO UPDATE SET "
-                "shown_at = excluded.shown_at, show_count = prompt_impressions.show_count + 1",
-                [(user_id, row["id"], shown_at) for row in prompts],
+                stmt,
+                [
+                    {"user_id": user_id, "prompt_id": row["id"], "shown_at": shown_at}
+                    for row in prompts
+                ],
             )
             conn.commit()
         return prompts

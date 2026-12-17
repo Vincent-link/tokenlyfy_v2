@@ -5,15 +5,29 @@ from __future__ import annotations
 from collections import deque
 from contextlib import contextmanager
 import os
+import re
 import sqlite3
 import threading
-from typing import Any, ContextManager, Dict, Iterator, Protocol
+from typing import Any, ContextManager, Dict, Iterator, Mapping, Protocol, Sequence
 import weakref
+
+from sqlalchemy import Table, text
+from sqlalchemy.dialects import (
+    postgresql as postgresql_dialect,
+    sqlite as sqlite_dialect,
+)
+from sqlalchemy.schema import CreateIndex, CreateTable
+from sqlalchemy.sql import ClauseElement
+from sqlalchemy.sql.compiler import SQLCompiler
 
 from hello_agents.utils.sqlite_security import (
     prepare_sqlite_storage,
     secure_sqlite_artifacts,
 )
+
+_SQLITE_DIALECT = sqlite_dialect.dialect()
+_PG_DIALECT = postgresql_dialect.dialect()
+_VALID_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
 class ConnectionProvider(Protocol):
@@ -54,14 +68,129 @@ def db_operational_errors() -> tuple[type[BaseException], ...]:
     return tuple(errors)
 
 
+def conn_dialect(conn: Any) -> str:
+    """Return canonical SQL dialect name ('sqlite' or 'postgresql') for a connection."""
+    return "postgresql" if getattr(conn, "dialect", "sqlite") == "postgresql" else "sqlite"
+
+
+def is_postgres_conn(conn: Any) -> bool:
+    """Return True when ``conn`` targets PostgreSQL."""
+    return conn_dialect(conn) == "postgresql"
+
+
+def dialect_insert(conn_or_dialect: Any, table: Table) -> Any:
+    """Build a dialect-specific INSERT supporting ON CONFLICT clauses."""
+    dialect_name = (
+        conn_or_dialect
+        if isinstance(conn_or_dialect, str)
+        else conn_dialect(conn_or_dialect)
+    )
+    if dialect_name == "postgresql":
+        return postgresql_dialect.insert(table)
+    return sqlite_dialect.insert(table)
+
+
+def compile_statement(
+    stmt: ClauseElement,
+    dialect_name: str,
+    params: Mapping[str, Any] | None = None,
+) -> tuple[str, Any]:
+    """Compile a SQLAlchemy Core statement for SQLite (qmark) or PostgreSQL (pyformat)."""
+    dialect = _PG_DIALECT if dialect_name == "postgresql" else _SQLITE_DIALECT
+    compiled = stmt.compile(dialect=dialect)
+    raw_params = dict(params) if params is not None else None
+    if isinstance(compiled, SQLCompiler):
+        state = compiled.construct_expanded_state(raw_params)
+        sql_text = state.statement
+        bound: Mapping[str, Any] = state.parameters
+        if dialect.paramstyle == "qmark":
+            return sql_text, tuple(bound[key] for key in (state.positiontup or ()))
+        return sql_text, dict(bound)
+    raw_bound = (
+        compiled.construct_params(raw_params)
+        if raw_params is not None
+        else compiled.params
+    )
+    bound = raw_bound if raw_bound is not None else {}
+    if dialect.paramstyle == "qmark":
+        positiontup = getattr(compiled, "positiontup", None) or ()
+        return str(compiled), tuple(bound[key] for key in positiontup)
+    return str(compiled), dict(bound)
+
+
+def run_sql(
+    conn: Any,
+    stmt: ClauseElement | str,
+    params: Mapping[str, Any] | Sequence[Any] | None = None,
+) -> Any:
+    """Compile (when needed) and execute a statement on SQLite or PostgreSQL."""
+    if isinstance(stmt, ClauseElement):
+        mapping = params if isinstance(params, Mapping) else None
+        sql_text, compiled_params = compile_statement(
+            stmt, conn_dialect(conn), params=mapping
+        )
+        if compiled_params:
+            return conn.execute(sql_text, compiled_params)
+        return conn.execute(sql_text)
+    if params is None:
+        return conn.execute(stmt)
+    return conn.execute(stmt, params)
+
+
+def ensure_tables(conn: Any, tables: Sequence[Table]) -> None:
+    """Create tables and indexes idempotently from SQLAlchemy Core definitions."""
+    dialect_name = conn_dialect(conn)
+    dialect = _PG_DIALECT if dialect_name == "postgresql" else _SQLITE_DIALECT
+    for table in tables:
+        table_sql = str(CreateTable(table, if_not_exists=True).compile(dialect=dialect))
+        conn.execute(table_sql)
+        for index in sorted(table.indexes, key=lambda idx: idx.name or ""):
+            index_sql = str(
+                CreateIndex(index, if_not_exists=True).compile(dialect=dialect)
+            )
+            conn.execute(index_sql)
+
+
+def table_exists(conn: Any, table_name: str) -> bool:
+    """Check whether ``table_name`` exists on SQLite or the current PostgreSQL schema."""
+    if not _VALID_IDENT_RE.fullmatch(table_name):
+        raise ValueError(f"Invalid SQL table identifier: {table_name!r}")
+    if is_postgres_conn(conn):
+        stmt = text(
+            "SELECT 1 FROM information_schema.tables "
+            "WHERE table_schema = current_schema() AND table_name = :name"
+        )
+    else:
+        stmt = text(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = :name"
+        )
+    return run_sql(conn, stmt, {"name": table_name}).fetchone() is not None
+
+
+def table_columns(conn: Any, table_name: str) -> set[str]:
+    """Return existing column names for ``table_name`` without regex PRAGMA translation."""
+    if not _VALID_IDENT_RE.fullmatch(table_name):
+        raise ValueError(f"Invalid SQL table identifier: {table_name!r}")
+    if is_postgres_conn(conn):
+        stmt = text(
+            "SELECT column_name AS name FROM information_schema.columns "
+            "WHERE table_schema = current_schema() AND table_name = :name "
+            "ORDER BY ordinal_position"
+        )
+        rows = run_sql(conn, stmt, {"name": table_name}).fetchall()
+        return {str(row["name"]) for row in rows}
+    rows = conn.execute(f"PRAGMA table_info({table_name})").fetchall()
+    return {str(row["name"]) for row in rows}
+
+
 def acquire_write_lock(conn: Any, *lock_keys: str) -> None:
     """Serialize a read-modify-write critical section across SQLite and PostgreSQL."""
-    if getattr(conn, "dialect", "sqlite") == "postgresql":
+    if is_postgres_conn(conn):
+        lock_stmt = text(
+            "SELECT pg_advisory_xact_lock(hashtextextended(CAST(:lock_key AS TEXT), 0))"
+        )
         for key in sorted({str(item) for item in lock_keys if item}):
-            conn.execute(
-                "SELECT pg_advisory_xact_lock(hashtextextended(CAST(? AS TEXT), 0))",
-                (key,),
-            )
+            run_sql(conn, lock_stmt, {"lock_key": key})
         return
     conn.execute("BEGIN IMMEDIATE")
 
@@ -115,11 +244,27 @@ class _PooledConnectionProxy:
     def in_transaction(self) -> bool:
         return self._require_open().in_transaction
 
-    def execute(self, *args: Any, **kwargs: Any) -> sqlite3.Cursor:
-        return self._require_open().execute(*args, **kwargs)
+    def execute(self, sql: Any, params: Any = None) -> sqlite3.Cursor:
+        raw = self._require_open()
+        if isinstance(sql, ClauseElement):
+            mapping = params if isinstance(params, Mapping) else None
+            sql_text, compiled_params = compile_statement(sql, "sqlite", params=mapping)
+            return raw.execute(sql_text, compiled_params)
+        if params is None:
+            return raw.execute(sql)
+        return raw.execute(sql, params)
 
-    def executemany(self, *args: Any, **kwargs: Any) -> sqlite3.Cursor:
-        return self._require_open().executemany(*args, **kwargs)
+    def executemany(self, sql: Any, seq_of_params: Sequence[Any]) -> Any:
+        raw = self._require_open()
+        if isinstance(sql, ClauseElement):
+            compiled = sql.compile(dialect=_SQLITE_DIALECT)
+            order = getattr(compiled, "positiontup", None) or ()
+            rows = []
+            for item in seq_of_params:
+                bound = compiled.construct_params(dict(item))
+                rows.append(tuple(bound[k] for k in order) if bound is not None else ())
+            return raw.executemany(str(compiled), rows)
+        return raw.executemany(sql, seq_of_params)
 
     def executescript(self, sql_script: str) -> sqlite3.Cursor:
         return self._require_open().executescript(sql_script)

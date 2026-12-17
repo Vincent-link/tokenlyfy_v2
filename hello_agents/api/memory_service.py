@@ -16,6 +16,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, List, Optional, Sequence
 
 from .context_budget import estimate_tokens
+from .i18n import get_locale, normalize_locale, t
 
 
 ALLOWED_NAMESPACES = {"shared", "trading", "investment"}
@@ -28,6 +29,7 @@ ALLOWED_MEMORY_TYPES = {
     "goal",
     "note",
 }
+_TOUCH_COOLDOWN_SECONDS = 300
 SENSITIVE_MARKERS = (
     "助记词",
     "私钥",
@@ -162,8 +164,134 @@ def _scaled_number(raw: str, unit: str = "") -> float:
         "亿": 100_000_000,
         "K": 1_000,
         "M": 1_000_000,
+        "B": 1_000_000_000,
     }.get((unit or "").upper() if unit not in {"万", "亿"} else unit, 1)
     return value * multiplier
+
+
+_SHOW_MEMORY_PATTERNS = (
+    re.compile(r"(?:你|系统)?(?:记住|保存)了我什么"),
+    re.compile(r"(?:查看|展示|列出).*(?:我的)?记忆"),
+    re.compile(
+        r"^(?:what\s+(?:do\s+you|have\s+you)\s+(?:remember|saved?|know)\s+about\s+me"
+        r"|what\s+(?:are|is)\s+my\s+memor(?:y|ies))\s*[?？]?$",
+        re.I,
+    ),
+    re.compile(
+        r"^(?:please\s+)?(?:show|list|view|display)\s+(?:all\s+)?(?:my\s+)?memor(?:y|ies)\s*[?？]?$",
+        re.I,
+    ),
+    re.compile(r"^(?:my\s+memor(?:y|ies)|memory\s+list)\s*[?？]?$", re.I),
+)
+_EXPLICIT_REMEMBER_PATTERNS = (
+    re.compile(r"(?:请)?记住"),
+    re.compile(r"^(?:please\s+)?remember(?:\s+that)?(?:\s+|[:,-])", re.I),
+)
+_EN_REMEMBER_PREFIX_RE = re.compile(
+    r"^(?:please\s+)?remember(?:\s+that)?\s*[:,-]?\s*",
+    re.I,
+)
+_CLEAR_ALL_MEMORY_PATTERNS = (
+    re.compile(r"(?:清除|删除|忘掉).*(?:全部|所有).*(?:记忆|偏好|观点)"),
+    re.compile(
+        r"^(?:please\s+)?(?:clear|delete|remove|forget|wipe)\s+"
+        r"(?:all\s+(?:of\s+)?(?:my\s+)?(?:long[\s-]*term\s+)?(?:memor(?:y|ies)|preferences?|views?|notes?)"
+        r"|everything(?:\s+you\s+remember)?)\s*[?？]?$",
+        re.I,
+    ),
+)
+_ZH_FORGET_RE = re.compile(
+    r"(?:忘掉|删除|清除)(?:我对|关于|我的)?\s*(.+?)(?:的观点|的偏好|的记忆)?$"
+)
+_EN_FORGET_RE = re.compile(
+    r"^(?:please\s+)?(?:forget|delete|remove|clear)\s+"
+    r"(?:my\s+)?(?:(?:memory|note|preference|view|thesis)\s+(?:about|on|of)\s+|about\s+)?(.+?)\s*[?？]?$",
+    re.I,
+)
+_IMPLICIT_MEMORY_PATTERNS = (
+    re.compile(
+        r"(?:我的风险偏好|我(?:(?:平时|一直|主要)?(?:一般|通常|只|不|比较|更|喜欢|偏好|关注|看好)|平时只|主要看)|单笔|每笔|流动性.*(?:至少|不低于|超过))"
+    ),
+    re.compile(
+        r"\b(?:my\s+risk\s+(?:preference|tolerance|profile|appetite)"
+        r"|i(?:'m|\s+am|\s+prefer)?\s+(?:conservative|moderate|neutral|balanced|aggressive)"
+        r"|max(?:imum)?\s+(?:single\s+)?(?:trade|order|swap)"
+        r"|no\s+more\s+than\s+\$?[0-9]"
+        r"|at\s+most\s+\$?[0-9]"
+        r"|liquidity\s+(?:of\s+)?(?:at\s+least|above|over|>=)"
+        r"|(?:avoid|exclude|never\s+(?:buy|trade)|don'?t\s+(?:buy|trade)))\b",
+        re.I,
+    ),
+)
+_EN_RISK_RE = re.compile(
+    r"\b(?:risk\s+(?:preference|tolerance|profile|appetite)\s*(?:is|:|=)?\s*|i(?:'m|\s+am)\s+(?:a\s+)?)"
+    r"(conservative|moderate|neutral|balanced|aggressive)\b",
+    re.I,
+)
+_EN_TIMEFRAME_RE = re.compile(
+    r"\b(?:(?:investment\s+)?(?:time\s*frame|horizon)\s*(?:is|:|=)?\s*(short|medium|mid|long)[\s-]*term"
+    r"|(short|medium|mid|long)[\s-]*term\s+(?:trader|investor|holder))\b",
+    re.I,
+)
+_EN_MAX_TRADE_RE = re.compile(
+    r"\b(?:max(?:imum)?|at\s+most|no\s+more\s+than|cap(?:ped)?\s+at)\s+"
+    r"(?:(?:single|per)\s+)?(?:trade|order|swap|position)?\s*(?:size|amount)?\s*(?:is|of|:|<=)?\s*"
+    r"\$?\s*([0-9]+(?:\.[0-9]+)?)\s*(USDT|USDC|SOL|USD)\b",
+    re.I,
+)
+_EN_LIQUIDITY_RE = re.compile(
+    r"\bliquidity\s*(?:of\s*)?(?:at\s+least|above|over|>=|greater\s+than)\s*"
+    r"\$?\s*([0-9]+(?:\.[0-9]+)?)\s*([kKmMbB])?\s*(?:USD|USDT)?\b",
+    re.I,
+)
+_EN_LISTING_AGE_RE = re.compile(
+    r"\b(?:listed\s+(?:for\s+)?(?:at\s+least|over|more\s+than|>=)"
+    r"|(?:listing|token)\s+age\s*(?:of\s*)?(?:at\s+least|over|>=|is)?"
+    r"|older\s+than)\s*([0-9]+)\s*days?\b",
+    re.I,
+)
+_EN_EXCLUDED_RE = re.compile(
+    r"(?:^|[\s,;.])(?:[Aa]void|[Ee]xclude|[Nn]ever\s+(?:buy|trade)|[Dd]on'?t\s+(?:buy|trade)|[Dd]o\s+not\s+(?:buy|trade))\s+"
+    r"([A-Z][A-Z0-9]{1,11})(?=[\s,;.!?]|$)"
+)
+_EN_WATCHED_RE = re.compile(
+    r"(?:^|[\s,;.])(?:[Ww]atch(?:ing)?|[Tt]rack(?:ing)?|[Kk]eep\s+an\s+eye\s+on)\s+"
+    r"([A-Z][A-Z0-9]{1,11})(?=[\s,;.!?]|$)"
+)
+_EN_THESIS_RE = re.compile(
+    r"\b(?:i\s+think|i\s+believe|i(?:'m|\s+am)\s+(?:bullish|bearish)\s+on|my\s+thesis(?:\s+is|:)?)\b",
+    re.I,
+)
+_EN_RISK_MAP = {
+    "conservative": ("保守", "risk.conservative"),
+    "moderate": ("中性", "risk.neutral"),
+    "neutral": ("中性", "risk.neutral"),
+    "balanced": ("中性", "risk.neutral"),
+    "aggressive": ("激进", "risk.aggressive"),
+}
+_ZH_RISK_KEY = {
+    "保守": "conservative",
+    "中性": "neutral",
+    "激进": "aggressive",
+}
+_EN_TIMEFRAME_MAP = {
+    "short": ("短线", "timeframe.short"),
+    "medium": ("中线", "timeframe.medium"),
+    "mid": ("中线", "timeframe.medium"),
+    "long": ("长线", "timeframe.long"),
+}
+_ZH_TIMEFRAME_KEY = {
+    "短线": "short",
+    "中线": "medium",
+    "长线": "long",
+}
+
+
+def _first_match_group(match: re.Match[str]) -> str:
+    for group in match.groups():
+        if group:
+            return group
+    return ""
 
 
 @dataclass(frozen=True)
@@ -226,46 +354,79 @@ class MemoryService:
         low = (content or "").lower()
         return any(marker in low for marker in SENSITIVE_MARKERS)
 
-    def extract_candidates(self, text: str, *, explicit: bool) -> List[MemoryCandidate]:
+    def extract_candidates(
+        self,
+        text: str,
+        *,
+        explicit: bool,
+        locale: Optional[str] = None,
+    ) -> List[MemoryCandidate]:
         """Deterministically extract only user-authored preferences/constraints/views."""
+        loc = normalize_locale(locale) if locale is not None else get_locale()
         content = _normalise_space(text)
         if not content or self.contains_sensitive_material(content):
             return []
         if "记住" in content:
             content = _normalise_space(content.split("记住", 1)[1])
+        else:
+            content = _normalise_space(_EN_REMEMBER_PREFIX_RE.sub("", content, count=1))
         if not content:
             return []
 
         candidates: List[MemoryCandidate] = []
         confidence = 1.0 if explicit else 0.9
 
-        risk_match = re.search(r"(?:风险偏好(?:是|为|：)?|我(?:比较|更)?偏)(保守|稳健|中性|激进)", content)
+        risk_match = re.search(
+            r"(?:风险偏好(?:是|为|：)?|我(?:比较|更)?偏)(保守|稳健|中性|激进)",
+            content,
+        )
+        canonical_risk: Optional[str] = None
         if risk_match:
             raw = risk_match.group(1)
-            value = "保守" if raw == "稳健" else raw
+            canonical_risk = "保守" if raw == "稳健" else raw
+        else:
+            risk_en = _EN_RISK_RE.search(content)
+            if risk_en:
+                mapped = _EN_RISK_MAP.get(risk_en.group(1).lower())
+                if mapped:
+                    canonical_risk = mapped[0]
+        if canonical_risk is not None:
+            risk_label = t(f"memory.risk.{_ZH_RISK_KEY[canonical_risk]}", locale=loc)
             candidates.append(
                 MemoryCandidate(
                     "shared",
                     "preference",
                     "risk_preference",
-                    f"风险偏好：{value}",
-                    {"value": value},
+                    t("memory.content.risk_preference", locale=loc, value=risk_label),
+                    {"value": canonical_risk},
                     confidence=confidence,
                     importance=1.0,
                 )
             )
 
-        timeframe_match = re.search(r"(?:偏好|主要做|主要看|投资周期(?:是|为|：)?)(短线|中线|中长线|长线)", content)
+        timeframe_match = re.search(
+            r"(?:偏好|主要做|主要看|投资周期(?:是|为|：)?)(短线|中线|中长线|长线)",
+            content,
+        )
+        canonical_tf: Optional[str] = None
         if timeframe_match:
             raw = timeframe_match.group(1)
-            value = "中线" if raw == "中长线" else raw
+            canonical_tf = "中线" if raw == "中长线" else raw
+        else:
+            tf_en = _EN_TIMEFRAME_RE.search(content)
+            if tf_en:
+                mapped_tf = _EN_TIMEFRAME_MAP.get(_first_match_group(tf_en).lower())
+                if mapped_tf:
+                    canonical_tf = mapped_tf[0]
+        if canonical_tf is not None:
+            tf_label = t(f"memory.timeframe.{_ZH_TIMEFRAME_KEY[canonical_tf]}", locale=loc)
             candidates.append(
                 MemoryCandidate(
                     "shared",
                     "preference",
                     "investment_timeframe",
-                    f"投资周期偏好：{value}",
-                    {"value": value},
+                    t("memory.content.investment_timeframe", locale=loc, value=tf_label),
+                    {"value": canonical_tf},
                     confidence=confidence,
                     importance=0.9,
                 )
@@ -275,7 +436,7 @@ class MemoryService:
             r"(?:单笔|每笔).*?(?:不超过|不能超过|最多|上限(?:是|为)?).*?([0-9]+(?:\.[0-9]+)?)\s*(USDT|USDC|SOL|USD|美元)",
             content,
             re.IGNORECASE,
-        )
+        ) or _EN_MAX_TRADE_RE.search(content)
         if max_trade:
             amount = float(max_trade.group(1))
             currency = max_trade.group(2).upper().replace("美元", "USD")
@@ -284,7 +445,12 @@ class MemoryService:
                     "trading",
                     "constraint",
                     "max_trade_amount",
-                    f"单笔交易不超过 {amount:g} {currency}",
+                    t(
+                        "memory.content.max_trade_amount",
+                        locale=loc,
+                        amount=f"{amount:g}",
+                        currency=currency,
+                    ),
                     {"amount": amount, "currency": currency},
                     confidence=confidence,
                     importance=1.0,
@@ -295,7 +461,7 @@ class MemoryService:
             r"流动性.*?(?:超过|大于|至少|不低于)\s*([0-9]+(?:\.[0-9]+)?)\s*(万|亿|[kKmM])?\s*(?:美元|USD|USDT)?",
             content,
             re.IGNORECASE,
-        )
+        ) or _EN_LIQUIDITY_RE.search(content)
         if liquidity:
             value = _scaled_number(liquidity.group(1), liquidity.group(2) or "")
             candidates.append(
@@ -303,7 +469,7 @@ class MemoryService:
                     "trading",
                     "constraint",
                     "minimum_liquidity_usd",
-                    f"只考虑流动性不低于 ${value:,.0f} 的资产",
+                    t("memory.content.minimum_liquidity_usd", locale=loc, value=f"{value:,.0f}"),
                     {"minimum_usd": value},
                     confidence=confidence,
                     importance=1.0,
@@ -316,22 +482,25 @@ class MemoryService:
             r"|上线(?:时间)?\s*(?:至少|不少于|不低于|满)\s*([0-9]+)\s*天"
             r")",
             content,
-        )
+        ) or _EN_LISTING_AGE_RE.search(content)
         if listing_age:
-            days = int(listing_age.group(1) or listing_age.group(2))
+            days = int(_first_match_group(listing_age))
             candidates.append(
                 MemoryCandidate(
                     "trading",
                     "constraint",
                     "minimum_listing_age_days",
-                    f"排除上线不足 {days} 天的资产",
+                    t("memory.content.minimum_listing_age_days", locale=loc, days=days),
                     {"minimum_days": days},
                     confidence=confidence,
                     importance=1.0,
                 )
             )
 
-        excluded = re.search(r"(?:不碰|不买|排除)\s*([A-Z][A-Z0-9]{1,11})(?:\s|、|，|,|$)", content)
+        excluded = (
+            re.search(r"(?:不碰|不买|排除)\s*([A-Z][A-Z0-9]{1,11})(?:\s|、|，|,|$)", content)
+            or _EN_EXCLUDED_RE.search(content)
+        )
         if excluded:
             symbol = _safe_symbol(excluded.group(1))
             if symbol:
@@ -340,7 +509,7 @@ class MemoryService:
                         "trading",
                         "constraint",
                         f"excluded_asset:{symbol}",
-                        f"不交易 {symbol}",
+                        t("memory.content.excluded_asset", locale=loc, symbol=symbol),
                         {"symbol": symbol, "excluded": True},
                         asset_symbol=symbol,
                         confidence=confidence,
@@ -348,7 +517,10 @@ class MemoryService:
                     )
                 )
 
-        watched = re.search(r"(?:关注|喜欢|主要看|只看|观察)\s*([A-Z][A-Z0-9]{1,11})(?:\s|、|，|,|$)", content)
+        watched = (
+            re.search(r"(?:关注|喜欢|主要看|只看|观察)\s*([A-Z][A-Z0-9]{1,11})(?:\s|、|，|,|$)", content)
+            or _EN_WATCHED_RE.search(content)
+        )
         if watched:
             symbol = _safe_symbol(watched.group(1))
             if symbol:
@@ -357,7 +529,7 @@ class MemoryService:
                         "shared",
                         "watchlist",
                         f"watchlist:{symbol}",
-                        f"关注资产：{symbol}",
+                        t("memory.content.watchlist", locale=loc, symbol=symbol),
                         {"symbol": symbol},
                         asset_symbol=symbol,
                         confidence=confidence,
@@ -365,7 +537,10 @@ class MemoryService:
                     )
                 )
 
-        thesis_marker = re.search(r"(?:我认为|我觉得|我看好|我不看好|我的观点(?:是|：)?)", content)
+        thesis_marker = (
+            re.search(r"(?:我认为|我觉得|我看好|我不看好|我的观点(?:是|：)?)", content)
+            or _EN_THESIS_RE.search(content)
+        )
         if thesis_marker:
             symbols = re.findall(r"(?<![A-Za-z0-9])([A-Z][A-Z0-9]{1,11})(?![A-Za-z0-9])", content)
             symbol = _safe_symbol(symbols[0]) if symbols else None
@@ -405,20 +580,23 @@ class MemoryService:
     def validate_candidate(
         self,
         candidate: MemoryCandidate | Dict[str, Any],
+        *,
+        locale: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Normalize a user-confirmed candidate without changing persistent state."""
+        loc = normalize_locale(locale) if locale is not None else get_locale()
         raw = candidate.to_dict() if isinstance(candidate, MemoryCandidate) else dict(candidate)
         namespace = str(raw.get("namespace") or "trading")
         memory_type = str(raw.get("memory_type") or "note")
         content = _normalise_space(str(raw.get("content") or ""))
         if namespace not in ALLOWED_NAMESPACES:
-            raise ValueError("无效的记忆 namespace")
+            raise ValueError(t("memory.err.invalid_namespace", locale=loc))
         if memory_type not in ALLOWED_MEMORY_TYPES:
-            raise ValueError("无效的记忆类型")
+            raise ValueError(t("memory.err.invalid_type", locale=loc))
         if not content:
-            raise ValueError("记忆内容不能为空")
+            raise ValueError(t("memory.err.empty_content", locale=loc))
         if self.contains_sensitive_material(content):
-            raise ValueError("出于安全原因，不能保存助记词、私钥等敏感内容")
+            raise ValueError(t("memory.err.sensitive", locale=loc))
         memory_key = str(raw.get("memory_key") or "").strip() or (
             f"note:{hashlib.sha256(content.encode('utf-8')).hexdigest()[:16]}"
         )
@@ -426,7 +604,7 @@ class MemoryService:
             confidence = max(0.0, min(1.0, float(raw.get("confidence", 1.0))))
             importance = max(0.0, min(1.0, float(raw.get("importance", 0.7))))
         except (TypeError, ValueError) as exc:
-            raise ValueError("记忆置信度和重要性必须是数字") from exc
+            raise ValueError(t("memory.err.scores_numeric", locale=loc)) from exc
         return {
             **raw,
             "namespace": namespace,
@@ -490,26 +668,21 @@ class MemoryService:
     def is_show_command(message: str) -> bool:
         text = _normalise_space(message)
         return bool(
-            re.search(r"(?:你|系统)?(?:记住|保存)了我什么", text)
-            or re.search(r"(?:查看|展示|列出).*(?:我的)?记忆", text)
-            or text in {"我的记忆", "记忆列表"}
+            text in {"我的记忆", "记忆列表"}
+            or any(pattern.search(text) for pattern in _SHOW_MEMORY_PATTERNS)
         )
 
     @staticmethod
     def is_explicit_remember_command(message: str) -> bool:
-        return bool(re.search(r"(?:请)?记住", message or ""))
+        text = _normalise_space(message)
+        return any(pattern.search(text) for pattern in _EXPLICIT_REMEMBER_PATTERNS)
 
     @staticmethod
     def is_implicit_memory_statement(message: str) -> bool:
         text = message or ""
         if MemoryService.is_explicit_remember_command(text):
             return False
-        return bool(
-            re.search(
-                r"(?:我的风险偏好|我(?:(?:平时|一直|主要)?(?:一般|通常|只|不|比较|更|喜欢|偏好|关注|看好)|平时只|主要看)|单笔|每笔|流动性.*(?:至少|不低于|超过))",
-                text,
-            )
-        )
+        return any(pattern.search(text) for pattern in _IMPLICIT_MEMORY_PATTERNS)
 
     def handle_command(
         self,
@@ -517,51 +690,54 @@ class MemoryService:
         message: str,
         *,
         session_id: Optional[str] = None,
+        locale: Optional[str] = None,
     ) -> Dict[str, Any]:
+        loc = normalize_locale(locale) if locale is not None else get_locale()
         text = _normalise_space(message)
         if self.is_show_command(text):
             items = [public_memory_item(item) for item in self.storage.list_memories(owner_id, limit=100)]
             if items:
                 lines = [f"- {item['content']}" for item in items]
-                reply = "我目前记住了：\n\n" + "\n".join(lines)
+                reply = t("memory.reply.listed_header", locale=loc) + "\n".join(lines)
             else:
-                reply = "我目前还没有保存你的长期偏好、约束或观点。"
+                reply = t("memory.reply.empty", locale=loc)
             return {
                 "handled": True,
                 "reply": reply,
-                "memory_update": {"action": "listed", "title": "我的记忆", "items": items},
+                "memory_update": {
+                    "action": "listed",
+                    "title": t("memory.title.listed", locale=loc),
+                    "items": items,
+                },
             }
 
-        clear_all = bool(re.search(r"(?:清除|删除|忘掉).*(?:全部|所有).*(?:记忆|偏好|观点)", text))
+        clear_all = any(pattern.search(text) for pattern in _CLEAR_ALL_MEMORY_PATTERNS)
         if clear_all:
             count = self.storage.forget_memories(owner_id)
             return {
                 "handled": True,
-                "reply": f"已清除 {count} 条长期记忆。历史聊天和链上交易记录不会因此删除。",
+                "reply": t("memory.reply.cleared", locale=loc, count=count),
                 "memory_update": {
                     "action": "cleared",
-                    "title": "已清除长期记忆",
+                    "title": t("memory.title.cleared", locale=loc),
                     "count": count,
                     "items": [],
                 },
             }
 
-        forget_match = re.search(
-            r"(?:忘掉|删除|清除)(?:我对|关于|我的)?\s*(.+?)(?:的观点|的偏好|的记忆)?$",
-            text,
-        )
-        if forget_match and "记住" not in text:
+        forget_match = _ZH_FORGET_RE.search(text) or _EN_FORGET_RE.search(text)
+        if forget_match and "记住" not in text and not self.is_explicit_remember_command(text):
             query = _normalise_space(forget_match.group(1))
-            query = re.sub(r"^(?:这条|这一条|这类)$", "", query)
+            query = re.sub(r"^(?:这条|这一条|这类|this|that|it|the)$", "", query, flags=re.I)
             if query:
                 count = self.storage.forget_memories(owner_id, query=query)
-                reply = f"已删除与“{query}”相关的 {count} 条长期记忆。"
+                reply = t("memory.reply.forgotten", locale=loc, query=query, count=count)
                 return {
                     "handled": True,
                     "reply": reply,
                     "memory_update": {
                         "action": "forgotten",
-                        "title": "已忘记",
+                        "title": t("memory.title.forgotten", locale=loc),
                         "query": query,
                         "count": count,
                         "items": [],
@@ -572,27 +748,32 @@ class MemoryService:
             if self.contains_sensitive_material(text):
                 return {
                     "handled": True,
-                    "reply": "出于安全原因，我不会保存助记词、私钥或其他钱包恢复信息。",
+                    "reply": t("memory.reply.rejected_sensitive", locale=loc),
                     "memory_update": {
                         "action": "rejected",
-                        "title": "未保存敏感内容",
+                        "title": t("memory.title.rejected_sensitive", locale=loc),
                         "items": [],
                     },
                 }
-            candidates = self.extract_candidates(text, explicit=True)
+            candidates = self.extract_candidates(text, explicit=True, locale=loc)
             if not candidates:
                 return {
                     "handled": True,
-                    "reply": "这条内容没有可安全保存的偏好或事项，请换一种更明确的表达。",
-                    "memory_update": {"action": "rejected", "title": "未保存", "items": []},
+                    "reply": t("memory.reply.rejected_empty", locale=loc),
+                    "memory_update": {
+                        "action": "rejected",
+                        "title": t("memory.title.rejected", locale=loc),
+                        "items": [],
+                    },
                 }
             items = self.store_candidates(owner_id, candidates, session_id=session_id)
             return {
                 "handled": True,
-                "reply": "已记住：\n\n" + "\n".join(f"- {item['content']}" for item in items),
+                "reply": t("memory.reply.stored_header", locale=loc)
+                + "\n".join(f"- {item['content']}" for item in items),
                 "memory_update": {
                     "action": "stored",
-                    "title": "已记住",
+                    "title": t("memory.title.stored", locale=loc),
                     "items": items,
                     "can_undo": True,
                 },
@@ -600,15 +781,21 @@ class MemoryService:
 
         return {"handled": False}
 
-    def propose_from_message(self, message: str) -> Optional[Dict[str, Any]]:
+    def propose_from_message(
+        self,
+        message: str,
+        *,
+        locale: Optional[str] = None,
+    ) -> Optional[Dict[str, Any]]:
         if not self.is_implicit_memory_statement(message):
             return None
-        candidates = self.extract_candidates(message, explicit=False)
+        loc = normalize_locale(locale) if locale is not None else get_locale()
+        candidates = self.extract_candidates(message, explicit=False, locale=loc)
         if not candidates:
             return None
         return {
             "action": "proposed",
-            "title": "是否保存为长期偏好？",
+            "title": t("memory.title.proposed", locale=loc),
             "items": [candidate.to_dict() for candidate in candidates],
         }
 
@@ -625,6 +812,7 @@ class MemoryService:
         token_budget: int,
         namespaces: Optional[Sequence[str]] = None,
         include_events: bool = True,
+        touch: bool = True,
     ) -> Dict[str, Any]:
         allowed = set(namespaces or ("shared", "trading", "investment"))
         active_items = [
@@ -679,7 +867,25 @@ class MemoryService:
                 events.append(safe_event)
                 used += cost
 
-        self.storage.touch_memories(owner_id, [str(item.get("id") or "") for item in selected])
+        if touch and selected:
+            cutoff_iso = (
+                datetime.now(timezone.utc) - timedelta(seconds=_TOUCH_COOLDOWN_SECONDS)
+            ).isoformat()
+            stale_ids = [
+                str(item.get("id") or "")
+                for item in selected
+                if item.get("id")
+                and (
+                    not item.get("last_used_at")
+                    or str(item.get("last_used_at")) <= cutoff_iso
+                )
+            ]
+            if stale_ids:
+                self.storage.touch_memories(
+                    owner_id,
+                    stale_ids,
+                    min_interval_seconds=_TOUCH_COOLDOWN_SECONDS,
+                )
         return {"memories": selected, "events": events, "estimated_tokens": used}
 
     def build_context(self, owner_id: str, query: str, *, token_budget: int) -> Dict[str, Any]:

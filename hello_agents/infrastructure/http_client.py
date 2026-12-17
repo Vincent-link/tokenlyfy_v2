@@ -50,7 +50,7 @@ def get_http_limits() -> httpx.Limits:
     )
 
 
-_DEFAULT_LIMITS = get_http_limits()
+_DEFAULT_LIMITS: httpx.Limits | None = None
 
 
 def get_sync_http_client() -> httpx.Client:

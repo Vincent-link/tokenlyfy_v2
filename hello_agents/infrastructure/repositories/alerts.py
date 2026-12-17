@@ -4,7 +4,17 @@ from __future__ import annotations
 import json
 import logging
 from typing import Any, Dict, List, Optional
-from hello_agents.infrastructure.database import Repository, acquire_write_lock
+from sqlalchemy import delete, func, insert, or_, select, update
+from hello_agents.infrastructure.database import (
+    Repository,
+    acquire_write_lock,
+    dialect_insert,
+)
+from hello_agents.infrastructure.tables import (
+    alert_notifications,
+    price_alerts,
+    push_subscriptions,
+)
 from .common import (
     _utc_now_iso,
     PushSubscriptionLimitExceeded,
@@ -28,31 +38,25 @@ class AlertsRepository(Repository):
         expires_at: Optional[str] = None,
     ) -> Dict[str, Any]:
         now = _utc_now_iso()
+        insert_stmt = insert(price_alerts).values(
+            id=alert_id,
+            user_id=user_id,
+            mint=mint,
+            symbol=symbol,
+            direction=direction,
+            threshold_usd=float(threshold_usd),
+            status="active",
+            one_shot=1,
+            last_price_usd=last_price_usd,
+            consecutive_hits=0,
+            created_at=now,
+            updated_at=now,
+            expires_at=expires_at,
+        )
+        select_stmt = select(price_alerts).where(price_alerts.c.id == alert_id)
         with self.connect() as conn:
-            conn.execute(
-                """
-                INSERT INTO price_alerts (
-                    id, user_id, mint, symbol, direction, threshold_usd, status,
-                    one_shot, last_price_usd, consecutive_hits, created_at,
-                    updated_at, expires_at
-                ) VALUES (?, ?, ?, ?, ?, ?, 'active', 1, ?, 0, ?, ?, ?)
-                """,
-                (
-                    alert_id,
-                    user_id,
-                    mint,
-                    symbol,
-                    direction,
-                    float(threshold_usd),
-                    last_price_usd,
-                    now,
-                    now,
-                    expires_at,
-                ),
-            )
-            row = conn.execute(
-                "SELECT * FROM price_alerts WHERE id = ?", (alert_id,)
-            ).fetchone()
+            conn.execute(insert_stmt)
+            row = conn.execute(select_stmt).fetchone()
             conn.commit()
         return dict(row) if row else {}
 
@@ -74,65 +78,80 @@ class AlertsRepository(Repository):
     def expire_due_price_alerts(self, *, now: Optional[str] = None) -> int:
         """Materialize expired price alerts in background maintenance ticks."""
         effective_now = now or _utc_now_iso()
-        with self.connect() as conn:
-            cursor = conn.execute(
-                """
-                UPDATE price_alerts
-                SET status = 'expired', consecutive_hits = 0, updated_at = ?
-                WHERE status IN ('active', 'paused')
-                  AND expires_at IS NOT NULL AND expires_at <= ?
-                """,
-                (effective_now, effective_now),
+        stmt = (
+            update(price_alerts)
+            .where(
+                price_alerts.c.status.in_(("active", "paused")),
+                price_alerts.c.expires_at.is_not(None),
+                price_alerts.c.expires_at <= effective_now,
             )
+            .values(status="expired", consecutive_hits=0, updated_at=effective_now)
+        )
+        with self.connect() as conn:
+            cursor = conn.execute(stmt)
             conn.commit()
             return int(cursor.rowcount or 0)
 
-    def get_price_alert(self, user_id: str, alert_id: str) -> Optional[Dict[str, Any]]:
+    def get_price_alert(
+        self, user_id: str, alert_id: str
+    ) -> Optional[Dict[str, Any]]:
         now = _utc_now_iso()
+        stmt = select(price_alerts).where(
+            price_alerts.c.id == alert_id,
+            price_alerts.c.user_id == user_id,
+        )
         with self.connect() as conn:
-            row = conn.execute(
-                "SELECT * FROM price_alerts WHERE id = ? AND user_id = ?",
-                (alert_id, user_id),
-            ).fetchone()
+            row = conn.execute(stmt).fetchone()
         return self._project_alert_expiry(dict(row), now=now) if row else None
 
     def list_price_alerts(
         self, user_id: str, *, limit: int = 100
     ) -> List[Dict[str, Any]]:
         now = _utc_now_iso()
+        stmt = (
+            select(price_alerts)
+            .where(price_alerts.c.user_id == user_id)
+            .order_by(price_alerts.c.created_at.desc())
+            .limit(max(1, min(int(limit), 200)))
+        )
         with self.connect() as conn:
-            rows = conn.execute(
-                "SELECT * FROM price_alerts WHERE user_id = ? ORDER BY created_at DESC LIMIT ?",
-                (user_id, max(1, min(int(limit), 200))),
-            ).fetchall()
+            rows = conn.execute(stmt).fetchall()
         return [self._project_alert_expiry(dict(row), now=now) for row in rows]
 
     def list_open_price_alerts(self, user_id: str) -> List[Dict[str, Any]]:
         """List all non-expired active/paused alerts for a user without a 100-row history cap."""
         now = _utc_now_iso()
+        stmt = (
+            select(price_alerts)
+            .where(
+                price_alerts.c.user_id == user_id,
+                price_alerts.c.status.in_(("active", "paused")),
+                or_(
+                    price_alerts.c.expires_at.is_(None),
+                    price_alerts.c.expires_at > now,
+                ),
+            )
+            .order_by(price_alerts.c.created_at.desc())
+        )
         with self.connect() as conn:
-            rows = conn.execute(
-                """
-                SELECT * FROM price_alerts
-                WHERE user_id = ? AND status IN ('active', 'paused')
-                  AND (expires_at IS NULL OR expires_at > ?)
-                ORDER BY created_at DESC
-                """,
-                (user_id, now),
-            ).fetchall()
+            rows = conn.execute(stmt).fetchall()
         return [dict(row) for row in rows]
 
     def list_active_price_alerts(self) -> List[Dict[str, Any]]:
         now = _utc_now_iso()
+        stmt = (
+            select(price_alerts)
+            .where(
+                price_alerts.c.status == "active",
+                or_(
+                    price_alerts.c.expires_at.is_(None),
+                    price_alerts.c.expires_at > now,
+                ),
+            )
+            .order_by(price_alerts.c.mint, price_alerts.c.created_at)
+        )
         with self.connect() as conn:
-            rows = conn.execute(
-                """
-                SELECT * FROM price_alerts
-                WHERE status = 'active' AND (expires_at IS NULL OR expires_at > ?)
-                ORDER BY mint, created_at
-                """,
-                (now,),
-            ).fetchall()
+            rows = conn.execute(stmt).fetchall()
         return [dict(row) for row in rows]
 
     def set_price_alert_status(
@@ -146,28 +165,34 @@ class AlertsRepository(Repository):
             "cancelled": ("active", "paused"),
         }[status]
         now = _utc_now_iso()
-        placeholders = ",".join("?" for _ in allowed_from)
+        expire_stmt = (
+            update(price_alerts)
+            .where(
+                price_alerts.c.id == alert_id,
+                price_alerts.c.user_id == user_id,
+                price_alerts.c.status.in_(("active", "paused")),
+                price_alerts.c.expires_at.is_not(None),
+                price_alerts.c.expires_at <= now,
+            )
+            .values(status="expired", consecutive_hits=0, updated_at=now)
+        )
+        update_stmt = (
+            update(price_alerts)
+            .where(
+                price_alerts.c.id == alert_id,
+                price_alerts.c.user_id == user_id,
+                price_alerts.c.status.in_(allowed_from),
+            )
+            .values(status=status, consecutive_hits=0, updated_at=now)
+        )
+        select_stmt = select(price_alerts).where(
+            price_alerts.c.id == alert_id,
+            price_alerts.c.user_id == user_id,
+        )
         with self.connect() as conn:
-            conn.execute(
-                """
-                UPDATE price_alerts
-                SET status = 'expired', consecutive_hits = 0, updated_at = ?
-                WHERE id = ? AND user_id = ? AND status IN ('active', 'paused')
-                  AND expires_at IS NOT NULL AND expires_at <= ?
-                """,
-                (now, alert_id, user_id, now),
-            )
-            cursor = conn.execute(
-                f"""
-                UPDATE price_alerts SET status = ?, consecutive_hits = 0, updated_at = ?
-                WHERE id = ? AND user_id = ? AND status IN ({placeholders})
-                """,
-                (status, now, alert_id, user_id, *allowed_from),
-            )
-            row = conn.execute(
-                "SELECT * FROM price_alerts WHERE id = ? AND user_id = ?",
-                (alert_id, user_id),
-            ).fetchone()
+            conn.execute(expire_stmt)
+            cursor = conn.execute(update_stmt)
+            row = conn.execute(select_stmt).fetchone()
             conn.commit()
         return dict(row) if cursor.rowcount and row else None
 
@@ -176,21 +201,24 @@ class AlertsRepository(Repository):
     ) -> Optional[Dict[str, Any]]:
         """原子记录采样；连续命中后只生成一次通知。"""
         now = _utc_now_iso()
+        expire_stmt = (
+            update(price_alerts)
+            .where(
+                price_alerts.c.id == alert_id,
+                price_alerts.c.status == "active",
+                price_alerts.c.expires_at.is_not(None),
+                price_alerts.c.expires_at <= now,
+            )
+            .values(status="expired", consecutive_hits=0, updated_at=now)
+        )
+        select_active_stmt = select(price_alerts).where(
+            price_alerts.c.id == alert_id,
+            price_alerts.c.status == "active",
+        )
         with self.connect() as conn:
             acquire_write_lock(conn, f"price_alert:{alert_id}")
-            conn.execute(
-                """
-                UPDATE price_alerts
-                SET status = 'expired', consecutive_hits = 0, updated_at = ?
-                WHERE id = ? AND status = 'active'
-                  AND expires_at IS NOT NULL AND expires_at <= ?
-                """,
-                (now, alert_id, now),
-            )
-            row = conn.execute(
-                "SELECT * FROM price_alerts WHERE id = ? AND status = 'active'",
-                (alert_id,),
-            ).fetchone()
+            conn.execute(expire_stmt)
+            row = conn.execute(select_active_stmt).fetchone()
             if not row:
                 conn.commit()
                 return None
@@ -205,23 +233,33 @@ class AlertsRepository(Repository):
             hits = int(data.get("consecutive_hits") or 0) + 1 if met else 0
             if hits < max(1, int(required_hits)):
                 conn.execute(
-                    """
-                    UPDATE price_alerts SET last_price_usd = ?, consecutive_hits = ?, updated_at = ?
-                    WHERE id = ? AND status = 'active'
-                    """,
-                    (float(price_usd), hits, now, alert_id),
+                    update(price_alerts)
+                    .where(
+                        price_alerts.c.id == alert_id,
+                        price_alerts.c.status == "active",
+                    )
+                    .values(
+                        last_price_usd=float(price_usd),
+                        consecutive_hits=hits,
+                        updated_at=now,
+                    )
                 )
                 conn.commit()
                 return None
 
             cursor = conn.execute(
-                """
-                UPDATE price_alerts
-                SET last_price_usd = ?, consecutive_hits = ?, status = 'triggered',
-                    triggered_at = ?, updated_at = ?
-                WHERE id = ? AND status = 'active'
-                """,
-                (float(price_usd), hits, now, now, alert_id),
+                update(price_alerts)
+                .where(
+                    price_alerts.c.id == alert_id,
+                    price_alerts.c.status == "active",
+                )
+                .values(
+                    last_price_usd=float(price_usd),
+                    consecutive_hits=hits,
+                    status="triggered",
+                    triggered_at=now,
+                    updated_at=now,
+                )
             )
             if cursor.rowcount != 1:
                 conn.commit()
@@ -242,22 +280,20 @@ class AlertsRepository(Repository):
                 "direction": direction,
                 "url": "/chat",
             }
-            conn.execute(
-                """
-                INSERT OR IGNORE INTO alert_notifications (
-                    id, alert_id, user_id, title, body, payload, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    notification_id,
-                    alert_id,
-                    data["user_id"],
-                    title,
-                    body,
-                    json.dumps(payload, ensure_ascii=False),
-                    now,
-                ),
+            notif_stmt = (
+                dialect_insert(conn, alert_notifications)
+                .values(
+                    id=notification_id,
+                    alert_id=alert_id,
+                    user_id=data["user_id"],
+                    title=title,
+                    body=body,
+                    payload=json.dumps(payload, ensure_ascii=False),
+                    created_at=now,
+                )
+                .on_conflict_do_nothing()
             )
+            conn.execute(notif_stmt)
             conn.commit()
         return {
             "id": notification_id,
@@ -273,14 +309,16 @@ class AlertsRepository(Repository):
     def list_alert_notifications(
         self, user_id: str, *, unread_only: bool = False, limit: int = 50
     ) -> List[Dict[str, Any]]:
-        unread = " AND read_at IS NULL" if unread_only else ""
+        stmt = select(alert_notifications).where(
+            alert_notifications.c.user_id == user_id
+        )
+        if unread_only:
+            stmt = stmt.where(alert_notifications.c.read_at.is_(None))
+        stmt = stmt.order_by(alert_notifications.c.created_at.desc()).limit(
+            max(1, min(int(limit), 100))
+        )
         with self.connect() as conn:
-            rows = conn.execute(
-                "SELECT * FROM alert_notifications WHERE user_id = ?"
-                + unread
-                + " ORDER BY created_at DESC LIMIT ?",
-                (user_id, max(1, min(int(limit), 100))),
-            ).fetchall()
+            rows = conn.execute(stmt).fetchall()
         result: List[Dict[str, Any]] = []
         for row in rows:
             item = dict(row)
@@ -291,27 +329,34 @@ class AlertsRepository(Repository):
             result.append(item)
         return result
 
-    def mark_alert_notification_read(self, user_id: str, notification_id: str) -> bool:
-        with self.connect() as conn:
-            cursor = conn.execute(
-                """
-                UPDATE alert_notifications SET read_at = COALESCE(read_at, ?)
-                WHERE id = ? AND user_id = ?
-                """,
-                (_utc_now_iso(), notification_id, user_id),
+    def mark_alert_notification_read(
+        self, user_id: str, notification_id: str
+    ) -> bool:
+        now = _utc_now_iso()
+        stmt = (
+            update(alert_notifications)
+            .where(
+                alert_notifications.c.id == notification_id,
+                alert_notifications.c.user_id == user_id,
             )
+            .values(read_at=func.coalesce(alert_notifications.c.read_at, now))
+        )
+        with self.connect() as conn:
+            cursor = conn.execute(stmt)
             conn.commit()
         return cursor.rowcount > 0
 
     def mark_all_alert_notifications_read(self, user_id: str) -> int:
-        with self.connect() as conn:
-            cursor = conn.execute(
-                """
-                UPDATE alert_notifications SET read_at = ?
-                WHERE user_id = ? AND read_at IS NULL
-                """,
-                (_utc_now_iso(), user_id),
+        stmt = (
+            update(alert_notifications)
+            .where(
+                alert_notifications.c.user_id == user_id,
+                alert_notifications.c.read_at.is_(None),
             )
+            .values(read_at=_utc_now_iso())
+        )
+        with self.connect() as conn:
+            cursor = conn.execute(stmt)
             conn.commit()
         return int(cursor.rowcount)
 
@@ -328,14 +373,16 @@ class AlertsRepository(Repository):
 
         Returns ``True`` for a new endpoint and ``False`` for an update.
         """
-
         max_per_user = max(1, min(int(max_per_user), 100))
         now = _utc_now_iso()
         with self.connect() as conn:
-            acquire_write_lock(conn, f"push_endpoint:{endpoint}", f"push_user:{user_id}")
+            acquire_write_lock(
+                conn, f"push_endpoint:{endpoint}", f"push_user:{user_id}"
+            )
             existing = conn.execute(
-                "SELECT user_id FROM push_subscriptions WHERE endpoint = ?",
-                (endpoint,),
+                select(push_subscriptions.c.user_id).where(
+                    push_subscriptions.c.endpoint == endpoint
+                )
             ).fetchone()
             if existing:
                 if str(existing["user_id"]) != user_id:
@@ -343,44 +390,49 @@ class AlertsRepository(Repository):
                         "push endpoint belongs to another user"
                     )
                 conn.execute(
-                    """
-                    UPDATE push_subscriptions
-                    SET p256dh = ?, auth = ?, updated_at = ?
-                    WHERE endpoint = ? AND user_id = ?
-                    """,
-                    (p256dh, auth, now, endpoint, user_id),
+                    update(push_subscriptions)
+                    .where(
+                        push_subscriptions.c.endpoint == endpoint,
+                        push_subscriptions.c.user_id == user_id,
+                    )
+                    .values(p256dh=p256dh, auth=auth, updated_at=now)
                 )
                 conn.commit()
                 return False
             count_row = conn.execute(
-                "SELECT COUNT(*) AS count FROM push_subscriptions WHERE user_id = ?",
-                (user_id,),
+                select(func.count().label("count")).where(
+                    push_subscriptions.c.user_id == user_id
+                )
             ).fetchone()
             if int(count_row["count"] if count_row else 0) >= max_per_user:
                 raise PushSubscriptionLimitExceeded("push subscription limit reached")
             conn.execute(
-                """
-                INSERT INTO push_subscriptions (
-                    endpoint, user_id, p256dh, auth, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?)
-                """,
-                (endpoint, user_id, p256dh, auth, now, now),
+                insert(push_subscriptions).values(
+                    endpoint=endpoint,
+                    user_id=user_id,
+                    p256dh=p256dh,
+                    auth=auth,
+                    created_at=now,
+                    updated_at=now,
+                )
             )
             conn.commit()
             return True
 
     def list_push_subscriptions(self, user_id: str) -> List[Dict[str, Any]]:
+        stmt = select(push_subscriptions).where(
+            push_subscriptions.c.user_id == user_id
+        )
         with self.connect() as conn:
-            rows = conn.execute(
-                "SELECT * FROM push_subscriptions WHERE user_id = ?", (user_id,)
-            ).fetchall()
+            rows = conn.execute(stmt).fetchall()
         return [dict(row) for row in rows]
 
     def delete_push_subscription(self, user_id: str, endpoint: str) -> bool:
+        stmt = delete(push_subscriptions).where(
+            push_subscriptions.c.user_id == user_id,
+            push_subscriptions.c.endpoint == endpoint,
+        )
         with self.connect() as conn:
-            cursor = conn.execute(
-                "DELETE FROM push_subscriptions WHERE user_id = ? AND endpoint = ?",
-                (user_id, endpoint),
-            )
+            cursor = conn.execute(stmt)
             conn.commit()
         return cursor.rowcount > 0

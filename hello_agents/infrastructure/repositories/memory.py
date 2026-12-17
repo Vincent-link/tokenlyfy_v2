@@ -5,8 +5,20 @@ import json
 import logging
 import re
 import sqlite3
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
-from hello_agents.infrastructure.database import Repository
+from sqlalchemy import delete, insert, or_, select, text, update
+from hello_agents.infrastructure.database import (
+    Repository,
+    dialect_insert,
+    is_postgres_conn,
+    run_sql,
+)
+from hello_agents.infrastructure.tables import (
+    memory_events,
+    session_summaries,
+    user_memories,
+)
 from .common import _utc_now_iso
 
 logger = logging.getLogger(__name__)
@@ -14,10 +26,11 @@ logger = logging.getLogger(__name__)
 
 class MemoryRepository(Repository):
     def get_session_summary(self, session_id: str) -> Optional[Dict[str, Any]]:
+        stmt = select(session_summaries).where(
+            session_summaries.c.session_id == session_id
+        )
         with self.connect() as conn:
-            row = conn.execute(
-                "SELECT * FROM session_summaries WHERE session_id = ?", (session_id,)
-            ).fetchone()
+            row = conn.execute(stmt).fetchone()
         if not row:
             return None
         data = dict(row)
@@ -40,30 +53,27 @@ class MemoryRepository(Repository):
     ) -> None:
         now = _utc_now_iso()
         with self.connect() as conn:
-            conn.execute(
-                """
-                INSERT INTO session_summaries (
-                    session_id, summary, state_json, summarized_through_message_id,
-                    token_count, version, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(session_id) DO UPDATE SET
-                    summary = excluded.summary,
-                    state_json = excluded.state_json,
-                    summarized_through_message_id = excluded.summarized_through_message_id,
-                    token_count = excluded.token_count,
-                    version = excluded.version,
-                    updated_at = excluded.updated_at
-                """,
-                (
-                    session_id,
-                    summary,
-                    json.dumps(state or {}, ensure_ascii=False),
-                    int(summarized_through_message_id),
-                    int(token_count),
-                    int(version),
-                    now,
-                ),
+            stmt = dialect_insert(conn, session_summaries).values(
+                session_id=session_id,
+                summary=summary,
+                state_json=json.dumps(state or {}, ensure_ascii=False),
+                summarized_through_message_id=int(summarized_through_message_id),
+                token_count=int(token_count),
+                version=int(version),
+                updated_at=now,
             )
+            stmt = stmt.on_conflict_do_update(
+                index_elements=[session_summaries.c.session_id],
+                set_={
+                    "summary": stmt.excluded.summary,
+                    "state_json": stmt.excluded.state_json,
+                    "summarized_through_message_id": stmt.excluded.summarized_through_message_id,
+                    "token_count": stmt.excluded.token_count,
+                    "version": stmt.excluded.version,
+                    "updated_at": stmt.excluded.updated_at,
+                },
+            )
+            conn.execute(stmt)
             conn.commit()
 
     @staticmethod
@@ -97,71 +107,76 @@ class MemoryRepository(Repository):
         with self.connect() as conn:
             if memory_key:
                 duplicate = conn.execute(
-                    """
-                    SELECT * FROM user_memories
-                    WHERE owner_id = ? AND namespace = ? AND memory_type = ?
-                      AND memory_key = ? AND content = ? AND status = 'active'
-                    ORDER BY updated_at DESC LIMIT 1
-                    """,
-                    (owner_id, namespace, memory_type, memory_key, content),
+                    select(user_memories)
+                    .where(
+                        user_memories.c.owner_id == owner_id,
+                        user_memories.c.namespace == namespace,
+                        user_memories.c.memory_type == memory_type,
+                        user_memories.c.memory_key == memory_key,
+                        user_memories.c.content == content,
+                        user_memories.c.status == "active",
+                    )
+                    .order_by(user_memories.c.updated_at.desc())
+                    .limit(1)
                 ).fetchone()
                 if duplicate:
                     conn.execute(
-                        "UPDATE user_memories SET updated_at = ?, last_used_at = ? WHERE id = ?",
-                        (now, now, duplicate["id"]),
+                        update(user_memories)
+                        .where(user_memories.c.id == duplicate["id"])
+                        .values(updated_at=now, last_used_at=now)
                     )
                     conn.commit()
                     result = self._decode_memory_row(duplicate)
                     result["deduplicated"] = True
                     return result
                 conn.execute(
-                    """
-                    UPDATE user_memories SET status = 'superseded', updated_at = ?
-                    WHERE owner_id = ? AND namespace = ? AND memory_type = ?
-                      AND memory_key = ? AND status = 'active'
-                    """,
-                    (now, owner_id, namespace, memory_type, memory_key),
+                    update(user_memories)
+                    .where(
+                        user_memories.c.owner_id == owner_id,
+                        user_memories.c.namespace == namespace,
+                        user_memories.c.memory_type == memory_type,
+                        user_memories.c.memory_key == memory_key,
+                        user_memories.c.status == "active",
+                    )
+                    .values(status="superseded", updated_at=now)
                 )
             conn.execute(
-                """
-                INSERT INTO user_memories (
-                    id, owner_id, namespace, memory_type, memory_key, content,
-                    structured_value, asset_symbol, asset_mint, source_session_id,
-                    source_message_id, confidence, importance, status, created_at,
-                    updated_at, expires_at, last_used_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, NULL)
-                """,
-                (
-                    memory_id,
-                    owner_id,
-                    namespace,
-                    memory_type,
-                    memory_key,
-                    content,
-                    json.dumps(structured_value or {}, ensure_ascii=False),
-                    asset_symbol,
-                    asset_mint,
-                    source_session_id,
-                    source_message_id,
-                    float(confidence),
-                    float(importance),
-                    now,
-                    now,
-                    expires_at,
-                ),
+                insert(user_memories).values(
+                    id=memory_id,
+                    owner_id=owner_id,
+                    namespace=namespace,
+                    memory_type=memory_type,
+                    memory_key=memory_key,
+                    content=content,
+                    structured_value=json.dumps(
+                        structured_value or {}, ensure_ascii=False
+                    ),
+                    asset_symbol=asset_symbol,
+                    asset_mint=asset_mint,
+                    source_session_id=source_session_id,
+                    source_message_id=source_message_id,
+                    confidence=float(confidence),
+                    importance=float(importance),
+                    status="active",
+                    created_at=now,
+                    updated_at=now,
+                    expires_at=expires_at,
+                    last_used_at=None,
+                )
             )
             row = conn.execute(
-                "SELECT * FROM user_memories WHERE id = ?", (memory_id,)
+                select(user_memories).where(user_memories.c.id == memory_id)
             ).fetchone()
             conn.commit()
         return self._decode_memory_row(row) if row else {}
 
     def get_memory(self, owner_id: str, memory_id: str) -> Optional[Dict[str, Any]]:
+        stmt = select(user_memories).where(
+            user_memories.c.id == memory_id,
+            user_memories.c.owner_id == owner_id,
+        )
         with self.connect() as conn:
-            row = conn.execute(
-                "SELECT * FROM user_memories WHERE id = ? AND owner_id = ?",
-                (memory_id, owner_id),
-            ).fetchone()
+            row = conn.execute(stmt).fetchone()
         return self._decode_memory_row(row) if row else None
 
     def list_memories(
@@ -173,28 +188,32 @@ class MemoryRepository(Repository):
         status: str = "active",
         limit: int = 100,
     ) -> List[Dict[str, Any]]:
-        clauses = ["owner_id = ?"]
-        params: List[Any] = [owner_id]
+        conditions: List[Any] = [user_memories.c.owner_id == owner_id]
         if namespace:
-            clauses.append("namespace = ?")
-            params.append(namespace)
+            conditions.append(user_memories.c.namespace == namespace)
         if memory_type:
-            clauses.append("memory_type = ?")
-            params.append(memory_type)
+            conditions.append(user_memories.c.memory_type == memory_type)
         if status:
-            clauses.append("status = ?")
-            params.append(status)
+            conditions.append(user_memories.c.status == status)
         if status == "active":
-            clauses.append("(expires_at IS NULL OR expires_at > ?)")
-            params.append(_utc_now_iso())
-        params.append(max(1, min(int(limit), 500)))
-        sql = (
-            "SELECT * FROM user_memories WHERE "
-            + " AND ".join(clauses)
-            + " ORDER BY importance DESC, updated_at DESC LIMIT ?"
+            now = _utc_now_iso()
+            conditions.append(
+                or_(
+                    user_memories.c.expires_at.is_(None),
+                    user_memories.c.expires_at > now,
+                )
+            )
+        stmt = (
+            select(user_memories)
+            .where(*conditions)
+            .order_by(
+                user_memories.c.importance.desc(),
+                user_memories.c.updated_at.desc(),
+            )
+            .limit(max(1, min(int(limit), 500)))
         )
         with self.connect() as conn:
-            rows = conn.execute(sql, params).fetchall()
+            rows = conn.execute(stmt).fetchall()
         return [self._decode_memory_row(row) for row in rows]
 
     def search_memories(
@@ -211,79 +230,85 @@ class MemoryRepository(Repository):
         match_query = " OR ".join(
             '"' + term.replace('"', '""') + '"' for term in terms[:20]
         )
-        clauses = [
-            "m.owner_id = ?",
-            "m.status = 'active'",
-            "(m.expires_at IS NULL OR m.expires_at > ?)",
-        ]
-        params: List[Any] = [match_query, owner_id, _utc_now_iso()]
-        if namespace:
-            clauses.append("m.namespace = ?")
-            params.append(namespace)
-        params.append(max(1, min(int(limit), 200)))
+        limit_val = max(1, min(int(limit), 200))
+        now = _utc_now_iso()
+        ns_clause = " AND m.namespace = :namespace" if namespace else ""
         rows: List[Any] = []
-        is_postgres = getattr(self.database, "dialect", "sqlite") == "postgresql"
-        if is_postgres:
-            pg_tokens: List[str] = []
-            seen_tokens: set[str] = set()
-            for term in terms[:20]:
-                for token in re.findall(r"[^\W_]+", term):
-                    lowered_tok = token.lower()
-                    if lowered_tok and lowered_tok not in seen_tokens:
-                        seen_tokens.add(lowered_tok)
-                        pg_tokens.append(lowered_tok)
-                        if len(pg_tokens) >= 20:
-                            break
-                if len(pg_tokens) >= 20:
-                    break
-            if pg_tokens:
-                pg_clauses = [
-                    "m.owner_id = ?",
-                    "m.status = 'active'",
-                    "(m.expires_at IS NULL OR m.expires_at > ?)",
-                ]
-                pg_query = " | ".join(pg_tokens)
-                pg_params: List[Any] = [pg_query, pg_query, owner_id, _utc_now_iso()]
-                if namespace:
-                    pg_clauses.append("m.namespace = ?")
-                    pg_params.append(namespace)
-                pg_params.append(max(1, min(int(limit), 200)))
-                ts_expr = (
-                    "to_tsvector('simple', coalesce(m.content, '') || ' ' || "
-                    "coalesce(m.memory_key, '') || ' ' || "
-                    "coalesce(m.asset_symbol, '') || ' ' || "
-                    "coalesce(m.asset_mint, ''))"
-                )
-                try:
-                    with self.connect() as conn:
-                        rows = conn.execute(
-                            f"""
-                            SELECT m.*, ts_rank({ts_expr}, to_tsquery('simple', CAST(? AS TEXT))) AS rank
-                            FROM user_memories m
-                            WHERE {ts_expr} @@ to_tsquery('simple', CAST(? AS TEXT))
-                              AND """
-                            + " AND ".join(pg_clauses)
-                            + " ORDER BY rank DESC, m.importance DESC LIMIT ?",
-                            pg_params,
-                        ).fetchall()
-                except Exception:
-                    rows = []
-        else:
-            try:
-                with self.connect() as conn:
-                    rows = conn.execute(
+        with self.connect() as conn:
+            if is_postgres_conn(conn):
+                pg_tokens: List[str] = []
+                seen_tokens: set[str] = set()
+                for term in terms[:20]:
+                    for token in re.findall(r"[^\W_]+", term):
+                        lowered_tok = token.lower()
+                        if lowered_tok and lowered_tok not in seen_tokens:
+                            seen_tokens.add(lowered_tok)
+                            pg_tokens.append(lowered_tok)
+                            if len(pg_tokens) >= 20:
+                                break
+                    if len(pg_tokens) >= 20:
+                        break
+                if pg_tokens:
+                    pg_query = " | ".join(pg_tokens)
+                    ts_expr = (
+                        "to_tsvector('simple', coalesce(m.content, '') || ' ' || "
+                        "coalesce(m.memory_key, '') || ' ' || "
+                        "coalesce(m.asset_symbol, '') || ' ' || "
+                        "coalesce(m.asset_mint, ''))"
+                    )
+                    stmt = text(
+                        f"""
+                        SELECT m.*, ts_rank({ts_expr}, to_tsquery('simple', CAST(:pg_query AS TEXT))) AS rank
+                        FROM user_memories m
+                        WHERE {ts_expr} @@ to_tsquery('simple', CAST(:pg_query AS TEXT))
+                          AND m.owner_id = :owner_id
+                          AND m.status = 'active'
+                          AND (m.expires_at IS NULL OR m.expires_at > :now)
+                          {ns_clause}
+                        ORDER BY rank DESC, m.importance DESC
+                        LIMIT :limit
                         """
-                        SELECT m.*, bm25(user_memories_fts) AS rank
-                        FROM user_memories_fts
-                        JOIN user_memories m ON m.rowid = user_memories_fts.rowid
-                        WHERE user_memories_fts MATCH ? AND """
-                        + " AND ".join(clauses)
-                        + " ORDER BY rank ASC, m.importance DESC LIMIT ?",
-                        params,
-                    ).fetchall()
-            except sqlite3.OperationalError:
-                # FTS is an optimization; correctness is preserved by the bounded scan below.
-                rows = []
+                    )
+                    pg_params: Dict[str, Any] = {
+                        "pg_query": pg_query,
+                        "owner_id": owner_id,
+                        "now": now,
+                        "limit": limit_val,
+                    }
+                    if namespace:
+                        pg_params["namespace"] = namespace
+                    try:
+                        rows = run_sql(conn, stmt, pg_params).fetchall()
+                    except Exception:
+                        rows = []
+            else:
+                stmt = text(
+                    f"""
+                    SELECT m.*, bm25(user_memories_fts) AS rank
+                    FROM user_memories_fts
+                    JOIN user_memories m ON m.rowid = user_memories_fts.rowid
+                    WHERE user_memories_fts MATCH :match_query
+                      AND m.owner_id = :owner_id
+                      AND m.status = 'active'
+                      AND (m.expires_at IS NULL OR m.expires_at > :now)
+                      {ns_clause}
+                    ORDER BY rank ASC, m.importance DESC
+                    LIMIT :limit
+                    """
+                )
+                sqlite_params: Dict[str, Any] = {
+                    "match_query": match_query,
+                    "owner_id": owner_id,
+                    "now": now,
+                    "limit": limit_val,
+                }
+                if namespace:
+                    sqlite_params["namespace"] = namespace
+                try:
+                    rows = run_sql(conn, stmt, sqlite_params).fetchall()
+                except sqlite3.OperationalError:
+                    # FTS is an optimization; correctness is preserved by the bounded scan below.
+                    rows = []
 
         results = [self._decode_memory_row(row) for row in rows]
         # unicode61 does not segment every CJK phrase usefully. Merge a bounded substring
@@ -318,38 +343,42 @@ class MemoryRepository(Repository):
         current = self.get_memory(owner_id, memory_id)
         if not current or current.get("status") != "active":
             return None
-        fields: List[str] = ["updated_at = ?"]
-        params: List[Any] = [_utc_now_iso()]
+        values: Dict[str, Any] = {"updated_at": _utc_now_iso()}
         if content is not None:
-            fields.append("content = ?")
-            params.append(content)
+            values["content"] = content
         if structured_value is not None:
-            fields.append("structured_value = ?")
-            params.append(json.dumps(structured_value, ensure_ascii=False))
-        if importance is not None:
-            fields.append("importance = ?")
-            params.append(float(importance))
-        if expires_at is not None:
-            fields.append("expires_at = ?")
-            params.append(expires_at or None)
-        params.extend([memory_id, owner_id])
-        with self.connect() as conn:
-            conn.execute(
-                f"UPDATE user_memories SET {', '.join(fields)} WHERE id = ? AND owner_id = ?",
-                params,
+            values["structured_value"] = json.dumps(
+                structured_value, ensure_ascii=False
             )
+        if importance is not None:
+            values["importance"] = float(importance)
+        if expires_at is not None:
+            values["expires_at"] = expires_at or None
+        stmt = (
+            update(user_memories)
+            .where(
+                user_memories.c.id == memory_id,
+                user_memories.c.owner_id == owner_id,
+            )
+            .values(**values)
+        )
+        with self.connect() as conn:
+            conn.execute(stmt)
             conn.commit()
         return self.get_memory(owner_id, memory_id)
 
     def forget_memory(self, owner_id: str, memory_id: str) -> bool:
-        with self.connect() as conn:
-            cursor = conn.execute(
-                """
-                UPDATE user_memories SET status = 'deleted', updated_at = ?
-                WHERE id = ? AND owner_id = ? AND status = 'active'
-                """,
-                (_utc_now_iso(), memory_id, owner_id),
+        stmt = (
+            update(user_memories)
+            .where(
+                user_memories.c.id == memory_id,
+                user_memories.c.owner_id == owner_id,
+                user_memories.c.status == "active",
             )
+            .values(status="deleted", updated_at=_utc_now_iso())
+        )
+        with self.connect() as conn:
+            cursor = conn.execute(stmt)
             conn.commit()
         return cursor.rowcount > 0
 
@@ -360,45 +389,84 @@ class MemoryRepository(Repository):
         namespace: Optional[str] = None,
         query: Optional[str] = None,
     ) -> int:
-        clauses = ["owner_id = ?", "status = 'active'"]
-        params: List[Any] = [owner_id]
-        if namespace:
-            clauses.append("namespace = ?")
-            params.append(namespace)
-        if query:
-            escaped = (
-                str(query)
-                .replace("\\", "\\\\")
-                .replace("%", "\\%")
-                .replace("_", "\\_")
-            )
-            is_postgres = getattr(self.database, "dialect", "sqlite") == "postgresql"
-            like_op = "ILIKE" if is_postgres else "LIKE"
-            clauses.append(
-                f"(content {like_op} ? ESCAPE '\\' OR memory_key {like_op} ? ESCAPE '\\' OR asset_symbol {like_op} ? ESCAPE '\\')"
-            )
-            pattern = f"%{escaped}%"
-            params.extend([pattern, pattern, pattern])
-        params.insert(0, _utc_now_iso())
+        now = _utc_now_iso()
         with self.connect() as conn:
-            cursor = conn.execute(
-                "UPDATE user_memories SET status = 'deleted', updated_at = ? WHERE "
-                + " AND ".join(clauses),
-                params,
+            conditions: List[Any] = [
+                user_memories.c.owner_id == owner_id,
+                user_memories.c.status == "active",
+            ]
+            if namespace:
+                conditions.append(user_memories.c.namespace == namespace)
+            if query:
+                escaped = (
+                    str(query)
+                    .replace("\\", "\\\\")
+                    .replace("%", "\\%")
+                    .replace("_", "\\_")
+                )
+                pattern = f"%{escaped}%"
+                if is_postgres_conn(conn):
+                    conditions.append(
+                        or_(
+                            user_memories.c.content.ilike(pattern, escape="\\"),
+                            user_memories.c.memory_key.ilike(pattern, escape="\\"),
+                            user_memories.c.asset_symbol.ilike(pattern, escape="\\"),
+                        )
+                    )
+                else:
+                    conditions.append(
+                        or_(
+                            user_memories.c.content.like(pattern, escape="\\"),
+                            user_memories.c.memory_key.like(pattern, escape="\\"),
+                            user_memories.c.asset_symbol.like(pattern, escape="\\"),
+                        )
+                    )
+            stmt = (
+                update(user_memories)
+                .where(*conditions)
+                .values(status="deleted", updated_at=now)
             )
+            cursor = conn.execute(stmt)
             conn.commit()
         return int(cursor.rowcount)
 
-    def touch_memories(self, owner_id: str, memory_ids: List[str]) -> None:
-        ids = [item for item in memory_ids if item]
+    def touch_memories(
+        self,
+        owner_id: str,
+        memory_ids: List[str],
+        *,
+        min_interval_seconds: int = 0,
+    ) -> None:
+        ids = list(dict.fromkeys(item for item in memory_ids if item))
         if not ids:
             return
-        placeholders = ",".join("?" for _ in ids)
+        now_dt = datetime.now(timezone.utc)
+        now = now_dt.isoformat()
+        cutoff = (
+            (now_dt - timedelta(seconds=int(min_interval_seconds))).isoformat()
+            if min_interval_seconds > 0
+            else None
+        )
         with self.connect() as conn:
-            conn.execute(
-                f"UPDATE user_memories SET last_used_at = ? WHERE owner_id = ? AND id IN ({placeholders})",
-                [_utc_now_iso(), owner_id, *ids],
-            )
+            for start in range(0, len(ids), 500):
+                chunk = ids[start : start + 500]
+                conditions: List[Any] = [
+                    user_memories.c.owner_id == owner_id,
+                    user_memories.c.id.in_(chunk),
+                ]
+                if cutoff is not None:
+                    conditions.append(
+                        or_(
+                            user_memories.c.last_used_at.is_(None),
+                            user_memories.c.last_used_at <= cutoff,
+                        )
+                    )
+                stmt = (
+                    update(user_memories)
+                    .where(*conditions)
+                    .values(last_used_at=now)
+                )
+                conn.execute(stmt)
             conn.commit()
 
     def record_memory_event(
@@ -417,34 +485,34 @@ class MemoryRepository(Repository):
     ) -> Dict[str, Any]:
         timestamp = occurred_at or _utc_now_iso()
         with self.connect() as conn:
-            conn.execute(
-                """
-                INSERT OR IGNORE INTO memory_events (
-                    id, owner_id, namespace, event_type, event_key, payload,
-                    session_id, transaction_signature, occurred_at, expires_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    event_id,
-                    owner_id,
-                    namespace,
-                    event_type,
-                    event_key,
-                    json.dumps(payload or {}, ensure_ascii=False),
-                    session_id,
-                    transaction_signature,
-                    timestamp,
-                    expires_at,
-                ),
+            insert_stmt = (
+                dialect_insert(conn, memory_events)
+                .values(
+                    id=event_id,
+                    owner_id=owner_id,
+                    namespace=namespace,
+                    event_type=event_type,
+                    event_key=event_key,
+                    payload=json.dumps(payload or {}, ensure_ascii=False),
+                    session_id=session_id,
+                    transaction_signature=transaction_signature,
+                    occurred_at=timestamp,
+                    expires_at=expires_at,
+                )
+                .on_conflict_do_nothing()
             )
+            conn.execute(insert_stmt)
             if event_key:
                 row = conn.execute(
-                    "SELECT * FROM memory_events WHERE owner_id = ? AND namespace = ? AND event_key = ?",
-                    (owner_id, namespace, event_key),
+                    select(memory_events).where(
+                        memory_events.c.owner_id == owner_id,
+                        memory_events.c.namespace == namespace,
+                        memory_events.c.event_key == event_key,
+                    )
                 ).fetchone()
             else:
                 row = conn.execute(
-                    "SELECT * FROM memory_events WHERE id = ?", (event_id,)
+                    select(memory_events).where(memory_events.c.id == event_id)
                 ).fetchone()
             conn.commit()
         data = dict(row) if row else {}
@@ -463,22 +531,26 @@ class MemoryRepository(Repository):
         event_type: Optional[str] = None,
         limit: int = 50,
     ) -> List[Dict[str, Any]]:
-        clauses = ["owner_id = ?", "(expires_at IS NULL OR expires_at > ?)"]
-        params: List[Any] = [owner_id, _utc_now_iso()]
+        now = _utc_now_iso()
+        conditions: List[Any] = [
+            memory_events.c.owner_id == owner_id,
+            or_(
+                memory_events.c.expires_at.is_(None),
+                memory_events.c.expires_at > now,
+            ),
+        ]
         if namespace:
-            clauses.append("namespace = ?")
-            params.append(namespace)
+            conditions.append(memory_events.c.namespace == namespace)
         if event_type:
-            clauses.append("event_type = ?")
-            params.append(event_type)
-        params.append(max(1, min(int(limit), 200)))
+            conditions.append(memory_events.c.event_type == event_type)
+        stmt = (
+            select(memory_events)
+            .where(*conditions)
+            .order_by(memory_events.c.occurred_at.desc())
+            .limit(max(1, min(int(limit), 200)))
+        )
         with self.connect() as conn:
-            rows = conn.execute(
-                "SELECT * FROM memory_events WHERE "
-                + " AND ".join(clauses)
-                + " ORDER BY occurred_at DESC LIMIT ?",
-                params,
-            ).fetchall()
+            rows = conn.execute(stmt).fetchall()
         out: List[Dict[str, Any]] = []
         for row in rows:
             data = dict(row)
