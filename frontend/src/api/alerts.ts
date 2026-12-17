@@ -1,4 +1,9 @@
 import { apiDelete, apiGet, apiPatch, apiPost } from './client';
+import type {
+  PriceAlertCreateRequest,
+  PriceAlertListResponse as GeneratedPriceAlertListResponse,
+  PriceAlertUpdateRequest,
+} from '../types/api.generated';
 
 export type PriceAlertDirection = 'below' | 'above';
 export type PriceAlertStatus = 'active' | 'paused' | 'triggered' | 'cancelled' | 'expired';
@@ -42,19 +47,25 @@ export function announceAlertsChanged() {
   window.dispatchEvent(new Event(ALERTS_CHANGED_EVENT));
 }
 
+export interface PriceAlertListResponse extends Omit<GeneratedPriceAlertListResponse, 'alerts'> {
+  alerts: PriceAlert[];
+}
+
 export function createPriceAlert(draft: PriceAlertDraft) {
+  const payload: PriceAlertCreateRequest = draft;
   return apiPost<{ ok: boolean; alert: PriceAlert; current_price_usd?: number; existing?: boolean }>(
     '/alerts',
-    draft,
+    payload,
   );
 }
 
 export function listPriceAlerts(signal?: AbortSignal) {
-  return apiGet<{ ok: boolean; alerts: PriceAlert[] }>('/alerts', undefined, undefined, { signal });
+  return apiGet<PriceAlertListResponse>('/alerts', undefined, undefined, { signal });
 }
 
 export function updatePriceAlert(id: string, status: 'active' | 'paused') {
-  return apiPatch<{ ok: boolean; alert: PriceAlert }>(`/alerts/${encodeURIComponent(id)}`, { status });
+  const payload: PriceAlertUpdateRequest = { status };
+  return apiPatch<{ ok: boolean; alert: PriceAlert }>(`/alerts/${encodeURIComponent(id)}`, payload);
 }
 
 export function deletePriceAlert(id: string) {

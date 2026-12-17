@@ -1,7 +1,7 @@
-import { useEffect, useState } from 'react';
-import ReactMarkdown from 'react-markdown';
-import remarkGfm from 'remark-gfm';
+import { useEffect, useMemo, useState } from 'react';
+import { SafeMarkdown } from './SafeMarkdown';
 import type { ChatController } from '../../hooks/useChatController';
+import { useI18n } from '../../i18n/I18nContext';
 import { engineProgressSteps } from '../../lib/engineEvents';
 import {
   formatThinkingDuration,
@@ -11,13 +11,8 @@ import {
 } from '../../lib/executionTrace';
 import { ThinkingStepTimeline } from './AssistantMessageContent';
 
-const INITIAL_THINKING_STEP: ThinkingStep = {
-  title: '理解问题',
-  detail: '正在解析意图并准备链上上下文',
-  state: 'active',
-};
-
 export function ChatProgress({ controller }: { controller: ChatController }) {
+  const { locale, pick } = useI18n();
   const {
     engineEvents,
     loading,
@@ -56,13 +51,21 @@ export function ChatProgress({ controller }: { controller: ChatController }) {
     return () => window.clearInterval(timer);
   }, [loading, isAnswering, thinkingStartedAt]);
 
+  const parsedSteps = useMemo(() => {
+    if (!loading) return [] as ThinkingStep[];
+    const mergedSteps = engineProgressSteps(progressSteps, engineEvents, locale);
+    return parseThinkingSteps(mergedSteps, { isStreaming: !isAnswering });
+  }, [loading, progressSteps, engineEvents, isAnswering, locale]);
+
   if (!loading) return null;
 
-  const mergedSteps = engineProgressSteps(progressSteps, engineEvents);
-  const parsedSteps = parseThinkingSteps(mergedSteps, { isStreaming: !isAnswering });
-  const steps: ThinkingStep[] = parsedSteps.length > 0
-    ? parsedSteps
-    : [{ ...INITIAL_THINKING_STEP, state: isAnswering ? 'done' : 'active' }];
+  const initialThinkingStep: ThinkingStep = {
+    title: pick('理解问题', 'Understanding request'),
+    detail: pick('正在解析意图并准备链上上下文', 'Analyzing intent and preparing on-chain context'),
+    state: isAnswering ? 'done' : 'active',
+  };
+
+  const steps: ThinkingStep[] = parsedSteps.length > 0 ? parsedSteps : [initialThinkingStep];
   const activeStep = [...steps].reverse().find((step) => step.state === 'active') ?? steps[steps.length - 1];
   const displayDurationMs = isAnswering
     ? (thinkingDurationMs ?? liveElapsedMs)
@@ -96,11 +99,17 @@ export function ChatProgress({ controller }: { controller: ChatController }) {
                 />
                 <span className="chat-execution-trace-label">
                   {isAnswering
-                    ? (durationLabel ? `已思考 ${durationLabel}` : '已完成思考')
-                    : (durationLabel ? `正在思考 · ${durationLabel}` : '正在思考')}
+                    ? durationLabel
+                      ? pick(`已思考 ${durationLabel}`, `Thought for ${durationLabel}`)
+                      : pick('已完成思考', 'Finished thinking')
+                    : durationLabel
+                      ? pick(`正在思考 · ${durationLabel}`, `Thinking · ${durationLabel}`)
+                      : pick('正在思考', 'Thinking')}
                 </span>
                 {parsedSteps.length > 0 && (
-                  <span className="chat-execution-trace-count">{parsedSteps.length} 步</span>
+                  <span className="chat-execution-trace-count">
+                    {pick(`${parsedSteps.length} 步`, `${parsedSteps.length} steps`)}
+                  </span>
                 )}
               </span>
               {summaryPreview && (
@@ -128,7 +137,7 @@ export function ChatProgress({ controller }: { controller: ChatController }) {
           </div>
           {streamingReply && (
             <div className="message-content chat-streaming-answer">
-              <ReactMarkdown remarkPlugins={[remarkGfm]}>{streamingReply}</ReactMarkdown>
+              <SafeMarkdown>{streamingReply}</SafeMarkdown>
             </div>
           )}
         </div>

@@ -1,8 +1,10 @@
 import { useState } from 'react';
+import { useI18n } from '../i18n/I18nContext';
 
 /** The compact identity stays visible; the exact contract is one click away. */
 export function AssetIdentity({ symbol, mint, label }: { symbol: string; mint: string; label?: string }) {
-  const [copyState, setCopyState] = useState('复制地址');
+  const { pick } = useI18n();
+  const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle');
   return (
     <details className="chat-asset-identity">
       <summary>
@@ -10,12 +12,23 @@ export function AssetIdentity({ symbol, mint, label }: { symbol: string; mint: s
       </summary>
       <div className="chat-asset-identity-details">
         <code>{mint}</code>
-        <button type="button" onClick={() => {
-          void navigator.clipboard.writeText(mint)
-            .then(() => setCopyState('已复制'))
-            .catch(() => setCopyState('复制失败，请手动复制'));
-        }}>{copyState}</button>
-        <a href={`https://solscan.io/token/${encodeURIComponent(mint)}`} target="_blank" rel="noopener noreferrer">查看链上信息 ↗</a>
+        <button
+          type="button"
+          onClick={() => {
+            void navigator.clipboard.writeText(mint)
+              .then(() => setCopyState('copied'))
+              .catch(() => setCopyState('failed'));
+          }}
+        >
+          {copyState === 'copied'
+            ? pick('已复制', 'Copied')
+            : copyState === 'failed'
+              ? pick('复制失败，请手动复制', 'Copy failed — copy manually')
+              : pick('复制地址', 'Copy address')}
+        </button>
+        <a href={`https://solscan.io/token/${encodeURIComponent(mint)}`} target="_blank" rel="noopener noreferrer">
+          {pick('查看链上信息 ↗', 'View on Solscan ↗')}
+        </a>
       </div>
     </details>
   );

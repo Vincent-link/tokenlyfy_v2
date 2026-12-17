@@ -1,0 +1,126 @@
+.page {
+  max-width: 1180px;
+  margin: 0 auto;
+  padding: 1.35rem 2rem 2.25rem;
+}
+
+.head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 1.5rem;
+  margin-bottom: 1rem;
+}
+
+.head h1 {
+  margin: 0.45rem 0;
+  font-size: clamp(1.6rem, 3.4vw, 2.35rem);
+}
+
+.head p {
+  color: var(--text-muted, #a1a1aa);
+  line-height: 1.55;
+  max-width: 760px;
+  margin: 0;
+}
+
+.head :global(.btn-primary-sm) {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.presetStrip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.7rem;
+  margin-bottom: 1rem;
+}
+
+@media (max-width: 980px) {
+  .presetStrip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 600px) {
+  .presetStrip {
+    grid-template-columns: 1fr;
+  }
+}
+
+.presetBtn {
+  text-align: left;
+  padding: 0.85rem 1rem;
+  border-radius: 14px;
+  border: 1px solid var(--border, #26262b);
+  background: var(--bg-card, #141418);
+  color: var(--text, #e8e8ea);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.presetBtn:hover,
+.presetBtnActive {
+  border-color: var(--accent, #6ee7b7);
+  background: color-mix(in srgb, var(--accent, #6ee7b7) 10%, var(--bg-card, #141418));
+}
+
+.presetBtn strong {
+  font-size: 0.9rem;
+}
+
+.presetBtn small {
+  color: var(--text-muted, #a1a1aa);
+  font-size: 0.76rem;
+  line-height: 1.4;
+}
+
+.customForm {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  align-items: flex-end;
+  margin-bottom: 1.5rem;
+  padding: 1rem;
+  border-radius: 14px;
+  border: 1px solid var(--border, #26262b);
+  background: var(--bg-card, #141418);
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  font-size: 0.8rem;
+  color: var(--text-muted, #a1a1aa);
+}
+
+.fieldMint {
+  flex: 1 1 360px;
+}
+
+.fieldAmount {
+  width: 140px;
+}
+
+.field input {
+  padding: 0.62rem 0.78rem;
+  border-radius: 10px;
+  border: 1px solid var(--border, #26262b);
+  background: #0d0d10;
+  color: var(--text, #e8e8ea);
+  font-size: 0.9rem;
+}
+
+.submitBtn {
+  padding: 0.66rem 1.2rem;
+  border-radius: 10px;
+  border: 1px solid var(--accent, #6ee7b7);
+  background: color-mix(in srgb, var(--accent, #6ee7b7) 18%, #101216);
+  color: var(--text, #e8e8ea);
+  font-weight: 600;
+  cursor: pointer;
+}

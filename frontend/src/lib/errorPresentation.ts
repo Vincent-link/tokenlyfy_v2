@@ -1,3 +1,5 @@
+import { getLocale, type Locale } from '../i18n/index.ts';
+
 export interface ErrorPresentation {
   title: string;
   message: string;
@@ -12,10 +14,20 @@ export interface ErrorPresentation {
 export function buildErrorPresentation(
   error: unknown,
   includeDiagnostics = false,
+  locale: Locale = getLocale(),
 ): ErrorPresentation {
   let diagnostics: string | undefined;
   if (includeDiagnostics && error instanceof Error) {
     diagnostics = [error.message, error.stack].filter(Boolean).join('\n\n');
+  }
+
+  if (locale === 'en') {
+    return {
+      title: 'Page temporarily unavailable',
+      message:
+        'Your wallet and transactions are unaffected. Reload the page, or sign out and reconnect your wallet if this persists.',
+      ...(diagnostics ? { diagnostics } : {}),
+    };
   }
 
   return {

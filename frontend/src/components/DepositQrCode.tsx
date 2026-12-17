@@ -1,4 +1,5 @@
 import { useMemo } from 'react';
+import { useI18n } from '../i18n/I18nContext';
 import { encodeQrMatrix } from '../lib/qrMatrix';
 import { solanaQrPayload } from '../lib/depositQr';
 
@@ -12,6 +13,7 @@ const QUIET_ZONE = 4;
 
 /** Local SVG QR renderer — never sends wallet addresses to external image hosts. */
 export function DepositQrCode({ address, size = 200, className }: DepositQrCodeProps) {
+  const { pick } = useI18n();
   const qr = useMemo(() => {
     const payload = solanaQrPayload(address);
     if (!payload) return null;
@@ -41,7 +43,7 @@ export function DepositQrCode({ address, size = 200, className }: DepositQrCodeP
       viewBox={`0 0 ${viewSize} ${viewSize}`}
       shapeRendering="crispEdges"
       role="img"
-      aria-label="收款地址二维码"
+      aria-label={pick('收款地址二维码', 'Deposit address QR code')}
       className={className}
     >
       <rect width={viewSize} height={viewSize} fill="#ffffff" />

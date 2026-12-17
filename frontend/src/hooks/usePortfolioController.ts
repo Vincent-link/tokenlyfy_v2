@@ -17,6 +17,7 @@ import {
   solanaAddressFromUserId,
 } from '../components/portfolio/format';
 import { useAuthContext, useRefreshSignals } from '../context/TradingContext';
+import { useI18n } from '../i18n/I18nContext';
 import {
   mergeWalletActivities,
   type ActivitySourceFilter,
@@ -29,6 +30,9 @@ import { getPortfolioSwapDraft } from '../lib/portfolioSwapEntry';
 export function usePortfolioController() {
   const navigate = useNavigate();
   const { userId } = useAuthContext();
+  const { pick } = useI18n();
+  const pickRef = useRef(pick);
+  pickRef.current = pick;
   const { portfolioRefreshTick } = useRefreshSignals();
   const [summary, setSummary] = useState<string>('');
   const [byChain, setByChain] = useState<Record<string, string>>({});
@@ -86,7 +90,9 @@ export function usePortfolioController() {
           timeoutMs: 30_000,
         });
         if (!current()) return false;
-        if (!r.ok || r.user_id !== userId) throw new Error(r.error || '持仓加载失败');
+        if (!r.ok || r.user_id !== userId) {
+          throw new Error(r.error || pickRef.current('持仓加载失败', 'Failed to load portfolio'));
+        }
         setSummary(r.summary || '');
         setByChain(r.by_chain || {});
         setByChainTokens(r.by_chain_tokens || {});
@@ -99,7 +105,11 @@ export function usePortfolioController() {
       } catch (e) {
         if (current()) {
           setPortfolioSyncStatus('error');
-          setErr(e instanceof Error ? e.message : '持仓加载失败，请重试');
+          setErr(
+            e instanceof Error
+              ? e.message
+              : pickRef.current('持仓加载失败，请重试', 'Failed to load portfolio. Please retry.'),
+          );
         }
         return false;
       } finally {
@@ -155,7 +165,9 @@ export function usePortfolioController() {
             return;
           }
           if (!r.ok) {
-            setActivitiesError(r.error || '活动加载失败');
+            setActivitiesError(
+              r.error || pickRef.current('活动加载失败', 'Failed to load activity'),
+            );
             return;
           }
           setActivities((current) => {
@@ -179,7 +191,12 @@ export function usePortfolioController() {
           }
           setActivitySyncStatus('error');
           setActivitiesError(
-            controller.signal.aborted ? '链上活动响应超时，请点击重试' : String(e),
+            controller.signal.aborted
+              ? pickRef.current(
+                '链上活动响应超时，请点击重试',
+                'On-chain activity timed out. Click retry.',
+              )
+              : String(e),
           );
         })
         .finally(() => {
@@ -252,10 +269,24 @@ export function usePortfolioController() {
   useEffect(() => {
     if (!userId) return;
     const id = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       void load(true, { silent: true });
       loadActivities();
     }, 60_000);
-    return () => window.clearInterval(id);
+    if (typeof document === 'undefined' || typeof document.addEventListener !== 'function') {
+      return () => window.clearInterval(id);
+    }
+    const handleVisibilityChange = () => {
+      if (!document.hidden) {
+        void load(true, { silent: true });
+        loadActivities();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      window.clearInterval(id);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
   }, [userId, load, loadActivities]);
 
   useEffect(() => {
@@ -304,7 +335,7 @@ export function usePortfolioController() {
     loadActivities({ replace: true });
   }, [load, loadActivities]);
 
-  const visibleAddress = depositAddress ? shortAddress(depositAddress) : '未连接';
+  const visibleAddress = depositAddress ? shortAddress(depositAddress) : pick('未连接', 'Not connected');
 
   return {
     activities,

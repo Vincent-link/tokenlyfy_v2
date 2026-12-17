@@ -449,6 +449,39 @@ button.sidebar-link-disabled:hover {
   max-width: 100%;
 }
 
+.lang-toggle {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  gap: 2px;
+}
+
+.lang-toggle-btn {
+  border: 0;
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 0.75rem;
+  font-weight: 500;
+  line-height: 1.2;
+  padding: 0.28rem 0.58rem;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+
+.lang-toggle-btn:hover:not(.is-active) {
+  color: var(--text);
+}
+
+.lang-toggle-btn.is-active {
+  background: rgba(59, 130, 246, 0.22);
+  color: #eff6ff;
+}
+
 /* AlertNotificationCenter styles migrated to AlertNotificationCenter.module.css */
 
 .chat-alert-card {

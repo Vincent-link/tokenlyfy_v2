@@ -1,4 +1,5 @@
 import { usePortfolioController } from '../hooks/usePortfolioController';
+import { useI18n } from '../i18n/I18nContext';
 import { DepositModal } from './DepositModal';
 import { relativeSyncLabel, syncStatusLabel } from './portfolio/format';
 import { PortfolioActivitySection } from './portfolio/PortfolioActivitySection';
@@ -7,6 +8,7 @@ import { PortfolioPositions } from './portfolio/PortfolioPositions';
 import { PortfolioTokens } from './portfolio/PortfolioTokens';
 
 export function Portfolio() {
+  const { locale, pick } = useI18n();
   const controller = usePortfolioController();
   const {
     activities,
@@ -44,8 +46,13 @@ export function Portfolio() {
   if (!userId) {
     return (
       <div className="panel muted dark-panel">
-        <p>请先连接钱包并同步，以查看资产组合。</p>
-        <p className="subtle">请安装 Phantom 或 Backpack，并点击右上角登录。</p>
+        <p>{pick('请先连接钱包并同步，以查看资产组合。', 'Connect your wallet and sync to view your portfolio.')}</p>
+        <p className="subtle">
+          {pick(
+            '请安装 Phantom 或 Backpack，并点击右上角登录。',
+            'Install Phantom or Backpack and click Sign in at the top right.',
+          )}
+        </p>
       </div>
     );
   }
@@ -54,38 +61,46 @@ export function Portfolio() {
     <div className="panel portfolio-page portfolio-elsa dark-panel">
       <div className="portfolio-page-head">
         <div>
-          <h2 className="panel-title portfolio-title">投资组合</h2>
+          <h2 className="panel-title portfolio-title">{pick('投资组合', 'Portfolio')}</h2>
           <p className="portfolio-sync-line">
-            {loading ? '正在同步链上资产...' : relativeSyncLabel(syncedAt)}
-            {` · ${syncStatusLabel(portfolioSyncStatus, fromCache)}`}
+            {loading
+              ? pick('正在同步链上资产...', 'Syncing on-chain assets...')
+              : relativeSyncLabel(syncedAt, locale)}
+            {` · ${syncStatusLabel(portfolioSyncStatus, fromCache, locale)}`}
           </p>
         </div>
         <div className="portfolio-head-actions">
           <span className="portfolio-address-pill" title={depositAddress || undefined}>
             {visibleAddress}
           </span>
-          <button type="button" className="portfolio-icon-btn" title="后台同步" disabled={loading} onClick={() => load(true)}>
-            {loading ? '同步中' : '↻'}
+          <button
+            type="button"
+            className="portfolio-icon-btn"
+            title={pick('后台同步', 'Sync in background')}
+            disabled={loading}
+            onClick={() => load(true)}
+          >
+            {loading ? pick('同步中', 'Syncing') : '↻'}
           </button>
           <button type="button" className="portfolio-icon-btn" disabled={!canDeposit} onClick={() => setDepositOpen(true)}>
-            充值
+            {pick('充值', 'Deposit')}
           </button>
           <button
             type="button"
             className="portfolio-icon-btn portfolio-swap-btn"
             disabled={!canSwap}
-            title={canSwap ? '去对话设置兑换' : '仅 Solana 钱包可用'}
+            title={canSwap ? pick('去对话设置兑换', 'Open Chat to prepare a swap') : pick('仅 Solana 钱包可用', 'Solana wallets only')}
             onClick={goToSwap}
           >
-            兑换
+            {pick('兑换', 'Swap')}
           </button>
         </div>
       </div>
       {err && <p className="error-text">{err}</p>}
       {errors.length > 0 && (
         <div className="warn-box dark-warn">
-          <strong>提示：</strong>
-          {errors.join('；')}
+          <strong>{pick('提示：', 'Note: ')}</strong>
+          {errors.join(pick('；', '; '))}
         </div>
       )}
 
@@ -129,10 +144,9 @@ export function Portfolio() {
       <DepositModal
         open={depositOpen}
         address={depositAddress}
-        chainLabel="Solana（SOL / SPL）"
+        chainLabel={pick('Solana（SOL / SPL）', 'Solana (SOL / SPL)')}
         onClose={() => setDepositOpen(false)}
       />
     </div>
   );
-
 }
