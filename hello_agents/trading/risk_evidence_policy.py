@@ -129,10 +129,8 @@ def enforce_risk_evidence_summary(reply: str, tool_results: Iterable[dict[str, A
     if not rows:
         return reply
     payloads = [_inspect_payload(row) for row in rows]
-    if any(payload is None for payload in payloads):
-        return reply
     payload = payloads[0]
-    if any(other != payload for other in payloads[1:]):
+    if payload is None or any(other != payload for other in payloads[1:]):
         return reply
     mint = payload["token"]["mint"]
     score, level = payload["technical_check"]["score"], payload["technical_check"]["level"]

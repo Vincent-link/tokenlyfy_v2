@@ -50,6 +50,7 @@ class ToolParameter(BaseModel):
     description: str
     required: bool = True
     default: Any = None
+    enum: Optional[List[Any]] = None
 
 
 class Tool(ABC):
@@ -112,6 +113,8 @@ class Tool(ABC):
             prop: Dict[str, Any] = {"type": param.type, "description": description}
             if param.type == "array":
                 prop["items"] = {"type": "string"}
+            if param.enum:
+                prop["enum"] = list(param.enum)
             properties[param.name] = prop
             if param.required:
                 required.append(param.name)

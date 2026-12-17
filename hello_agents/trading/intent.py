@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import math
@@ -475,8 +476,11 @@ semantics 必须包含以下字段：
 3. 只有明确的 Solana 兑换请求才能提供 swap；缺少输入数量时保留 null 以便追问，不能猜测。百分比只提取为 amount_percent，不能自行转换为绝对数量。ExactOut 和非 Solana 操作不转换为 ExactIn。非 Solana 交易和转账归 unsupported_transfer，禁止产生 swap。
 4. Mint 只可取自本轮用户原文或可信 asset_refs / history 的结构化资产引用，不能从 assistant 正文猜测；本轮 asset_refs 中 source=user_selection 表示用户在界面选定的币种，可用它补齐 mint，但不能据此推定数量或买卖授权。同名多个 mint 且用户未选定时不能自行选择，保留 mint=null 让用户选币。不能伪造地址。symbol 可取本轮用户原文，明确核心资产可写 SOL/USDC/USDT/JUP。仅给 mint 时保留对应 input_mint/output_mint，未知 symbol=null，服务端按精确地址查询元数据；不能丢弃地址或猜币名。
 5. history 中的 swap_intent 仅供本轮明确 modify/quote/confirm/repeat 控制引用；没有本轮命令不能延续旧交易。余额查询不能被历史换币命令变成新交易。modify 不得越过取消、trade_status（已提交/待确认/已成交）或其他话题恢复旧交易。
-6. 查余额、明确兑换/报价/充值、交易状态用 simple；持仓诊断、配置、风险权衡、规划用 complex 和 use_reasoning=true。
-7. 协议概念（delegate、确认级别、手续费机制、Jupiter 报价语义）没有当前钱包/订单问题时用 concept_explanation；询问 Noa 自身功能、能帮用户做什么、使用方式或产品交易安全边界时用 general_qa + consultation（不要归为 concept_explanation）；价格提醒的创建可用 general_qa + action + price_alert。
+6. 查余额、明确兑换/报价/充值、交易状态用 simple；持仓诊断、代币对比/风险权衡、配置、风险评估、规划用 complex 和 use_reasoning=true。
+7. 协议概念（concept_explanation）**仅**用于询问底层 Solana / Jupiter 协议机制与文档规则（如 token delegate / permanent delegate、processed / confirmed / finalized 确认级别、Solana 基础费/优先费组成、Jupiter quote 字段与 platformFeeBps 语义、解质押冷却与 lockup 规则），且没有当前钱包/订单问题。**严禁**把以下问题归为 concept_explanation：
+   - 比较/对比两个或多个代币（包括尚未指定具体币名的「帮我比较两个代币」）、辨认同名代币（「帮我辨认同名代币」）、询问技术检查分是否代表安全（「技术检查分高就安全吗？」）或选币风险排查 -> 归为 risk_research + consultation；
+   - 询问 Noa 自身功能、使用方式或产品交易安全边界、小额兑换是否划算（「小额兑换会不会不划算？」）、为什么报价会过期、兑换总体费用概览、质押收益与可用余额区别、质押 SOL 何时可取 -> 归为 general_qa + consultation（或 strategy_planning + consultation）；
+   - 价格提醒的创建可用 general_qa + action + price_alert。
 8. 用户在回答紧邻的交易参数追问时，如“全部”“卖出25%”“卖出一半”“10个”“换成USDC”，属于 action + clarify，不是 quote/confirm；保留缺失参数，不能把问题当成交易完成。取消、已提交、已成交或转到其他话题后，不可用零散回复复活旧请求。
 例：“卖出 JUP” -> swap_control=none，swap={input_symbol:"JUP",amount:null,output_symbol:null}。
 例：“我想买入 FRONTIER，请先让我选择付款资产和数量，再获取报价”（没有上一轮 swap_clarification 时是新买入请求，禁止标 clarify） -> swap_control=none，swap={output_symbol:"FRONTIER",output_mint:"对应asset_refs中的mint或null",input_symbol:null,amount:null}；随后“用 SOL 支付” -> swap_control=clarify，swap={input_symbol:"SOL"}。
@@ -585,12 +589,239 @@ def _intent_context(message: str, history: Optional[List[Dict[str, Any]]],
             "asset_refs": [_context_fields(ref, asset_fields) for ref in (asset_refs or [])[:40]]}
 
 
-def _llm_classify(message: str, history: Optional[List[Dict[str, Any]]] = None,
-                  asset_refs: Optional[List[Dict[str, Any]]] = None) -> Optional[IntentResult]:
-    if os.getenv("TRADING_INTENT_LLM", "1").strip().lower() in ("0", "false", "no", "off"):
+_ALLOWED_INTENTS = (
+    INTENT_GREETING, INTENT_BALANCE, INTENT_DEPOSIT, INTENT_SWAP, INTENT_QUOTE,
+    INTENT_ASSET_DISCOVERY, INTENT_TOKEN_DETAIL, INTENT_TRANSACTION_STATUS,
+    INTENT_UNSUPPORTED_TRANSFER, INTENT_PORTFOLIO, INTENT_ALLOCATION,
+    INTENT_RISK, INTENT_STRATEGY, INTENT_CONCEPT, INTENT_GENERAL,
+)
+_ALLOWED_INTENT_SET = frozenset(_ALLOWED_INTENTS)
+_NULLABLE_STR_SCHEMA = {"anyOf": [{"type": "string"}, {"type": "null"}]}
+_INTENT_RESPONSE_FORMAT_GEMINI: Dict[str, Any] = {
+    "type": "json_schema",
+    "json_schema": {
+        "name": "noa_trading_intent",
+        "strict": True,
+        "schema": {
+            "type": "object",
+            "additionalProperties": False,
+            "required": [
+                "intent",
+                "complexity",
+                "use_reasoning",
+                "confidence",
+                "reason",
+                "semantics",
+            ],
+            "properties": {
+                "intent": {"type": "string", "enum": list(_ALLOWED_INTENTS)},
+                "complexity": {"type": "string", "enum": ["simple", "complex"]},
+                "use_reasoning": {"type": "boolean"},
+                "confidence": {"type": "number"},
+                "reason": {"type": "string"},
+                "semantics": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "required": [
+                        "request_mode",
+                        "swap_control",
+                        "swap",
+                        "price_alert",
+                        "show_deposit",
+                        "show_portfolio",
+                        "allow_deposit_guidance",
+                        "follow_up_topics",
+                        "focus_symbols",
+                        "focus_mints",
+                        "suppress_follow_ups",
+                    ],
+                    "properties": {
+                        "request_mode": {
+                            "type": "string",
+                            "enum": ["action", "consultation"],
+                        },
+                        "swap_control": {
+                            "type": "string",
+                            "enum": [
+                                "none",
+                                "clarify",
+                                "modify",
+                                "quote",
+                                "confirm",
+                                "cancel",
+                                "repeat",
+                            ],
+                        },
+                        "swap": {
+                            "anyOf": [
+                                {
+                                    "type": "object",
+                                    "additionalProperties": False,
+                                    "required": list(_SWAP_FIELDS),
+                                    "properties": {
+                                        field: _NULLABLE_STR_SCHEMA
+                                        for field in _SWAP_FIELDS
+                                    },
+                                },
+                                {"type": "null"},
+                            ]
+                        },
+                        "price_alert": {
+                            "anyOf": [
+                                {
+                                    "type": "object",
+                                    "additionalProperties": False,
+                                    "required": list(_ALERT_FIELDS),
+                                    "properties": {
+                                        "symbol": _NULLABLE_STR_SCHEMA,
+                                        "mint": _NULLABLE_STR_SCHEMA,
+                                        "direction": {
+                                            "anyOf": [
+                                                {
+                                                    "type": "string",
+                                                    "enum": ["above", "below"],
+                                                },
+                                                {"type": "null"},
+                                            ]
+                                        },
+                                        "threshold_usd": _NULLABLE_STR_SCHEMA,
+                                    },
+                                },
+                                {"type": "null"},
+                            ]
+                        },
+                        "show_deposit": {"type": "boolean"},
+                        "show_portfolio": {"type": "boolean"},
+                        "allow_deposit_guidance": {"type": "boolean"},
+                        "follow_up_topics": {
+                            "type": "array",
+                            "items": {
+                                "type": "string",
+                                "enum": sorted(FOLLOW_UP_TOPICS),
+                            },
+                        },
+                        "focus_symbols": {
+                            "type": "array",
+                            "items": {"type": "string"},
+                        },
+                        "focus_mints": {
+                            "type": "array",
+                            "items": {"type": "string"},
+                        },
+                        "suppress_follow_ups": {"type": "boolean"},
+                    },
+                },
+            },
+        },
+    },
+}
+
+
+def _build_intent_invoke_kwargs(llm: Any) -> Dict[str, Any]:
+    from hello_agents.trading.config import (
+        is_gemini_endpoint,
+        low_latency_thinking_kwargs,
+    )
+
+    base_url = getattr(llm, "base_url", None)
+    model = getattr(llm, "model", None)
+    response_format: Dict[str, Any] = (
+        _INTENT_RESPONSE_FORMAT_GEMINI
+        if is_gemini_endpoint(base_url, model)
+        else {"type": "json_object"}
+    )
+    invoke_kwargs: Dict[str, Any] = {"response_format": response_format}
+    invoke_kwargs.update(low_latency_thinking_kwargs(base_url, model))
+    return invoke_kwargs
+
+
+def _parse_intent_llm_output(
+    raw: Any, finish_reason: Any = None
+) -> Optional[IntentResult]:
+    from hello_agents.trading.config import strip_json_code_fence
+
+    if isinstance(finish_reason, str) and finish_reason and finish_reason != "stop":
+        raise _IntentValidationError("max_tokens_exhausted")
+    if not isinstance(raw, str) or len(raw) > 24000:
         return None
+    data = json.loads(strip_json_code_fence(raw))
+    if not isinstance(data, dict):
+        return None
+    semantics = _normalize_semantics(data.get("semantics"))
+    intent = data.get("intent")
+    if intent not in _ALLOWED_INTENT_SET:
+        raise _IntentValidationError("invalid_intent")
+    complexity = data.get("complexity")
+    if complexity not in ("simple", "complex"):
+        raise _IntentValidationError("invalid_complexity")
+    use_reasoning = data.get("use_reasoning")
+    if not isinstance(use_reasoning, bool):
+        raise _IntentValidationError("invalid_reasoning_boolean")
+    if complexity == "complex":
+        use_reasoning = True
+    confidence = data.get("confidence")
+    if (
+        isinstance(confidence, bool)
+        or not isinstance(confidence, (int, float))
+        or not math.isfinite(confidence)
+    ):
+        raise _IntentValidationError("invalid_confidence")
+    conf = float(confidence)
+    if intent == INTENT_UNSUPPORTED_TRANSFER:
+        semantics.update(
+            swap=None, swap_control="none", price_alert=None, show_deposit=False
+        )
+    elif semantics["request_mode"] == "consultation" and intent in {
+        INTENT_SWAP,
+        INTENT_QUOTE,
+        INTENT_DEPOSIT,
+    }:
+        intent = INTENT_GENERAL
+    reason = str(data.get("reason") or "LLM 意图识别").strip()[:80]
+    return IntentResult(
+        intent=intent,
+        complexity=complexity,
+        use_reasoning=use_reasoning,
+        confidence=max(0.0, min(1.0, conf)),
+        reason=reason or "LLM 意图识别",
+        source="llm",
+        semantics=semantics,
+    )
+
+
+def _log_intent_failure(exc: Exception) -> None:
+    error_code = (
+        str(exc)
+        if isinstance(exc, _IntentValidationError)
+        else (
+            "invalid_json"
+            if isinstance(exc, json.JSONDecodeError)
+            else "upstream_or_runtime_error"
+        )
+    )
+    logger.warning(
+        "intent_llm_classify_failed exception_type=%s error_code=%s",
+        type(exc).__name__,
+        error_code,
+    )
+
+
+def _llm_classify(
+    message: str,
+    history: Optional[List[Dict[str, Any]]] = None,
+    asset_refs: Optional[List[Dict[str, Any]]] = None,
+) -> Optional[IntentResult]:
+    if os.getenv("TRADING_INTENT_LLM", "1").strip().lower() in (
+        "0",
+        "false",
+        "no",
+        "off",
+    ):
+        return None
+    llm: Any = None
     try:
         from hello_agents.trading.config import build_intent_llm
+
         # Do not truncate the current message: a later negation may revoke an
         # earlier action. Oversized input fails closed instead of losing scope.
         text = (message or "").strip()
@@ -599,85 +830,105 @@ def _llm_classify(message: str, history: Optional[List[Dict[str, Any]]] = None,
         llm = build_intent_llm()
         payload = [
             {"role": "system", "content": _INTENT_SYSTEM},
-            {"role": "user", "content": json.dumps(_intent_context(text, history, asset_refs), ensure_ascii=False)},
+            {
+                "role": "user",
+                "content": json.dumps(
+                    _intent_context(text, history, asset_refs), ensure_ascii=False
+                ),
+            },
         ]
-        raw = llm.invoke(payload, response_format={"type": "json_object"},
-                         extra_body={"enable_thinking": False})
-        if not isinstance(raw, str) or len(raw) > 24000:
-            return None
-        data = json.loads(raw)
-        if not isinstance(data, dict):
-            return None
-        semantics = _normalize_semantics(data.get("semantics"))
-        intent = data.get("intent")
-        allowed = {
-            INTENT_GREETING, INTENT_BALANCE, INTENT_DEPOSIT, INTENT_SWAP, INTENT_QUOTE,
-            INTENT_ASSET_DISCOVERY, INTENT_TOKEN_DETAIL, INTENT_TRANSACTION_STATUS,
-            INTENT_UNSUPPORTED_TRANSFER, INTENT_PORTFOLIO, INTENT_ALLOCATION,
-            INTENT_RISK, INTENT_STRATEGY, INTENT_CONCEPT, INTENT_GENERAL,
-        }
-        if intent not in allowed:
-            raise _IntentValidationError("invalid_intent")
-        complexity = data.get("complexity")
-        if complexity not in ("simple", "complex"):
-            raise _IntentValidationError("invalid_complexity")
-        use_reasoning = data.get("use_reasoning")
-        if not isinstance(use_reasoning, bool):
-            raise _IntentValidationError("invalid_reasoning_boolean")
-        if complexity == "complex":
-            use_reasoning = True
-        confidence = data.get("confidence")
-        if isinstance(confidence, bool) or not isinstance(confidence, (int, float)) or not math.isfinite(confidence):
-            raise _IntentValidationError("invalid_confidence")
-        conf = float(confidence)
-        if intent == INTENT_UNSUPPORTED_TRANSFER:
-            semantics.update(swap=None, swap_control="none", price_alert=None, show_deposit=False)
-        elif semantics["request_mode"] == "consultation" and intent in {INTENT_SWAP, INTENT_QUOTE, INTENT_DEPOSIT}:
-            intent = INTENT_GENERAL
-        reason = str(data.get("reason") or "LLM 意图识别").strip()[:80]
-        return IntentResult(
-            intent=intent,
-            complexity=complexity,
-            use_reasoning=use_reasoning,
-            confidence=max(0.0, min(1.0, conf)),
-            reason=reason or "LLM 意图识别",
-            source="llm",
-            semantics=semantics,
+        invoke_kwargs = _build_intent_invoke_kwargs(llm)
+        raw = llm.invoke(payload, **invoke_kwargs)
+        return _parse_intent_llm_output(
+            raw, getattr(llm, "last_finish_reason", None)
         )
     except Exception as e:
-        error_code = str(e) if isinstance(e, _IntentValidationError) else (
-            "invalid_json" if isinstance(e, json.JSONDecodeError) else "upstream_or_runtime_error"
-        )
-        logger.warning("intent_llm_classify_failed exception_type=%s error_code=%s", type(e).__name__, error_code)
+        _log_intent_failure(e)
         return None
+    finally:
+        close_fn = getattr(llm, "close", None)
+        if callable(close_fn):
+            try:
+                close_fn()
+            except Exception:
+                pass
 
 
-def classify_trading_intent(
+async def _allm_classify(
     message: str,
-    *,
     history: Optional[List[Dict[str, Any]]] = None,
     asset_refs: Optional[List[Dict[str, Any]]] = None,
-    use_llm: bool = True,
-) -> IntentResult:
-    """Flash interprets every live request; no text-rule fallback can authorize a trade."""
+) -> Optional[IntentResult]:
+    if os.getenv("TRADING_INTENT_LLM", "1").strip().lower() in (
+        "0",
+        "false",
+        "no",
+        "off",
+    ):
+        return None
+    llm: Any = None
+    try:
+        from hello_agents.trading.config import build_intent_llm
+
+        text = (message or "").strip()
+        if len(text) > 16000:
+            return None
+        llm = build_intent_llm()
+        payload = [
+            {"role": "system", "content": _INTENT_SYSTEM},
+            {
+                "role": "user",
+                "content": json.dumps(
+                    _intent_context(text, history, asset_refs), ensure_ascii=False
+                ),
+            },
+        ]
+        invoke_kwargs = _build_intent_invoke_kwargs(llm)
+        ainvoke_fn = getattr(llm, "ainvoke", None)
+        if callable(ainvoke_fn):
+            raw = await ainvoke_fn(payload, **invoke_kwargs)
+        else:
+            raw = await asyncio.to_thread(llm.invoke, payload, **invoke_kwargs)
+        return _parse_intent_llm_output(
+            raw, getattr(llm, "last_finish_reason", None)
+        )
+    except Exception as e:
+        _log_intent_failure(e)
+        return None
+    finally:
+        aclose_fn = getattr(llm, "aclose", None)
+        close_fn = getattr(llm, "close", None)
+        try:
+            if callable(aclose_fn):
+                await aclose_fn()
+            elif callable(close_fn):
+                close_fn()
+        except Exception:
+            pass
+
+
+def _fallback_intent_result(message: str, *, use_llm: bool) -> IntentResult:
     if use_llm:
-        llm_res = _llm_classify(message, history=history, asset_refs=asset_refs)
-        if llm_res:
-            return llm_res
         return IntentResult(
-            INTENT_GENERAL, "simple", False, 0.0,
-            "意图模型不可用或返回无效结构，仅继续非操作回答", "fallback",
+            INTENT_GENERAL,
+            "simple",
+            False,
+            0.0,
+            "意图模型不可用或返回无效结构，仅继续非操作回答",
+            "fallback",
             semantics=safe_intent_semantics(),
         )
-
     # Explicit offline compatibility only; production never enters this branch.
     ruled = _rule_classify(message)
     if ruled:
         return ruled
-
     # 启发式兜底：长问句 / 多问号 / 分析词 → 复杂
     text = (message or "").strip()
-    if len(text) >= 40 or _COMPLEX_HINT.search(text) or text.count("？") + text.count("?") >= 2:
+    if (
+        len(text) >= 40
+        or _COMPLEX_HINT.search(text)
+        or text.count("？") + text.count("?") >= 2
+    ):
         return IntentResult(
             INTENT_GENERAL,
             "complex",
@@ -694,3 +945,35 @@ def classify_trading_intent(
         "默认简单路径",
         "fallback",
     )
+
+
+def classify_trading_intent(
+    message: str,
+    *,
+    history: Optional[List[Dict[str, Any]]] = None,
+    asset_refs: Optional[List[Dict[str, Any]]] = None,
+    use_llm: bool = True,
+) -> IntentResult:
+    """Flash interprets every live request; no text-rule fallback can authorize a trade."""
+    if use_llm:
+        llm_res = _llm_classify(message, history=history, asset_refs=asset_refs)
+        if llm_res:
+            return llm_res
+    return _fallback_intent_result(message, use_llm=use_llm)
+
+
+async def aclassify_trading_intent(
+    message: str,
+    *,
+    history: Optional[List[Dict[str, Any]]] = None,
+    asset_refs: Optional[List[Dict[str, Any]]] = None,
+    use_llm: bool = True,
+) -> IntentResult:
+    """Native async variant of classify_trading_intent using AsyncOpenAI."""
+    if use_llm:
+        llm_res = await _allm_classify(
+            message, history=history, asset_refs=asset_refs
+        )
+        if llm_res:
+            return llm_res
+    return _fallback_intent_result(message, use_llm=use_llm)

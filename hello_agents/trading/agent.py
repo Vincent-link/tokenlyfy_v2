@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import json
 from typing import Any, Dict, Iterable, List, Optional
@@ -13,10 +14,15 @@ from hello_agents.agents.engine import (
     create_native_engine,
 )
 from hello_agents.core.llm import HelloAgentsLLM
+from hello_agents.core.providers import provider_thinking_kwargs
 from hello_agents.tools.registry import ToolRegistry
 from hello_agents.wallet import create_default_registry
 
-from .config import get_max_turns, get_qwen_thinking_budget, get_tool_timeout_seconds
+from .config import (
+    get_max_turns,
+    get_qwen_thinking_budget,
+    get_tool_timeout_seconds,
+)
 from .prompts import TRADING_SYSTEM_PROMPT
 from .tools import (
     AuditSolanaExecutionQualityTool,
@@ -99,41 +105,17 @@ def _str_attr(obj: Any, name: str) -> str:
     return value.strip().lower() if isinstance(value, str) else ""
 
 
-def _deepseek_thinking_kwargs(llm: HelloAgentsLLM) -> Dict[str, Any]:
-    """启用 DeepSeek V4 thinking，以便响应含 reasoning_content。"""
-    provider = _str_attr(llm, "provider")
-    model = _str_attr(llm, "model")
-    if provider != "deepseek" and "deepseek" not in model:
-        return {}
-    return {
-        "extra_body": {
-            "thinking": {"type": "enabled"},
-            "reasoning_effort": "high",
-        }
-    }
-
-
 def _provider_thinking_kwargs(
     llm: HelloAgentsLLM, *, enable_thinking: bool
 ) -> Dict[str, Any]:
     """按模型厂商显式下发思考模式开关，避免依赖上游默认值导致简单对话变慢。"""
-    provider = _str_attr(llm, "provider")
-    model = _str_attr(llm, "model")
-    base_url = _str_attr(llm, "base_url")
-
-    if provider == "deepseek" or "deepseek" in model:
-        return _deepseek_thinking_kwargs(llm) if enable_thinking else {}
-
-    if provider == "qwen" or "dashscope" in base_url or model.startswith("qwen"):
-        if not enable_thinking:
-            return {"extra_body": {"enable_thinking": False}}
-        extra: Dict[str, Any] = {"enable_thinking": True}
-        budget = get_qwen_thinking_budget()
-        if budget > 0:
-            extra["thinking_budget"] = budget
-        return {"extra_body": extra}
-
-    return {}
+    return provider_thinking_kwargs(
+        provider=_str_attr(llm, "provider"),
+        model=_str_attr(llm, "model"),
+        base_url=_str_attr(llm, "base_url"),
+        enable_thinking=enable_thinking,
+        qwen_thinking_budget=get_qwen_thinking_budget(),
+    )
 
 
 class TradingAgent:
@@ -202,7 +184,7 @@ class TradingAgent:
     ) -> str:
         """执行一轮对话，返回助手最终回复；推理轨迹写入 last_thinking。"""
         call_kwargs = dict(kwargs)
-        if "extra_body" not in call_kwargs:
+        if "extra_body" not in call_kwargs and "reasoning_effort" not in call_kwargs:
             call_kwargs.update(
                 _provider_thinking_kwargs(self.llm, enable_thinking=self._enable_thinking)
             )
@@ -228,11 +210,86 @@ class TradingAgent:
     ) -> str:
         """原生流式执行；on_token 在 provider 每个 content delta 到达时触发。"""
         call_kwargs = dict(kwargs)
-        if "extra_body" not in call_kwargs:
+        if "extra_body" not in call_kwargs and "reasoning_effort" not in call_kwargs:
             call_kwargs.update(
                 _provider_thinking_kwargs(self.llm, enable_thinking=self._enable_thinking)
             )
         return self._agent.run_stream(
+            messages,
+            on_token=on_token,
+            on_tool_call=on_tool_call,
+            on_tool_result=on_tool_result,
+            max_turns=max_turns,
+            cancel_check=cancel_check,
+            on_event=on_event,
+            **call_kwargs,
+        )
+
+    async def arun(
+        self,
+        messages: List[Dict[str, Any]],
+        *,
+        max_turns: Optional[int] = None,
+        cancel_check: Optional[Any] = None,
+        on_event: Optional[EventCallback] = None,
+        **kwargs: Any,
+    ) -> str:
+        """异步执行一轮对话；内部引擎支持 arun 时直接走原生 AsyncOpenAI。"""
+        call_kwargs = dict(kwargs)
+        if "extra_body" not in call_kwargs and "reasoning_effort" not in call_kwargs:
+            call_kwargs.update(
+                _provider_thinking_kwargs(self.llm, enable_thinking=self._enable_thinking)
+            )
+        arun_fn = getattr(self._agent, "arun", None)
+        if callable(arun_fn):
+            return await arun_fn(
+                messages,
+                max_turns=max_turns,
+                cancel_check=cancel_check,
+                on_event=on_event,
+                **call_kwargs,
+            )
+        return await asyncio.to_thread(
+            self._agent.run,
+            messages,
+            max_turns=max_turns,
+            cancel_check=cancel_check,
+            on_event=on_event,
+            **call_kwargs,
+        )
+
+    async def arun_stream(
+        self,
+        messages: List[Dict[str, Any]],
+        *,
+        on_token: Optional[Any] = None,
+        on_tool_call: Optional[Any] = None,
+        on_tool_result: Optional[Any] = None,
+        max_turns: Optional[int] = None,
+        cancel_check: Optional[Any] = None,
+        on_event: Optional[EventCallback] = None,
+        **kwargs: Any,
+    ) -> str:
+        """原生异步流式执行；取消或超时时可立即中断上游 AsyncOpenAI 请求。"""
+        call_kwargs = dict(kwargs)
+        if "extra_body" not in call_kwargs and "reasoning_effort" not in call_kwargs:
+            call_kwargs.update(
+                _provider_thinking_kwargs(self.llm, enable_thinking=self._enable_thinking)
+            )
+        arun_stream_fn = getattr(self._agent, "arun_stream", None)
+        if callable(arun_stream_fn):
+            return await arun_stream_fn(
+                messages,
+                on_token=on_token,
+                on_tool_call=on_tool_call,
+                on_tool_result=on_tool_result,
+                max_turns=max_turns,
+                cancel_check=cancel_check,
+                on_event=on_event,
+                **call_kwargs,
+            )
+        return await asyncio.to_thread(
+            self._agent.run_stream,
             messages,
             on_token=on_token,
             on_tool_call=on_tool_call,

@@ -7,19 +7,33 @@ amount, upgrade a risk decision, or create executable trading instructions.
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import json
 import logging
 import math
 import os
 import re
-from decimal import Decimal
+import time
+from decimal import Decimal, InvalidOperation
 from hashlib import sha256
 from typing import Any, Dict, List, Optional
 from urllib.parse import urlsplit
 
 from openai import AsyncOpenAI
 
+_REAL_ASYNC_OPENAI = AsyncOpenAI
+
+from hello_agents.core.providers import (
+    BAILIAN_HOSTS as _BAILIAN_HOSTS,
+    GEMINI_OPENAI_HOSTS as _GEMINI_OPENAI_HOSTS,
+    OFFICIAL_KEY_REUSE_HOSTS as _OFFICIAL_KEY_REUSE_HOSTS,
+    aclose_provider_pools,
+    get_pooled_async_openai,
+)
+from hello_agents.core.llm import _extract_usage_dict
+from hello_agents.observability.metrics import METRICS
 from hello_agents.solana_trading.constants import CORE_MINT_BY_SYMBOL
+from hello_agents.trading.config import gemini_thinking_effort, strip_json_code_fence
 from hello_agents.trading.recommendation import build_recommendation_actions
 from hello_agents.trading.schemas import normalize_swap_intent
 
@@ -39,12 +53,21 @@ _TRUSTED_SOURCES = {
     "compare_solana_tokens",
     "discover_solana_assets",
 }
-_BAILIAN_HOSTS = {
-    "dashscope.aliyuncs.com",
-    "dashscope-intl.aliyuncs.com",
-    "dashscope-us.aliyuncs.com",
-}
 _DEFAULT_BASE_URL = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+
+
+def _get_pooled_selector_client(api_key: str, base_url: str) -> AsyncOpenAI:
+    return get_pooled_async_openai(
+        api_key=api_key,
+        base_url=base_url,
+        timeout=60.0,
+        max_retries=0,
+        client_cls=_REAL_ASYNC_OPENAI,
+    )
+
+
+async def aclose_selector_clients() -> None:
+    await aclose_provider_pools()
 _MINT = re.compile(
     r"(?<![1-9A-HJ-NP-Za-km-z])[1-9A-HJ-NP-Za-km-z]{32,44}(?![1-9A-HJ-NP-Za-km-z])"
 )
@@ -58,6 +81,7 @@ _SYSTEM = """你是 Noa 的下一步动作选择器。只输出 JSON 对象，�
 尊重用户的风险偏好；无需交易时优先只读说明或导航。不得以交易次数或收益承诺为目标。
 你只能选择 ID，不能生成或改写 label、message、币名、mint、数量或交易。
 历史引用只能确认资产身份，不证明余额/报价/风险数据仍然实时有效。
+结合 wallet_state（holding_count 与 wallet_tier）判断持仓状态；当钱包为空（wallet_tier="empty" 或 holding_count=0）时不得假设用户已有持仓，优先选择充值、首次充值网络费或发现资产等引导动作；当仅持有单一资产（wallet_tier="single_token"）时避免选择持仓集中度分析，优先报价预览、发现资产、质押或网络费储备核对。
 """
 
 _SEMANTIC_SYSTEM = _SYSTEM.replace(
@@ -623,6 +647,61 @@ _SEMANTIC_TOPICS = frozenset({
 })
 
 
+def _snapshot_holding_count(profile: Any) -> int:
+    """Count positive-balance Solana holdings in wallet_tokens_snapshot, including unverified symbols."""
+    snapshot = getattr(profile, "wallet_tokens_snapshot", None) if profile else None
+    if not isinstance(snapshot, dict):
+        return 0
+    seen: set[tuple[str, str]] = set()
+    for chain, rows in snapshot.items():
+        if str(chain).split(":", 1)[0] != "solana" or not isinstance(rows, list):
+            continue
+        for raw in rows:
+            if not isinstance(raw, dict):
+                continue
+            symbol = str(raw.get("symbol") or "").strip().upper()
+            kind = str(raw.get("kind") or "").strip().lower()
+            mint = str(raw.get("mint") or "").strip()
+            if not mint and symbol in CORE_MINT_BY_SYMBOL and (symbol != "SOL" or kind in ("", "native")):
+                mint = CORE_MINT_BY_SYMBOL[symbol]
+            raw_amount = str(raw.get("amount_human") or raw.get("amount") or "").replace(",", "").strip()
+            if not raw_amount:
+                continue
+            try:
+                amount = Decimal(raw_amount)
+            except (InvalidOperation, ValueError):
+                continue
+            if not amount.is_finite() or amount <= 0:
+                continue
+            if not symbol and not _MINT.fullmatch(mint):
+                continue
+            seen.add((symbol, mint))
+    return len(seen)
+
+
+def _effective_holding_count(profile: Any, wallet: List[Dict[str, Any]]) -> int:
+    return max(len(wallet), _snapshot_holding_count(profile))
+
+
+def _wallet_holding_tier(wallet_or_count: List[Dict[str, Any]] | int) -> str:
+    count = wallet_or_count if isinstance(wallet_or_count, int) else len(wallet_or_count)
+    if count == 0:
+        return "empty"
+    if count == 1:
+        return "single_token"
+    return "multi_token"
+
+
+def _sanitized_wallet_state(profile: Any) -> Dict[str, Any]:
+    wallet = _wallet_action_assets(profile)
+    holding_count = _effective_holding_count(profile, wallet)
+    return {
+        "holding_count": holding_count,
+        "wallet_tier": _wallet_holding_tier(holding_count),
+        "has_sol": any(asset.get("mint") == CORE_MINT_BY_SYMBOL["SOL"] for asset in wallet),
+    }
+
+
 def _valid_structured_action(action: Dict[str, Any]) -> bool:
     """Validate typed fields and bound parameters, not the meaning of prose."""
     for field, limit in (("id", 160), ("label", 140)):
@@ -830,7 +909,101 @@ def build_semantic_follow_up_candidates(
         message("retry_discovery", "继续筛选候选资产", "请重新筛选 Solana 候选资产并列出名称和 mint。", [])
         navigate("discover")
     else:
-        if semantic_context.get("show_portfolio") is True:
+        holding_count = _effective_holding_count(profile, wallet)
+        wallet_tier = _wallet_holding_tier(holding_count)
+        show_portfolio = semantic_context.get("show_portfolio") is True
+        core_only_balance_focus = bool(symbols) and symbols <= set(CORE_MINT_BY_SYMBOL) and not mints
+        portfolio_overview_query = (
+            show_portfolio
+            or (
+                intent_name in {"portfolio_analysis", "allocation_advice"}
+                and not has_focus
+                and not current
+            )
+            or (
+                intent_name in {"portfolio_analysis", "allocation_advice"}
+                and wallet_tier == "empty"
+                and not focused
+                and not current
+            )
+            or (
+                intent_name == "balance_query"
+                and wallet_tier == "empty"
+                and not focused
+                and not current
+                and (not has_focus or core_only_balance_focus)
+            )
+        )
+        handled_portfolio_tier = False
+        if portfolio_overview_query and wallet_tier == "empty":
+            handled_portfolio_tier = True
+            candidates.append({
+                "id": "deposit_sol",
+                "label": "✨ 充值 SOL / USDC",
+                "description": "打开当前 Solana 钱包收款二维码与地址",
+                "kind": "deposit",
+                "assets": [],
+            })
+            message(
+                "wallet_first_deposit_fees",
+                "Solana 首次充值建议准备多少 SOL 付网络费？",
+                "Solana 首次充值建议准备多少 SOL 付网络费？请分别说明基础费、优先费与新建代币账户租金的用途，没有具体交易预览时不给出固定储备数字。",
+                [],
+            )
+            message(
+                "wallet_deposit_guide",
+                "往当前钱包充值 SOL / USDC 要注意什么",
+                "请说明往当前 Solana 钱包充值 SOL 或 USDC 的步骤与安全注意事项，核对 Solana 网络和当前绑定收款地址，只做说明不创建交易。",
+                [],
+            )
+            navigate("discover")
+            navigate("portfolio")
+        elif portfolio_overview_query and wallet_tier == "single_token":
+            handled_portfolio_tier = True
+            if wallet:
+                sole = wallet[0]
+                symbol = sole["symbol"]
+                target_symbol = "SOL" if symbol in {"USDC", "USDT"} else "USDC"
+                message(
+                    "wallet_swap_quote_preview",
+                    f"预览 {symbol} → {target_symbol} 兑换报价",
+                    f"我想用 {symbol} 兑换 {target_symbol}，请先让我选择兑换数量，再查看实时报价和费用。",
+                    [sole],
+                )
+            message(
+                "wallet_fee_reserve",
+                "SOL 够支付后续网络费吗",
+                "请检查我的最新 SOL 可用余额与网络费储备，分别说明基础费、优先费和账户租金；缺少具体交易时不要给出确定可交易次数。",
+                [],
+            )
+            if wallet and wallet[0]["symbol"] == "SOL":
+                message(
+                    "wallet_staking_check",
+                    "查看 SOL 质押与可用余额",
+                    "请查询我当前的 SOL 可用余额与原生质押仓位，区分可自由支配余额、质押本金与解质押冷却规则，不执行任何质押操作。",
+                    [],
+                )
+            else:
+                message(
+                    "wallet_recent_activity",
+                    "复盘最近的链上交易",
+                    "请复盘我的最近链上交易，区分 Noa 辅助、外部交易和转账，并说明来源判断的依据。",
+                    [],
+                )
+                if not wallet:
+                    message(
+                        "wallet_unpriced",
+                        "未计价和小额资产怎么核查",
+                        "请列出我钱包中未计价或小额的资产，说明如何核实来源、流动性和潜在风险；不要把未知价格当作零，也不执行转出。",
+                        [],
+                    )
+            if semantic_context.get("allow_deposit_guidance") is True:
+                candidates.append({"id": "deposit_sol", "label": "✨ 充值 SOL", "kind": "deposit", "assets": []})
+            navigate("discover")
+            navigate("portfolio")
+        elif show_portfolio:
+            if not has_focus:
+                handled_portfolio_tier = True
             for operation, label, body in (
                 ("wallet_concentration", "我的持仓是否过于集中", "请根据我的最新钱包持仓分析资产占比与集中度，区分稳定币、SOL 和其他代币，标出未计价资产。"),
                 ("wallet_pnl_coverage", "哪些持仓能算出真实盈亏", "请核对我的持仓中哪些成本可确认，区分已实现和未实现盈亏、未知成本与费用，不把估值当收益。"),
@@ -839,44 +1012,47 @@ def build_semantic_follow_up_candidates(
                 ("wallet_unpriced", "未计价和小额资产怎么核查", "请列出我钱包中未计价或小额的资产，说明如何核实来源、流动性和潜在风险；不要把未知价格当作零，也不执行转出。"),
             ):
                 message(operation, label, body, [])
+            if handled_portfolio_tier and semantic_context.get("allow_deposit_guidance") is True:
+                candidates.append({"id": "deposit_sol", "label": "✨ 充值 SOL", "kind": "deposit", "assets": []})
         elif focused and topics.intersection({"liquidity", "authority", "concentration"}):
             asset_questions(focused[0])
-        for ref in focused[:3]:
-            symbol, mint = ref["symbol"], ref["mint"]
-            subject = f"{symbol}（mint: {mint}）"
-            amount = next((row["amount"] for row in wallet if row["mint"] == mint), None)
-            if "balance" in topics and semantic_context.get("show_portfolio") is not True:
-                message("check_balance", f"核对 {symbol} 最新余额",
-                        f"请查询我钱包中 {subject} 的最新链上余额，并说明数据更新时间。", [ref])
-            if "pnl" in topics:
-                if amount:
-                    message("pnl_evidence", f"核对 {amount} {symbol} 盈亏依据",
-                            f"请核对我钱包快照中的 {amount} {subject} 的最新余额、历史成本与盈亏计算依据；成本缺失时不要估算收益。", [ref])
-                message("pnl_cost_records", f"查看 {symbol} 成本资料清单",
-                        f"请列出核对 {subject} 历史成本需要的资料清单，按时间、数量、成交金额和费用说明需要哪些记录；区分转入记录与成交记录，缺失数据保持未知，不估算收益。", [ref])
-                message("pnl_cost_method", f"解释 {symbol} 盈亏计算口径",
-                        f"请解释 {subject} 历史成本与已实现、未实现盈亏的计算口径，说明费用和转入记录如何处理；仅说明方法，不要把当前估值当作成本，也不要在成本缺失时计算实际收益。", [ref])
-            for topic, operation, label, body in (
-                ("concentration", "concentration_method", "持仓集中度口径", "头部持仓集中度指标的统计口径、风险与局限，区分持币地址和实际持有人；不要把历史数据当实时数据"),
-                ("liquidity", "liquidity_evidence", "流动性数据", "流动性数据的来源和更新时间，说明池子流动性与实际可成交深度的区别；数据不可得时明确说明"),
-                ("authority", "authority_limits", "权限检查边界", "增发与冻结权限检查的含义和局限，不把权限关闭等同于投资安全"),
-                ("transfer_fee", "transfer_fee_evidence", "transfer-fee 参数", "decimals、当前 epoch、transfer-fee 费率及原始上限；工具不支持时说明需提供的链上扩展字段，不把假设当事实"),
-                ("delegate", "delegate_evidence", "账户级 delegate 证据", "对应 token account 的 owner、delegate、delegatedAmount；缺账户地址时先向我索取，工具不支持时说明，严格只读"),
-            ):
-                if topic in topics:
-                    message(operation, f"核对 {symbol} {label}", f"请只读核对 {subject} {body}。", [ref])
-        if "fees" in topics:
-            sol = next((row for row in wallet if row["mint"] == CORE_MINT_BY_SYMBOL["SOL"]), None)
-            if sol is not None:
-                message("check_sol_fee_reserve", f"核对 {sol['amount']} SOL 网络费储备",
-                        f"请查询我钱包中 {sol['amount']} SOL（mint: {sol['mint']}）的最新链上余额，并分别核对基础费、优先费和账户租金需求；缺少数据时不要估算缺口。", [sol])
-            message("explain_fee_components", "解释网络费与账户租金", "请说明 Solana 基础费、优先费和账户租金各自的计算依据与退还条件，不假设当前交易金额或实时费用。", [])
-        if semantic_context.get("allow_deposit_guidance") is True:
-            candidates.append({"id": "deposit_sol", "label": "✨ 充值 SOL", "kind": "deposit", "assets": []})
-        if topics or focused or intent_name in {"swap", "quote", "greeting"}:
-            navigate("portfolio")
-        if "general" in topics or intent_name == "greeting":
-            navigate("discover")
+        if not handled_portfolio_tier:
+            for ref in focused[:3]:
+                symbol, mint = ref["symbol"], ref["mint"]
+                subject = f"{symbol}（mint: {mint}）"
+                amount = next((row["amount"] for row in wallet if row["mint"] == mint), None)
+                if "balance" in topics and not show_portfolio:
+                    message("check_balance", f"核对 {symbol} 最新余额",
+                            f"请查询我钱包中 {subject} 的最新链上余额，并说明数据更新时间。", [ref])
+                if "pnl" in topics:
+                    if amount:
+                        message("pnl_evidence", f"核对 {amount} {symbol} 盈亏依据",
+                                f"请核对我钱包快照中的 {amount} {subject} 的最新余额、历史成本与盈亏计算依据；成本缺失时不要估算收益。", [ref])
+                    message("pnl_cost_records", f"查看 {symbol} 成本资料清单",
+                            f"请列出核对 {subject} 历史成本需要的资料清单，按时间、数量、成交金额和费用说明需要哪些记录；区分转入记录与成交记录，缺失数据保持未知，不估算收益。", [ref])
+                    message("pnl_cost_method", f"解释 {symbol} 盈亏计算口径",
+                            f"请解释 {subject} 历史成本与已实现、未实现盈亏的计算口径，说明费用和转入记录如何处理；仅说明方法，不要把当前估值当作成本，也不要在成本缺失时计算实际收益。", [ref])
+                for topic, operation, label, body in (
+                    ("concentration", "concentration_method", "持仓集中度口径", "头部持仓集中度指标的统计口径、风险与局限，区分持币地址和实际持有人；不要把历史数据当实时数据"),
+                    ("liquidity", "liquidity_evidence", "流动性数据", "流动性数据的来源和更新时间，说明池子流动性与实际可成交深度的区别；数据不可得时明确说明"),
+                    ("authority", "authority_limits", "权限检查边界", "增发与冻结权限检查的含义和局限，不把权限关闭等同于投资安全"),
+                    ("transfer_fee", "transfer_fee_evidence", "transfer-fee 参数", "decimals、当前 epoch、transfer-fee 费率及原始上限；工具不支持时说明需提供的链上扩展字段，不把假设当事实"),
+                    ("delegate", "delegate_evidence", "账户级 delegate 证据", "对应 token account 的 owner、delegate、delegatedAmount；缺账户地址时先向我索取，工具不支持时说明，严格只读"),
+                ):
+                    if topic in topics:
+                        message(operation, f"核对 {symbol} {label}", f"请只读核对 {subject} {body}。", [ref])
+            if "fees" in topics:
+                sol = next((row for row in wallet if row["mint"] == CORE_MINT_BY_SYMBOL["SOL"]), None)
+                if sol is not None:
+                    message("check_sol_fee_reserve", f"核对 {sol['amount']} SOL 网络费储备",
+                            f"请查询我钱包中 {sol['amount']} SOL（mint: {sol['mint']}）的最新链上余额，并分别核对基础费、优先费和账户租金需求；缺少数据时不要估算缺口。", [sol])
+                message("explain_fee_components", "解释网络费与账户租金", "请说明 Solana 基础费、优先费和账户租金各自的计算依据与退还条件，不假设当前交易金额或实时费用。", [])
+            if semantic_context.get("allow_deposit_guidance") is True:
+                candidates.append({"id": "deposit_sol", "label": "✨ 充值 SOL", "kind": "deposit", "assets": []})
+            if topics or focused or intent_name in {"swap", "quote", "greeting"}:
+                navigate("portfolio")
+            if "general" in topics or intent_name == "greeting":
+                navigate("discover")
 
     previous = set()
     for row in (history or [])[-6:]:
@@ -912,11 +1088,11 @@ def _selector_config() -> Optional[Dict[str, Any]]:
         return None
     main_base_url = os.getenv("LLM_BASE_URL", "").strip()
     try:
-        main_host = urlsplit(main_base_url).hostname
+        main_host = (urlsplit(main_base_url).hostname or "").lower() or None
         default_base_url = (
-            main_base_url if main_host in _BAILIAN_HOSTS else _DEFAULT_BASE_URL
+            main_base_url if main_host in _OFFICIAL_KEY_REUSE_HOSTS else _DEFAULT_BASE_URL
         )
-        base_url = os.getenv("FOLLOW_UP_LLM_BASE_URL", default_base_url).strip()
+        base_url = (os.getenv("FOLLOW_UP_LLM_BASE_URL") or "").strip() or default_base_url
         parsed = urlsplit(base_url)
     except ValueError:
         return None
@@ -929,13 +1105,23 @@ def _selector_config() -> Optional[Dict[str, Any]]:
         or parsed.fragment
     ):
         return None
+    host = parsed.hostname.lower()
     key = os.getenv("FOLLOW_UP_LLM_API_KEY", "").strip()
-    if not key and parsed.hostname in _BAILIAN_HOSTS:
+    if not key and host in _BAILIAN_HOSTS:
         key = os.getenv("DASHSCOPE_API_KEY", "").strip()
+    elif not key and host in _GEMINI_OPENAI_HOSTS:
+        key = (
+            os.getenv("GOOGLE_API_KEY", "").strip()
+            or os.getenv("GEMINI_API_KEY", "").strip()
+        )
+    if (
+        not key
+        and host in _OFFICIAL_KEY_REUSE_HOSTS
+        and main_host == host
+    ):
         # Only reuse the main API key for the exact same official provider host.
         # A different/custom provider must supply FOLLOW_UP_LLM_API_KEY explicitly.
-        if not key and main_host == parsed.hostname:
-            key = os.getenv("LLM_API_KEY", "").strip()
+        key = os.getenv("LLM_API_KEY", "").strip()
     if not key:
         return None
     try:
@@ -944,11 +1130,13 @@ def _selector_config() -> Optional[Dict[str, Any]]:
         timeout = 4.0
     if not math.isfinite(timeout):
         timeout = 4.0
+    default_model = (
+        "gemini-3.5-flash-lite" if host in _GEMINI_OPENAI_HOSTS else "qwen3.8-flash"
+    )
     return {
         "api_key": key,
         "base_url": base_url,
-        "model": os.getenv("FOLLOW_UP_LLM_MODEL_ID", "qwen3.8-flash").strip()
-        or "qwen3.8-flash",
+        "model": (os.getenv("FOLLOW_UP_LLM_MODEL_ID") or "").strip() or default_model,
         "timeout": min(10.0, max(0.25, timeout)),
     }
 
@@ -958,6 +1146,7 @@ def _prompt_context(
     assistant_reply: str,
     history: List[Dict[str, Any]],
     candidates: Dict[str, Dict[str, Any]],
+    wallet_state: Optional[Dict[str, Any]] = None,
 ) -> str:
     # Only a short conversation excerpt and candidate text leave this service.
     # Do not serialize the profile, raw tool output, auth metadata or wallet keys.
@@ -977,7 +1166,7 @@ def _prompt_context(
                 ],
             }
         )
-    payload = {
+    payload: Dict[str, Any] = {
         "user_message": user_message[:1200],
         "assistant_reply": assistant_reply[:6000],
         "recent_history": recent,
@@ -992,6 +1181,12 @@ def _prompt_context(
             for key, a in candidates.items()
         ],
     }
+    if wallet_state is not None:
+        payload["wallet_state"] = {
+            "holding_count": max(0, int(wallet_state.get("holding_count") or 0)),
+            "wallet_tier": str(wallet_state.get("wallet_tier") or "empty"),
+            "has_sol": bool(wallet_state.get("has_sol")),
+        }
     return _SECRET.sub("[redacted]", json.dumps(payload, ensure_ascii=False))
 
 
@@ -1054,52 +1249,165 @@ async def plan_contextual_follow_up_actions(
     indexed = {
         "f_" + sha256(_signature(a).encode()).hexdigest()[:16]: a for a in candidates
     }
+    wallet_state = _sanitized_wallet_state(profile)
 
     async def select() -> tuple[List[Dict[str, Any]], List[str]]:
-        async with AsyncOpenAI(
-            api_key=config["api_key"],
-            base_url=config["base_url"],
-            timeout=config["timeout"],
-            max_retries=0,
-        ) as client:
-            response = await client.chat.completions.create(
-                model=config["model"],
-                temperature=0.2,
-                max_tokens=512 if semantic else 256,
-                response_format={"type": "json_object"},
-                extra_body={"enable_thinking": False},
-                messages=[
-                    {"role": "system", "content": _SEMANTIC_SYSTEM if semantic else _SYSTEM},
-                    {
-                        "role": "user",
-                        "content": _prompt_context(
-                            user_message, assistant_reply, history or [], indexed
-                        ),
+        started_at = time.monotonic()
+        target_host = (urlsplit(config["base_url"]).hostname or "").lower()
+        is_gemini = (
+            target_host in _GEMINI_OPENAI_HOSTS
+            or "gemini" in config["model"].lower()
+        )
+        provider_label = "gemini" if is_gemini else "openai_compat"
+        response_format: Dict[str, Any] = {"type": "json_object"}
+        max_tokens = 512 if semantic else 256
+        if is_gemini:
+            effort = gemini_thinking_effort(config["model"], enable_thinking=False)
+            max_tokens = 1024 if effort == "low" else 512
+            schema_props: Dict[str, Any] = {
+                "action_ids": {"type": "array", "items": {"type": "string"}},
+            }
+            req_fields = ["action_ids"]
+            if semantic:
+                schema_props["dismissed_ids"] = {
+                    "type": "array",
+                    "items": {"type": "string"},
+                }
+                req_fields.append("dismissed_ids")
+            response_format = {
+                "type": "json_schema",
+                "json_schema": {
+                    "name": "noa_follow_up_actions",
+                    "strict": True,
+                    "schema": {
+                        "type": "object",
+                        "additionalProperties": False,
+                        "required": req_fields,
+                        "properties": schema_props,
                     },
-                ],
+                },
+            }
+        request_kwargs: Dict[str, Any] = {
+            "model": config["model"],
+            "max_tokens": max_tokens,
+            "response_format": response_format,
+            "messages": [
+                {"role": "system", "content": _SEMANTIC_SYSTEM if semantic else _SYSTEM},
+                {
+                    "role": "user",
+                    "content": _prompt_context(
+                        user_message,
+                        assistant_reply,
+                        history or [],
+                        indexed,
+                        wallet_state=wallet_state,
+                    ),
+                },
+            ],
+        }
+        if is_gemini:
+            request_kwargs["reasoning_effort"] = effort
+        else:
+            request_kwargs["temperature"] = 0.2
+        if target_host in _BAILIAN_HOSTS:
+            request_kwargs["extra_body"] = {"enable_thinking": False}
+        finish_reason = "unknown"
+        usage_dict: Optional[Dict[str, int]] = None
+        try:
+            if AsyncOpenAI is _REAL_ASYNC_OPENAI:
+                client = _get_pooled_selector_client(
+                    config["api_key"], config["base_url"]
+                )
+                response = await client.chat.completions.create(
+                    **request_kwargs, timeout=config["timeout"]
+                )
+            else:
+                async with AsyncOpenAI(
+                    api_key=config["api_key"],
+                    base_url=config["base_url"],
+                    timeout=config["timeout"],
+                    max_retries=0,
+                ) as client:
+                    response = await client.chat.completions.create(**request_kwargs)
+            usage_dict = _extract_usage_dict(getattr(response, "usage", None))
+            choices = list(getattr(response, "choices", None) or [])
+            raw_fr = getattr(choices[0], "finish_reason", None) if choices else None
+            finish_reason = raw_fr if isinstance(raw_fr, str) and raw_fr else "unknown"
+            if not choices or finish_reason != "stop":
+                METRICS.observe_llm_call(
+                    provider=provider_label,
+                    model=config["model"],
+                    status="incomplete",
+                    finish_reason=finish_reason,
+                    duration_seconds=time.monotonic() - started_at,
+                    **(usage_dict or {}),
+                )
+                raise ValueError("incomplete_selection")
+            content = strip_json_code_fence(choices[0].message.content or "")
+            if len(content) > 4096:
+                METRICS.observe_llm_call(
+                    provider=provider_label,
+                    model=config["model"],
+                    status="invalid",
+                    finish_reason=finish_reason,
+                    duration_seconds=time.monotonic() - started_at,
+                    **(usage_dict or {}),
+                )
+                raise ValueError("oversized_selection")
+            payload = json.loads(content)
+            allowed_keys = {"action_ids", "dismissed_ids"} if semantic else {"action_ids"}
+            if not isinstance(payload, dict) or "action_ids" not in payload or set(payload) - allowed_keys:
+                raise ValueError("invalid_selection_shape")
+            ids = payload["action_ids"]
+            if (
+                not isinstance(ids, list)
+                or len(ids) > (5 if semantic else 3)
+                or any(not isinstance(key, str) or key not in indexed for key in ids)
+            ):
+                raise ValueError("unknown_selection")
+            dismissed = payload.get("dismissed_ids", [])
+            if not isinstance(dismissed, list) or any(
+                not isinstance(key, str) or key not in indexed or key in ids for key in dismissed
+            ):
+                raise ValueError("invalid_dismissed_selection")
+            METRICS.observe_llm_call(
+                provider=provider_label,
+                model=config["model"],
+                status="ok",
+                finish_reason=finish_reason,
+                duration_seconds=time.monotonic() - started_at,
+                **(usage_dict or {}),
             )
-        if not response.choices or response.choices[0].finish_reason != "stop":
-            raise ValueError("incomplete_selection")
-        content = response.choices[0].message.content or ""
-        if len(content) > 4096:
-            raise ValueError("oversized_selection")
-        payload = json.loads(content)
-        allowed_keys = {"action_ids", "dismissed_ids"} if semantic else {"action_ids"}
-        if not isinstance(payload, dict) or "action_ids" not in payload or set(payload) - allowed_keys:
-            raise ValueError("invalid_selection_shape")
-        ids = payload["action_ids"]
-        if (
-            not isinstance(ids, list)
-            or len(ids) > (5 if semantic else 3)
-            or any(not isinstance(key, str) or key not in indexed for key in ids)
-        ):
-            raise ValueError("unknown_selection")
-        dismissed = payload.get("dismissed_ids", [])
-        if not isinstance(dismissed, list) or any(
-            not isinstance(key, str) or key not in indexed or key in ids for key in dismissed
-        ):
-            raise ValueError("invalid_dismissed_selection")
-        return [dict(indexed[key]) for key in dict.fromkeys(ids)], dismissed
+            return [dict(indexed[key]) for key in dict.fromkeys(ids)], dismissed
+        except (ValueError, TypeError, IndexError):
+            if finish_reason == "stop":
+                METRICS.observe_llm_call(
+                    provider=provider_label,
+                    model=config["model"],
+                    status="invalid",
+                    finish_reason=finish_reason,
+                    duration_seconds=time.monotonic() - started_at,
+                    **(usage_dict or {}),
+                )
+            raise
+        except asyncio.CancelledError:
+            METRICS.observe_llm_call(
+                provider=provider_label,
+                model=config["model"],
+                status="timeout",
+                finish_reason=finish_reason,
+                duration_seconds=time.monotonic() - started_at,
+            )
+            raise
+        except Exception:
+            METRICS.observe_llm_call(
+                provider=provider_label,
+                model=config["model"],
+                status="error",
+                finish_reason=finish_reason,
+                duration_seconds=time.monotonic() - started_at,
+            )
+            raise
 
     try:
         suggestions, dismissed = await asyncio.wait_for(select(), timeout=config["timeout"])
@@ -1114,7 +1422,7 @@ async def plan_contextual_follow_up_actions(
                     selected_signatures.add(_signature(action))
             return {
                 "suggestions": suggestions,
-                "source": "deterministic_fallback" if empty_selection else "bailian_flash",
+                "source": "deterministic_fallback" if empty_selection else _selector_source(config),
                 "model": None if empty_selection else config["model"],
                 "reason": "empty_selection" if empty_selection else "selected" if suggestions else "no_relevant_candidates",
             }
@@ -1125,7 +1433,7 @@ async def plan_contextual_follow_up_actions(
             return {**fallback, "suggestions": candidates[:1], "reason": "empty_selection"}
         return {
             "suggestions": suggestions,
-            "source": "bailian_flash",
+            "source": _selector_source(config),
             "model": config["model"],
             "reason": "selected",
         }
@@ -1143,8 +1451,33 @@ async def plan_contextual_follow_up_actions(
     return {**fallback, "reason": reason}
 
 
+def _selector_source(config: Dict[str, Any]) -> str:
+    base_url = str(config.get("base_url") or "")
+    model = str(config.get("model") or "")
+    try:
+        host = (urlsplit(base_url).hostname or "").lower()
+    except ValueError:
+        host = ""
+    if host in _GEMINI_OPENAI_HOSTS or "gemini" in model.lower():
+        return "gemini_flash"
+    if (
+        host in _BAILIAN_HOSTS
+        or "dashscope" in base_url.lower()
+        or "qwen" in model.lower()
+    ):
+        return "bailian_flash"
+    return "llm_flash"
+
+
 def generate_contextual_follow_up_actions(**kwargs: Any) -> Dict[str, Any]:
-    """Compatibility entry for synchronous consumers; the chat API awaits directly."""
+    """Compatibility entry for synchronous consumers; safe even if an event loop is active."""
     if not kwargs.get("use_llm", True):
         return {"suggestions": [], "source": "empty"}
-    return asyncio.run(plan_contextual_follow_up_actions(**kwargs))
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(plan_contextual_follow_up_actions(**kwargs))
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
+        return executor.submit(
+            lambda: asyncio.run(plan_contextual_follow_up_actions(**kwargs))
+        ).result()

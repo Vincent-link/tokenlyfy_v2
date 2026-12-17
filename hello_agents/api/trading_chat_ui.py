@@ -57,6 +57,7 @@ from .chat_ui.action_parser import (
     _parse_suggest_table,
     extract_follow_up_actions_from_assistant_reply,
     fallback_follow_up_actions,
+    aresolve_follow_up_actions,
     resolve_follow_up_actions,
     compute_trading_chat_ui,
 )
@@ -124,6 +125,7 @@ __all__ = [
     "resolve_chat_price_alert",
     "resolve_chat_price_alert_clarification",
     "resolve_chat_swap_intent",
+    "aresolve_follow_up_actions",
     "resolve_follow_up_actions",
     "strip_inline_action_section",
     "structured_recommendation_from_refs",

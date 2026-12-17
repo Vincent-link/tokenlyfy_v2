@@ -24,6 +24,9 @@ def estimate_tokens(value: Any) -> int:
     return max(1, (ascii_chars + 3) // 4 + non_ascii_chars)
 
 
+_SMALL_TOKEN_RE = re.compile(r"(?:^|[-_/:.])(?:mini|nano|turbo)(?:$|[-_/:.])")
+
+
 def resolve_context_window(model_id: Optional[str] = None) -> int:
     explicit = (os.getenv("TRADING_CONTEXT_WINDOW") or "").strip()
     if explicit:
@@ -37,9 +40,19 @@ def resolve_context_window(model_id: Optional[str] = None) -> int:
         "default": int(os.getenv("TRADING_DEFAULT_CONTEXT_WINDOW", "65536")),
         "large": int(os.getenv("TRADING_LARGE_CONTEXT_WINDOW", "131072")),
     }
+    if "flash-lite" in model:
+        return configured["small"]
+    if "gemini" in model:
+        gemini_explicit = (os.getenv("TRADING_GEMINI_CONTEXT_WINDOW") or "").strip()
+        if gemini_explicit:
+            try:
+                return max(8_192, int(gemini_explicit))
+            except ValueError:
+                pass
+        return configured["large"]
     if any(name in model for name in ("pro", "reason", "long", "128k", "200k")):
         return configured["large"]
-    if any(name in model for name in ("mini", "nano", "turbo", "flash-lite")):
+    if _SMALL_TOKEN_RE.search(model):
         return configured["small"]
     return configured["default"]
 
@@ -128,6 +141,29 @@ def _compact_line(role: str, content: str, max_chars: int = 240) -> str:
     return f"- {label}：{text}"
 
 
+_PINNED_HEADER_RE = re.compile(
+    r"^(?:【当前目标】|【已识别关键约束】|【涉及资产】|【未完成事项】)"
+)
+
+
+def _extract_raw_transcript(previous_summary: str) -> str:
+    """Recover raw transcript lines from a legacy summary that lacked state['transcript']."""
+    if not previous_summary:
+        return ""
+    transcript_lines: List[str] = []
+    in_pinned_block = False
+    for line in previous_summary.splitlines():
+        if _PINNED_HEADER_RE.match(line):
+            in_pinned_block = True
+            continue
+        if in_pinned_block:
+            if line.startswith("- ") and not line.startswith("- 用户：") and not line.startswith("- 助手："):
+                continue
+            in_pinned_block = False
+        transcript_lines.append(line)
+    return "\n".join(transcript_lines).strip()
+
+
 def build_rolling_summary(
     previous_summary: str,
     messages: Iterable[Dict[str, Any]],
@@ -135,11 +171,13 @@ def build_rolling_summary(
     previous_state: Optional[Dict[str, Any]] = None,
 ) -> Tuple[str, Dict[str, Any]]:
     """Build a deterministic, bounded summary without another latency-sensitive LLM call."""
-    lines: List[str] = []
-    previous = (previous_summary or "").strip()
-    if previous:
-        lines.append(previous)
     prior_state = previous_state or {}
+    lines: List[str] = []
+    prior_transcript = str(prior_state.get("transcript") or "").strip()
+    if not prior_transcript and previous_summary:
+        prior_transcript = _extract_raw_transcript(previous_summary.strip())
+    if prior_transcript:
+        lines.append(prior_transcript)
     constraints: List[str] = [str(value) for value in prior_state.get("constraints") or []]
     symbols: List[str] = [str(value) for value in prior_state.get("selected_assets") or []]
     pending_actions: List[str] = [str(value) for value in prior_state.get("pending_actions") or []]
@@ -183,7 +221,8 @@ def build_rolling_summary(
         "selected_assets": symbols[-20:],
         "current_goal": current_goal,
         "pending_actions": pending_actions,
-        "summary_version": 1,
+        "transcript": transcript,
+        "summary_version": 2,
     }
     return summary, state
 
@@ -196,7 +235,14 @@ def prepare_session_context(
 ) -> Dict[str, Any]:
     """Select recent messages and persist a rolling summary for messages that fell out."""
     budget = ContextBudgetManager.for_model(model_id).allocate()
-    rows = storage.list_messages(session_id)
+    current = storage.get_session_summary(session_id) or {}
+    summarized_through = int(current.get("summarized_through_message_id") or 0)
+    rows = storage.list_messages(
+        session_id,
+        after_id=summarized_through if summarized_through > 0 else None,
+        limit=500,
+        latest=True,
+    )
     # 旧会话可能把模型生成的“下一步你可以”菜单持久化在正文中。菜单不是
     # 会话事实，也不能再次进入模型上下文，否则占位符动作会递归污染后续回答。
     from .trading_chat_ui import strip_inline_action_section
@@ -211,8 +257,6 @@ def prepare_session_context(
         for row in rows
     ]
     older, recent = select_recent_messages(rows, budget.recent_messages)
-    current = storage.get_session_summary(session_id) or {}
-    summarized_through = int(current.get("summarized_through_message_id") or 0)
     new_older = [row for row in older if int(row.get("id") or 0) > summarized_through]
     summary = str(current.get("summary") or "")
     state = current.get("state") or {}

@@ -237,11 +237,18 @@ class ToolRegistry:
                 params = []
             for param in params:
                 ptype = _map_parameter_type(param.type)
-                prop: Dict[str, Any] = {"type": ptype, "description": param.description or ""}
+                description = param.description or ""
+                default = getattr(param, "default", None)
+                if default is not None and f"(默认: {default})" not in description:
+                    description = f"{description} (默认: {default})".strip()
+                prop: Dict[str, Any] = {"type": ptype, "description": description}
                 if ptype == "array":
                     prop["items"] = {"type": "string"}
-                if getattr(param, "default", None) is not None:
-                    prop["default"] = param.default
+                if default is not None:
+                    prop["default"] = default
+                enum_values = getattr(param, "enum", None)
+                if isinstance(enum_values, (list, tuple)) and enum_values:
+                    prop["enum"] = list(enum_values)
                 properties[param.name] = prop
                 if getattr(param, "required", True):
                     required.append(param.name)

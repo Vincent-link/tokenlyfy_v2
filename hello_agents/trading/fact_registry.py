@@ -9,6 +9,7 @@ product/version to another.
 from __future__ import annotations
 
 import json
+import logging
 from dataclasses import dataclass
 from datetime import date, timedelta
 from functools import lru_cache
@@ -23,6 +24,7 @@ _CONTENT_VERSION_RE = re.compile(r"^\d{4}\.\d{2}\.\d{2}-v\d+$")
 _FACT_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]+$")
 _OFFICIAL_HOSTS = frozenset({"solana.com", "developers.jup.ag"})
 _LIFECYCLES = frozenset({"current", "legacy", "deprecated"})
+_logger = logging.getLogger(__name__)
 
 
 class FactRegistryError(ValueError):
@@ -93,7 +95,9 @@ class FactRegistry:
                 continue
             # Prefer specific phrases over one-word matches and preserve file order
             # for ties so registry updates remain reproducible.
-            score = sum(max(1, len(_normalise_text(keyword).split())) for keyword in matches)
+            score: float = float(
+                sum(max(1, len(_normalise_text(keyword).split())) for keyword in matches)
+            )
             score += max((len(keyword) for keyword in matches), default=0) / 1000
             scored.append((-score, index, fact))
         scored.sort(key=lambda row: (row[0], row[1]))
@@ -179,7 +183,10 @@ def _parse_fact(raw: Mapping[str, Any], *, index: int) -> ProtocolFact:
     if lifecycle not in _LIFECYCLES:
         raise FactRegistryError(f"{source_context}.lifecycle 无效: {lifecycle}")
     try:
-        review_after_days = int(source_raw.get("review_after_days"))
+        raw_days = source_raw.get("review_after_days")
+        if raw_days is None:
+            raise TypeError("missing review_after_days")
+        review_after_days = int(raw_days)
     except (TypeError, ValueError) as exc:
         raise FactRegistryError(f"{source_context}.review_after_days 必须是整数") from exc
     if not 1 <= review_after_days <= 365:
@@ -276,6 +283,17 @@ def build_system_fact_context(
         for fact in selected
         if registry.validate_reference(fact.id, as_of=as_of).valid
     ]
+    stale_count = sum(
+        1
+        for fact in selected
+        if registry.validate_reference(fact.id, as_of=as_of).status == "stale"
+    )
+    if stale_count:
+        _logger.warning(
+            "fact_registry_overdue_facts count=%d as_of=%s",
+            stale_count,
+            (as_of or date.today()).isoformat(),
+        )
     lines = [
         f"【官方事实注册表 {registry.content_version} · 核验日 {registry.generated_at.isoformat()}】",
         "以下仅是协议机制事实，不是实时行情。回答相关机制问题时不得调用余额、资产发现、代币风险或交易工具；直接回答并附对应官方链接。",
