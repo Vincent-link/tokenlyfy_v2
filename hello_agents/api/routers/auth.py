@@ -14,6 +14,7 @@ import hello_agents.api.services.wallet as wallet_service
 import hello_agents.api.wallet_auth as wallet_auth_module
 import hello_agents.wallet as wallet_module
 from hello_agents.api.dependencies import ApplicationServices
+from hello_agents.api.executors import run_in_critical_db, run_in_external_io
 from hello_agents.api.rate_limit import allow_rate_limit
 from hello_agents.api.schemas import (
     WalletLinkRequest,
@@ -106,7 +107,7 @@ def build(services: ApplicationServices):
             )
         request_origin = str(req.headers.get("origin") or origin or "").strip()
         try:
-            payload = await asyncio.to_thread(
+            payload = await run_in_critical_db(
                 auth_store.create_nonce,
                 addr,
                 origin=request_origin,
@@ -199,7 +200,7 @@ def build(services: ApplicationServices):
             )
         token = wallet_auth_module.extract_bearer_token(req.headers)
         if token:
-            await asyncio.to_thread(auth_store.revoke_token, token)
+            await run_in_critical_db(auth_store.revoke_token, token)
         response = JSONResponse(content={"ok": True})
         secure_cookie = _should_use_secure_cookie(req, chat_runtime)
         response.delete_cookie(
@@ -299,7 +300,7 @@ def build(services: ApplicationServices):
                         "error": "缺少登录来源 Origin，请重新获取登录请求",
                     },
                 )
-            if not await asyncio.to_thread(
+            if not await run_in_critical_db(
                 auth_store.validate_signed_message,
                 address,
                 message,
@@ -323,7 +324,7 @@ def build(services: ApplicationServices):
                         "error": "签名验证失败，请确认钱包已解锁并使用正确账户",
                     },
                 )
-            if not await asyncio.to_thread(
+            if not await run_in_critical_db(
                 auth_store.consume_signed_challenge,
                 address,
                 message,
@@ -343,18 +344,22 @@ def build(services: ApplicationServices):
             return JSONResponse(status_code=400, content={"ok": False, "error": str(e)})
         verified_connections = [primary]
         conns_dict = [{"chain_id": primary.chain_id.value, "address": primary.address}]
-        await asyncio.to_thread(
+        await run_in_critical_db(
             profile_store.update,
             user_id,
             wallet_connections=conns_dict,
         )
-        session = await asyncio.to_thread(auth_store.create_session, user_id, address)
-        background_tasks.add_task(
-            wallet_service._sync_wallet_profile,
-            profile_store,
-            user_id,
-            verified_connections,
-        )
+        session = await run_in_critical_db(auth_store.create_session, user_id, address)
+
+        async def _run_wallet_sync() -> None:
+            await run_in_external_io(
+                wallet_service._sync_wallet_profile,
+                profile_store,
+                user_id,
+                verified_connections,
+            )
+
+        background_tasks.add_task(_run_wallet_sync)
         response = JSONResponse(
             content={
                 "ok": True,

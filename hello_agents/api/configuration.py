@@ -10,8 +10,9 @@ from urllib.parse import urlparse
 from hello_agents.core.providers import (
     configured_llm_provider_for_url as _core_configured_llm_provider_for_url,
 )
-from hello_agents.infrastructure.http_client import http_get
+from hello_agents.infrastructure.http_client import get_async_http_client, http_get
 import hello_agents.solana_trading.capabilities as solana_trading_capabilities_module
+from .executors import run_in_external_io
 
 logger = logging.getLogger(__name__)
 
@@ -427,13 +428,7 @@ def _friendly_llm_error(exc: BaseException) -> str:
     return f"{provider}服务暂时不可用，请稍后重试。"
 
 
-def _probe_llm_api_key() -> Optional[str]:
-    """
-    Lightweight startup check against the configured OpenAI-compatible provider.
-    Note: GET /models verifies reachability and key syntax/existence only;
-    billing/tier failures may surface on live inference and are tracked separately.
-    Returns an error string if the key is missing/rejected; None if OK or skipped.
-    """
+def _resolve_llm_probe_target() -> tuple[str, str, str, Optional[str]]:
     provider, preferred_key, key_names = _configured_llm_provider()
     key = next(
         (
@@ -444,36 +439,74 @@ def _probe_llm_api_key() -> Optional[str]:
         "",
     )
     if not key or key.lower() in _LLM_KEY_PLACEHOLDERS:
-        return f"{preferred_key} 未配置或仍为占位符（{provider}）"
+        return provider, "", "", f"{preferred_key} 未配置或仍为占位符（{provider}）"
     base = (os.getenv("LLM_BASE_URL") or "https://api.deepseek.com").rstrip("/")
+    return provider, key, base, None
+
+
+def _interpret_llm_probe_response(status_code: int, text: str, provider: str) -> Optional[str]:
+    if status_code == 401:
+        return _friendly_llm_error(
+            Exception(text or "401 authentication failed, api key invalid")
+        )
+    if status_code == 403:
+        return _friendly_llm_error(
+            Exception(text or "403 permission_denied, api key invalid")
+        )
+    if status_code == 402:
+        return _friendly_llm_error(
+            Exception(text or "402 payment_required")
+        )
+    if status_code == 400:
+        body_low = (text or "").lower()
+        if any(
+            marker in body_low
+            for marker in ("api key", "api_key", "failed_precondition", "billing")
+        ):
+            return _friendly_llm_error(Exception(text))
+        return f"{provider}模型服务探测失败（HTTP 400）"
+    if status_code >= 400:
+        return f"{provider}模型服务探测失败（HTTP {status_code}）"
+    return None
+
+
+def _probe_llm_api_key() -> Optional[str]:
+    """
+    Lightweight startup check against the configured OpenAI-compatible provider.
+    Note: GET /models verifies reachability and key syntax/existence only;
+    billing/tier failures may surface on live inference and are tracked separately.
+    Returns an error string if the key is missing/rejected; None if OK or skipped.
+    """
+    provider, key, base, config_error = _resolve_llm_probe_target()
+    if config_error is not None:
+        return config_error
     try:
         resp = http_get(
             f"{base}/models",
             headers={"Authorization": f"Bearer {key}"},
             timeout=8,
         )
-        if resp.status_code == 401:
-            return _friendly_llm_error(
-                Exception(resp.text or "401 authentication failed, api key invalid")
-            )
-        if resp.status_code == 403:
-            return _friendly_llm_error(
-                Exception(resp.text or "403 permission_denied, api key invalid")
-            )
-        if resp.status_code == 402:
-            return _friendly_llm_error(
-                Exception(resp.text or "402 payment_required")
-            )
-        if resp.status_code == 400:
-            body_low = (resp.text or "").lower()
-            if any(
-                marker in body_low
-                for marker in ("api key", "api_key", "failed_precondition", "billing")
-            ):
-                return _friendly_llm_error(Exception(resp.text))
-            return f"{provider}模型服务探测失败（HTTP 400）"
-        if resp.status_code >= 400:
-            return f"{provider}模型服务探测失败（HTTP {resp.status_code}）"
+        return _interpret_llm_probe_response(resp.status_code, resp.text or "", provider)
     except Exception:
         return f"{provider}模型服务探测请求失败"
-    return None
+
+
+_DEFAULT_PROBE_LLM_API_KEY = _probe_llm_api_key
+
+
+async def _probe_llm_api_key_async() -> Optional[str]:
+    """Async variant of ``_probe_llm_api_key`` that keeps monkeypatched sync probes working."""
+    if _probe_llm_api_key is not _DEFAULT_PROBE_LLM_API_KEY:
+        return await run_in_external_io(_probe_llm_api_key)
+    provider, key, base, config_error = _resolve_llm_probe_target()
+    if config_error is not None:
+        return config_error
+    try:
+        resp = await get_async_http_client().get(
+            f"{base}/models",
+            headers={"Authorization": f"Bearer {key}"},
+            timeout=8,
+        )
+        return _interpret_llm_probe_response(resp.status_code, resp.text or "", provider)
+    except Exception:
+        return f"{provider}模型服务探测请求失败"

@@ -14,6 +14,7 @@ import hello_agents.api.services.wallet as wallet_service
 import hello_agents.api.solana_activities as solana_activities_module
 import hello_agents.wallet as wallet_module
 from hello_agents.api.dependencies import ApplicationServices
+from hello_agents.api.executors import run_in_external_io
 from hello_agents.api.schemas import (
     CostBasisSaveRequest,
     PortfolioResponse,
@@ -149,7 +150,7 @@ def build(services: ApplicationServices):
             return limited
         try:
             registry = wallet_module.create_default_registry()
-            agg = await asyncio.to_thread(registry.fetch_all_chains, conns)
+            agg = await run_in_external_io(registry.fetch_all_chains, conns)
         except Exception:
             agg = None
         if agg is None or (not agg.by_chain and agg.errors):

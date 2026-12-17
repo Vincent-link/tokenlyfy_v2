@@ -15,6 +15,7 @@ import hello_agents.api.trading_chat_ui as trading_chat_ui_module
 import hello_agents.trading as trading_module
 import hello_agents.trading.intent as trading_intent_module
 from hello_agents.api.dependencies import ApplicationServices
+from hello_agents.api.executors import run_in_external_io
 from hello_agents.api.i18n import t
 from .chat_types import CancelCheck, ChatExecutor, EventSink
 
@@ -103,7 +104,7 @@ def build(services: ApplicationServices) -> ChatExecutor:
                 use_llm=True,
             )
         else:
-            intent = await asyncio.to_thread(
+            intent = await run_in_external_io(
                 trading_module.classify_trading_intent,
                 message,
                 history=history_rows[-12:],
@@ -259,7 +260,7 @@ def build(services: ApplicationServices) -> ChatExecutor:
             await status(t("status.wallet_balance_verify"))
             try:
                 fresh_assets = await asyncio.wait_for(
-                    asyncio.to_thread(
+                    run_in_external_io(
                         wallet_service._fresh_chat_wallet_assets, profile
                     ),
                     timeout=10,

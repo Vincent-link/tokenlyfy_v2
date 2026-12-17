@@ -14,6 +14,7 @@ import hello_agents.api.chat_response as chat_response_module
 import hello_agents.api.chat_semantics as chat_semantics_module
 import hello_agents.api.configuration as configuration_module
 import hello_agents.api.engine_events as engine_events_module
+from hello_agents.api.executors import run_in_external_io
 import hello_agents.api.follow_up_suggestions as follow_up_suggestions_module
 from hello_agents.api.i18n import get_locale, t
 import hello_agents.api.trading_chat_ui as trading_chat_ui_module
@@ -269,7 +270,7 @@ async def run_agent_chat(
                     **engine_kwargs,
                 )
             else:
-                reply_raw = await asyncio.to_thread(
+                reply_raw = await run_in_external_io(
                     assistant.run_stream,
                     messages,
                     on_token=on_token,
@@ -285,7 +286,7 @@ async def run_agent_chat(
                 **engine_kwargs,
             )
         else:
-            reply_raw = await asyncio.to_thread(
+            reply_raw = await run_in_external_io(
                 assistant.run,
                 messages,
                 cancel_check=cancel_check,

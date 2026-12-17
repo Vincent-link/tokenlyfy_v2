@@ -14,6 +14,7 @@ from fastapi.responses import JSONResponse, PlainTextResponse
 
 import hello_agents.api.configuration as configuration_module
 from hello_agents.api.dependencies import ApplicationServices
+from hello_agents.api.executors import run_in_critical_db
 from hello_agents.api.schemas import HealthResponse, ReadinessResponse
 from hello_agents.observability.metrics import METRICS
 
@@ -72,9 +73,7 @@ def build(services: ApplicationServices):
             async with services.get_llm_probe_lock():
                 if _needs_reprobe(time.monotonic()):
                     try:
-                        refreshed = await asyncio.to_thread(
-                            configuration_module._probe_llm_api_key
-                        )
+                        refreshed = await configuration_module._probe_llm_api_key_async()
                         services.llm_probe_error = refreshed
                         services.llm_probe_checked_at = time.monotonic()
                     except Exception:
@@ -87,7 +86,7 @@ def build(services: ApplicationServices):
             "llm": not bool(llm_error),
         }
         try:
-            checks["database"] = await asyncio.to_thread(_check_database)
+            checks["database"] = await run_in_critical_db(_check_database)
         except Exception as exc:
             if not production:
                 checks["database_error"] = (

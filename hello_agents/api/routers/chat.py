@@ -138,7 +138,7 @@ def build(services: ApplicationServices):
             created_session = True
 
         try:
-            turn_token = await asyncio.to_thread(chat_turns.acquire, session_id)
+            turn_token = await chat_runtime_module.acquire_turn_lock(chat_turns, session_id)
         except chat_runtime_module.TurnLockUnavailableError:
             if created_session:
                 await asyncio.to_thread(
@@ -194,8 +194,8 @@ def build(services: ApplicationServices):
 
         async def _release_turn_safe() -> None:
             try:
-                await asyncio.to_thread(
-                    chat_turns.release, prepared.session_id, prepared.turn_token
+                await chat_runtime_module.release_turn_lock(
+                    chat_turns, prepared.session_id, prepared.turn_token
                 )
             except Exception as exc:
                 diagnostics_module._log_safe_failure("chat_turn_release_failed", exc)
@@ -286,8 +286,8 @@ def build(services: ApplicationServices):
 
         async def _release_turn_safe() -> None:
             try:
-                await asyncio.to_thread(
-                    chat_turns.release, prepared.session_id, prepared.turn_token
+                await chat_runtime_module.release_turn_lock(
+                    chat_turns, prepared.session_id, prepared.turn_token
                 )
             except Exception as exc:
                 diagnostics_module._log_safe_failure("chat_turn_release_failed", exc)

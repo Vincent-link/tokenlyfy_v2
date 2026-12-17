@@ -16,6 +16,7 @@ import hello_agents.api.portfolio_enrichment as portfolio_enrichment_module
 import hello_agents.api.services.wallet as wallet_service
 import hello_agents.api.solana_activities as solana_activities_module
 from hello_agents.api.dependencies import ApplicationServices
+from hello_agents.api.executors import run_in_external_io
 from hello_agents.api.schemas import WalletActivitiesResponse
 from hello_agents.api.services.auth import require_auth_user
 
@@ -348,7 +349,7 @@ def build(services: ApplicationServices):
                 else None
             )
             activities = await asyncio.wait_for(
-                asyncio.to_thread(
+                run_in_external_io(
                     solana_activities_module.fetch_solana_activities,
                     address,
                     rpc=wallet_service._solana_rpc,
@@ -436,7 +437,7 @@ def build(services: ApplicationServices):
                 detail_candidates = detail_candidates[:enrich_limit]
                 if detail_candidates:
                     repaired = await asyncio.wait_for(
-                        asyncio.to_thread(
+                        run_in_external_io(
                             solana_activities_module.enrich_solana_activity_rows,
                             address,
                             detail_candidates,
@@ -471,7 +472,7 @@ def build(services: ApplicationServices):
             )
             remaining = max(0.0, details_deadline - asyncio.get_running_loop().time())
             portfolio_rows = wallet_service._portfolio_token_rows(p)
-            analytics = await asyncio.to_thread(
+            analytics = await run_in_external_io(
                 _load_or_build_portfolio_analytics,
                 storage=_storage,
                 trade_intents=trade_intents,

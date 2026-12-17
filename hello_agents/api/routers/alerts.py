@@ -119,9 +119,7 @@ def build(services: ApplicationServices):
                 },
             )
         try:
-            prices = await asyncio.to_thread(
-                price_alerts_module.fetch_jupiter_prices_usd, [mint]
-            )
+            prices = await price_alerts_module.fetch_jupiter_prices_usd_async([mint])
             price = prices.get(mint)
         except Exception as exc:
             diagnostics_module._log_safe_failure("price_alert_validation_failed", exc)

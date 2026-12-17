@@ -417,9 +417,7 @@ async def handle_price_alert(
         direction = price_alert_clarification.get("direction")
         try:
             current_price = (
-                await asyncio.to_thread(
-                    price_alerts_module.fetch_jupiter_prices_usd, [mint]
-                )
+                await price_alerts_module.fetch_jupiter_prices_usd_async([mint])
             ).get(mint)
         except Exception:
             current_price = None

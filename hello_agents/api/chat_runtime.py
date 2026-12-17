@@ -316,6 +316,12 @@ class SessionTurnRegistry:
             if self._active.get(session_id) == token:
                 self._active.pop(session_id, None)
 
+    async def acquire_async(self, session_id: str) -> Optional[str]:
+        return self.acquire(session_id)
+
+    async def release_async(self, session_id: str, token: str) -> None:
+        self.release(session_id, token)
+
     async def aclose(self) -> None:
         return None
 
@@ -343,10 +349,30 @@ return 0
         )
         self._release_script = self._redis.register_script(self._RELEASE_SCRIPT)
         self._redis.ping()
+        self._async_loop: asyncio.AbstractEventLoop | None = None
+        self._async_redis: Any = None
+        self._async_release_script: Any = None
 
     @staticmethod
     def _key(session_id: str) -> str:
         return f"noa:chat-turn:{session_id}"
+
+    def _get_async_clients(self) -> tuple[Any, Any]:
+        import redis.asyncio as redis_async
+
+        loop = asyncio.get_running_loop()
+        if self._async_redis is None or self._async_loop is not loop:
+            self._async_redis = redis_async.Redis.from_url(
+                self._redis_url,
+                decode_responses=True,
+                socket_connect_timeout=1,
+                socket_timeout=1,
+            )
+            self._async_release_script = self._async_redis.register_script(
+                self._RELEASE_SCRIPT
+            )
+            self._async_loop = loop
+        return self._async_redis, self._async_release_script
 
     def acquire(self, session_id: str) -> Optional[str]:
         token = uuid.uuid4().hex
@@ -367,11 +393,65 @@ return 0
         except Exception:
             pass
 
-    async def aclose(self) -> None:
+    async def acquire_async(self, session_id: str) -> Optional[str]:
+        if not getattr(self, "_redis_url", None):
+            return await asyncio.to_thread(self.acquire, session_id)
+        token = uuid.uuid4().hex
         try:
-            self._redis.close()
+            client, _ = self._get_async_clients()
+            acquired = await client.set(
+                self._key(session_id),
+                token,
+                nx=True,
+                ex=self._ttl_seconds,
+            )
+            return token if acquired else None
+        except Exception as exc:
+            raise TurnLockUnavailableError("chat turn lock backend unavailable") from exc
+
+    async def release_async(self, session_id: str, token: str) -> None:
+        if not getattr(self, "_redis_url", None):
+            await asyncio.to_thread(self.release, session_id, token)
+            return
+        try:
+            _, script = self._get_async_clients()
+            await script(keys=[self._key(session_id)], args=[token])
         except Exception:
             pass
+
+    async def aclose(self) -> None:
+        async_client = getattr(self, "_async_redis", None)
+        if async_client is not None:
+            try:
+                await async_client.aclose()
+            except Exception:
+                pass
+            self._async_redis = None
+            self._async_release_script = None
+            self._async_loop = None
+        sync_client = getattr(self, "_redis", None)
+        if sync_client is not None:
+            try:
+                sync_client.close()
+            except Exception:
+                pass
+
+
+async def acquire_turn_lock(registry: Any, session_id: str) -> Optional[str]:
+    """Acquire a session turn lock without blocking the event loop when async is supported."""
+    acquire_async = getattr(registry, "acquire_async", None)
+    if callable(acquire_async):
+        return await acquire_async(session_id)
+    return await asyncio.to_thread(registry.acquire, session_id)
+
+
+async def release_turn_lock(registry: Any, session_id: str, token: str) -> None:
+    """Release a session turn lock without blocking the event loop when async is supported."""
+    release_async = getattr(registry, "release_async", None)
+    if callable(release_async):
+        await release_async(session_id, token)
+        return
+    await asyncio.to_thread(registry.release, session_id, token)
 
 
 def create_session_turn_registry(

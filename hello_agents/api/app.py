@@ -36,6 +36,7 @@ import hello_agents.api.solana_activities as solana_activities_module
 import hello_agents.api.trading_storage as trading_storage_module
 import hello_agents.api.wallet_auth as wallet_auth_module
 from .dependencies import ApplicationServices
+from .executors import shutdown_executors
 from .http_support import build as build_request_policies
 from .schemas import register_openapi_schema_customizer
 from .services.auth import AuthHttpError
@@ -203,9 +204,7 @@ def create_app():
                         )
                         if needs_probe:
                             try:
-                                refreshed = await asyncio.to_thread(
-                                    configuration_module._probe_llm_api_key
-                                )
+                                refreshed = await configuration_module._probe_llm_api_key_async()
                                 services.llm_probe_error = refreshed
                                 services.llm_probe_checked_at = time.monotonic()
                             except Exception:
@@ -265,6 +264,7 @@ def create_app():
             await aclose_provider_pools()
             await aclose_http_clients()
             solana_activities_module.shutdown_activity_executor(wait=False)
+            shutdown_executors(wait_critical_db=True)
             METRICS.cleanup_process_file()
             # Drain in-flight asyncio.to_thread DB tasks before closing storage handles.
             executor.shutdown(wait=True, cancel_futures=True)

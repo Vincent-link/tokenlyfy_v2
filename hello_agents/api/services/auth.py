@@ -8,6 +8,7 @@ from typing import Any, Dict, Optional, Tuple
 from fastapi import Depends, Request
 from fastapi.responses import JSONResponse
 from hello_agents.api.dependencies import ApplicationServices
+from hello_agents.api.executors import run_in_critical_db
 from hello_agents.api.i18n import t
 from hello_agents.api.wallet_auth import extract_bearer_token
 from hello_agents.infrastructure.database import db_operational_errors
@@ -36,7 +37,7 @@ async def lookup_auth_session(
         else partial(auth_store.get_session, token)
     )
     return await asyncio.wait_for(
-        asyncio.to_thread(lookup),
+        run_in_critical_db(lookup),
         timeout=max(0.05, timeout_seconds),
     )
 
