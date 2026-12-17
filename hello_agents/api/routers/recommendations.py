@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 import asyncio
+import inspect
 import logging
 import os
 from datetime import datetime, timedelta, timezone
@@ -9,9 +10,10 @@ from fastapi import APIRouter, Header, Query, Request
 from fastapi.responses import JSONResponse
 import hello_agents.api.diagnostics as diagnostics_module
 import hello_agents.api.recommended_prompts as recommended_prompts_module
-import hello_agents.api.wallet_auth as wallet_auth_module
 from hello_agents.api.dependencies import ApplicationServices
+from hello_agents.api.i18n import get_locale, normalize_locale, t
 from hello_agents.api.schemas import RecommendedPromptsResponse
+from hello_agents.api.services.auth import authenticate_request
 
 logger = logging.getLogger(__name__)
 
@@ -34,12 +36,20 @@ def build(services: ApplicationServices):
         req: Request,
         user_id: str | None = Query(None),
         x_user_id: str | None = Header(None, alias="x-user-id"),
+        locale: str = Query("zh"),
     ):
         """缓存钱包相关推荐池；每次请求轮换一批并记录曝光。"""
+        prompt_locale = (
+            normalize_locale(locale)
+            if "locale" in req.query_params and locale
+            else get_locale()
+        )
         uid = (user_id or x_user_id or "").strip() or None
         if not uid:
             prompts = recommended_prompts_module.select_recommendation_batch(
-                recommended_prompts_module.get_recommended_prompts(connected=False)
+                recommended_prompts_module.get_recommended_prompts(
+                    connected=False, locale=prompt_locale
+                )
             )
             return JSONResponse(
                 content={
@@ -51,17 +61,18 @@ def build(services: ApplicationServices):
                 }
             )
 
-        auth_uid, auth_error = await wallet_auth_module.require_auth_user_async(
-            req.headers if req else None, auth_store
+        auth_session, auth_error = await authenticate_request(
+            req.headers if req else None,
+            auth_store,
+            services.auth_lookup_timeout_seconds,
         )
-        if auth_error:
-            return JSONResponse(
-                status_code=401, content={"ok": False, "error": auth_error}
-            )
+        if auth_error is not None:
+            return auth_error
+        auth_uid = str(auth_session["user_id"]) if auth_session else ""
         if auth_uid != uid:
             return JSONResponse(
                 status_code=403,
-                content={"ok": False, "error": "user_id 与登录凭证不一致"},
+                content={"ok": False, "error": t("error.user_id_mismatch")},
             )
 
         profile = await asyncio.to_thread(profile_store.get, uid)
@@ -80,12 +91,19 @@ def build(services: ApplicationServices):
             uid,
             40,
         )
+        hash_kwargs: dict[str, object] = {
+            "wallet_tokens_snapshot": token_snapshot,
+            "memories": memories,
+            "events": events,
+            "recent_user_messages": recent_messages,
+            "connected": connected,
+        }
+        if "locale" in inspect.signature(
+            recommended_prompts_module.recommendation_context_hash
+        ).parameters:
+            hash_kwargs["locale"] = prompt_locale
         context_hash = recommended_prompts_module.recommendation_context_hash(
-            wallet_tokens_snapshot=token_snapshot,
-            memories=memories,
-            events=events,
-            recent_user_messages=recent_messages,
-            connected=connected,
+            **hash_kwargs
         )
         now = datetime.now(timezone.utc)
         cooldown_hours = max(
@@ -140,16 +158,44 @@ def build(services: ApplicationServices):
             except (TypeError, ValueError):
                 total_timeout = 5.0
             try:
-                result = await asyncio.wait_for(
-                    asyncio.to_thread(
-                        recommended_prompts_module.generate_personalized_recommendations,
+                if (
+                    recommended_prompts_module.generate_personalized_recommendations
+                    is recommended_prompts_module._NATIVE_GENERATE_PERSONALIZED_RECOMMENDATIONS
+                ):
+                    async_kwargs = {
                         **candidate_context,
-                        recent_user_messages=recent_messages,
-                        limit=recommended_prompts_module.RECOMMENDATION_POOL_SIZE,
-                        use_llm=use_llm,
-                    ),
-                    timeout=total_timeout,
-                )
+                        "recent_user_messages": recent_messages,
+                        "limit": recommended_prompts_module.RECOMMENDATION_POOL_SIZE,
+                        "use_llm": use_llm,
+                    }
+                    if "locale" in inspect.signature(
+                        recommended_prompts_module.agenerate_personalized_recommendations
+                    ).parameters:
+                        async_kwargs["locale"] = prompt_locale
+                    result = await asyncio.wait_for(
+                        recommended_prompts_module.agenerate_personalized_recommendations(
+                            **async_kwargs
+                        ),
+                        timeout=total_timeout,
+                    )
+                else:
+                    sync_kwargs = {
+                        **candidate_context,
+                        "recent_user_messages": recent_messages,
+                        "limit": recommended_prompts_module.RECOMMENDATION_POOL_SIZE,
+                        "use_llm": use_llm,
+                    }
+                    if "locale" in inspect.signature(
+                        recommended_prompts_module.generate_personalized_recommendations
+                    ).parameters:
+                        sync_kwargs["locale"] = prompt_locale
+                    result = await asyncio.wait_for(
+                        asyncio.to_thread(
+                            recommended_prompts_module.generate_personalized_recommendations,
+                            **sync_kwargs,
+                        ),
+                        timeout=total_timeout,
+                    )
                 pool = recommended_prompts_module.normalize_recommended_prompts(
                     result.get("prompts"),
                     limit=recommended_prompts_module.RECOMMENDATION_POOL_SIZE,
@@ -164,8 +210,13 @@ def build(services: ApplicationServices):
             if len(pool) < recommended_prompts_module.RECOMMENDATION_BATCH_SIZE * 2:
                 # Timeout / malformed model output must retain wallet-specific
                 # candidates and enough questions for subsequent batches.
+                fb_kwargs = dict(candidate_context)
+                if "locale" in inspect.signature(
+                    recommended_prompts_module.build_recommendation_candidates
+                ).parameters:
+                    fb_kwargs["locale"] = prompt_locale
                 fallback = recommended_prompts_module.build_recommendation_candidates(
-                    **candidate_context
+                    **fb_kwargs
                 )
                 pool = recommended_prompts_module.normalize_recommended_prompts(
                     pool + fallback,

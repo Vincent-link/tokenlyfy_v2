@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 import threading
 import time
@@ -218,7 +219,9 @@ def _jupiter_prices_usd(mints: List[str]) -> Dict[str, float]:
             for mint, row in data.items():
                 if isinstance(row, dict) and "usdPrice" in row:
                     try:
-                        prices[mint] = float(row["usdPrice"])
+                        px = float(row["usdPrice"])
+                        if math.isfinite(px) and px >= 0:
+                            prices[mint] = px
                     except (TypeError, ValueError):
                         pass
         except Exception:

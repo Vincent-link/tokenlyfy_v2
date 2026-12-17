@@ -9,12 +9,13 @@ from hello_agents.models.profile import UserProfile
 from hello_agents.trading.intent import IntentResult
 import json
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 import hello_agents.api.chat_response as chat_response_module
 import hello_agents.api.chat_semantics as chat_semantics_module
 import hello_agents.api.configuration as configuration_module
 import hello_agents.api.engine_events as engine_events_module
 import hello_agents.api.follow_up_suggestions as follow_up_suggestions_module
+from hello_agents.api.i18n import get_locale, t
 import hello_agents.api.trading_chat_ui as trading_chat_ui_module
 from hello_agents.observability.metrics import METRICS
 import hello_agents.trading as trading_module
@@ -27,6 +28,11 @@ _TOOL_PROGRESS_LABELS = {
     "compare_solana_tokens": "资产对比工具 · 比较候选资产",
     "preview_tx": "交易预览工具 · 计算报价与费用",
 }
+
+
+def _tool_progress_label(name: str, locale: str) -> str:
+    key = f"tool_progress.{name}" if name in _TOOL_PROGRESS_LABELS else "tool_progress.default"
+    return t(key, locale=locale)
 
 
 async def run_agent_chat(
@@ -51,10 +57,13 @@ async def run_agent_chat(
     system_prompt_extra: str,
     user_id: str,
     user_meta: str | None,
+    on_llm_success: Optional[Callable[[], None]] = None,
+    on_llm_error: Optional[Callable[[BaseException], None]] = None,
 ) -> ChatResult:
+    locale = get_locale()
     turn_started_at = time.monotonic()
     first_delta_at: Optional[float] = None
-    await status("意图识别 · 已确定所需链上数据")
+    await status(t("status.intent_resolved", locale=locale))
     preview_ui = chat_semantics_module.structured_chat_ui(
         profile, semantics, swap_intent=resolved_swap
     )
@@ -135,6 +144,34 @@ async def run_agent_chat(
                 return match.reply if match is not None else None
 
             engine_kwargs["short_circuit_check"] = _short_circuit_check
+        assistant_dict = getattr(assistant, "__dict__", None) or {}
+        llm_obj = getattr(assistant, "llm", None)
+        llm_dict = getattr(llm_obj, "__dict__", None) or {}
+        inner_agent = getattr(assistant, "_agent", None)
+        agent_supports_async = inner_agent is None or callable(
+            getattr(inner_agent, "arun", None)
+        )
+        llm_supports_async_stream = llm_obj is not None and (
+            callable(getattr(type(llm_obj), "ainvoke_with_tools_stream", None))
+            or callable(llm_dict.get("ainvoke_with_tools_stream"))
+        )
+        llm_supports_async = llm_obj is not None and (
+            callable(getattr(type(llm_obj), "ainvoke_with_tools", None))
+            or callable(llm_dict.get("ainvoke_with_tools"))
+        )
+        use_native_async_stream = (
+            callable(getattr(assistant, "arun_stream", None))
+            and "run_stream" not in assistant_dict
+            and "run" not in assistant_dict
+            and agent_supports_async
+            and llm_supports_async_stream
+        )
+        use_native_async_run = (
+            callable(getattr(assistant, "arun", None))
+            and "run" not in assistant_dict
+            and agent_supports_async
+            and llm_supports_async
+        )
         if on_event is not None and callable(getattr(assistant, "run_stream", None)):
             stream_mode = "provider_native"
             loop = asyncio.get_running_loop()
@@ -151,13 +188,27 @@ async def run_agent_chat(
                 except Exception:
                     future.cancel()
 
+            async def aon_token(delta: str) -> None:
+                nonlocal stream_started, first_delta_at
+                if not delta or (cancel_check and cancel_check()):
+                    return
+                if not stream_started:
+                    stream_started = True
+                    await status(t("status.generating_answer", locale=locale))
+                native_stream_parts.append(delta)
+                live_chunk = live_filter.push(delta)
+                if live_chunk:
+                    if first_delta_at is None:
+                        first_delta_at = time.monotonic()
+                    await emit("answer_delta", delta=live_chunk)
+
             def on_token(delta: str) -> None:
                 nonlocal stream_started, first_delta_at
                 if not delta or (cancel_check and cancel_check()):
                     return
                 if not stream_started:
                     stream_started = True
-                    run_on_loop(status("回答生成 · 正在组织查询结果"))
+                    run_on_loop(status(t("status.generating_answer", locale=locale)))
                 native_stream_parts.append(delta)
                 live_chunk = live_filter.push(delta)
                 if live_chunk:
@@ -174,13 +225,13 @@ async def run_agent_chat(
                 ):
                     return
                 reported_tools.add(name)
-                label = _TOOL_PROGRESS_LABELS.get(name, "链上数据工具 · 读取所需数据")
+                label = _tool_progress_label(name, locale)
                 run_on_loop(status(label))
 
-            def on_tool_result(name: str, result: str) -> None:
+            def _record_tool_result_text(name: str, result: str) -> str | None:
                 live_filter.disable()
                 if not result or (cancel_check and cancel_check()):
-                    return
+                    return None
                 tool_asset_refs.extend(
                     trading_chat_ui_module.trusted_asset_refs_from_tool_result(
                         name, result
@@ -188,22 +239,48 @@ async def run_agent_chat(
                 )
                 normalized = result.lstrip()
                 if not normalized.startswith("错误："):
-                    return
-                prefix = _TOOL_PROGRESS_LABELS.get(name, "链上数据工具").split(
-                    " · ", 1
-                )[0]
+                    return None
+                prefix = (
+                    engine_events_module.tool_label(name, locale=locale)
+                    if name in engine_events_module.TOOL_LABELS
+                    else t("tool.chain_data", locale=locale)
+                )
                 if "响应超时" in normalized:
-                    text = f"{prefix} · 实时查询超时，改用已同步数据继续"
-                else:
-                    text = f"{prefix} · 暂时不可用，继续生成可验证说明"
-                run_on_loop(status(text))
+                    return t("status.tool_timeout_fallback", locale=locale, prefix=prefix)
+                return t("status.tool_unavailable_fallback", locale=locale, prefix=prefix)
 
-            reply_raw = await asyncio.to_thread(
-                assistant.run_stream,
+            async def aon_tool_result(name: str, result: str) -> None:
+                text = _record_tool_result_text(name, result)
+                if text:
+                    await status(text)
+
+            def on_tool_result(name: str, result: str) -> None:
+                text = _record_tool_result_text(name, result)
+                if text:
+                    run_on_loop(status(text))
+
+            if use_native_async_stream:
+                reply_raw = await assistant.arun_stream(
+                    messages,
+                    on_token=aon_token,
+                    on_tool_call=on_tool_call,
+                    on_tool_result=aon_tool_result,
+                    cancel_check=cancel_check,
+                    **engine_kwargs,
+                )
+            else:
+                reply_raw = await asyncio.to_thread(
+                    assistant.run_stream,
+                    messages,
+                    on_token=on_token,
+                    on_tool_call=on_tool_call,
+                    on_tool_result=on_tool_result,
+                    cancel_check=cancel_check,
+                    **engine_kwargs,
+                )
+        elif use_native_async_run:
+            reply_raw = await assistant.arun(
                 messages,
-                on_token=on_token,
-                on_tool_call=on_tool_call,
-                on_tool_result=on_tool_result,
                 cancel_check=cancel_check,
                 **engine_kwargs,
             )
@@ -214,7 +291,11 @@ async def run_agent_chat(
                 cancel_check=cancel_check,
                 **engine_kwargs,
             )
+        if on_llm_success is not None and not (cancel_check and cancel_check()):
+            on_llm_success()
     except Exception as exc:
+        if on_llm_error is not None:
+            on_llm_error(exc)
         raise RuntimeError(configuration_module._friendly_llm_error(exc)) from exc
     finally:
         engine_sink_open = False
@@ -233,7 +314,7 @@ async def run_agent_chat(
     if cancel_check and cancel_check():
         # Cancellation never proceeds to action generation or persistence.
         raise asyncio.CancelledError()
-    analysis_steps[:] = engine_trace.merge_steps(analysis_steps)
+    analysis_steps[:] = engine_trace.merge_steps(analysis_steps, locale=locale)
     protocol_error = (
         "TOOL_EVIDENCE_UNAVAILABLE"
         if getattr(assistant, "last_protocol_error", None)
@@ -271,9 +352,9 @@ async def run_agent_chat(
     if on_event is not None and not native_stream_parts and reply_preview and not short_circuited:
         # 只用于不支持流接口的自定义 Agent 兼容路径；正式 TradingAgent 不走这里。
         stream_mode = "compatibility_fallback"
-        await status("回答生成 · 正在组织查询结果")
+        await status(t("status.generating_answer", locale=locale))
 
-    await status("结果校验 · 核对数据前提与可执行的下一步")
+    await status(t("status.verifying_result", locale=locale))
     structured_recommendation = (
         trading_chat_ui_module.structured_recommendation_from_refs(tool_asset_refs)
     )
@@ -320,13 +401,15 @@ async def run_agent_chat(
         delivery_mode = "buffered_verified"
 
     if on_event is not None and reply:
-        # 已实时校验发出的前缀不再重复发送；剩余未发尾部按块补齐，确保
-        # 浏览器拼接的全部 answer_delta 与 done.response.reply 严格一致。
+        # 已实时校验发出的前缀不再重复发送；剩余未发尾部按块补齐，若策略重写导致
+        # 最终文案偏离已推流前缀，立即发送 answer_replace 让前端同步替换。
         if already_emitted and reply.startswith(already_emitted):
             remaining = reply[len(already_emitted) :]
             for start in range(0, len(remaining), 320):
                 await emit("answer_delta", delta=remaining[start : start + 320])
-        elif not already_emitted:
+        elif already_emitted:
+            await emit("answer_replace", content=reply)
+        else:
             if first_delta_at is None:
                 first_delta_at = time.monotonic()
             for start in range(0, len(reply), 320):
@@ -339,75 +422,174 @@ async def run_agent_chat(
     action_history = chat_response_module.repair_protocol_artifact_history(
         list(session_context.get("action_history") or history)
     )
-    action_plan: Dict[str, Any]
-    if protocol_error:
-        action_plan = {
-            "suggestions": [],
-            "source": "deterministic_fallback",
-            "model": None,
-            "reason": "tool_protocol_unavailable",
-        }
-    else:
-        await status("后续建议 · 根据本轮结果选择下一步")
-        action_plan = (
-            await follow_up_suggestions_module.plan_contextual_follow_up_actions(
-                max_wait_seconds=0.5,
-                user_message=message,
-                assistant_reply=reply,
-                profile=profile,
-                swap_intent=preview_ui.get("swap_intent"),
-                intent_name=intent.intent,
-                asset_refs=tool_asset_refs,
-                history=action_history,
-                semantic_context=semantics,
+    context_usage_obj = {
+        "budget": session_context.get("budget"),
+        "total_messages": session_context.get("total_messages"),
+        "recent_messages": session_context.get("recent_messages"),
+        "summarized_messages": session_context.get("summarized_messages"),
+        "recalled_memories": len(memory_context.get("memories") or []),
+        "recalled_events": len(memory_context.get("events") or []),
+    }
+    intent_dict = intent.to_dict()
+    follow_up_asset_refs = follow_up_suggestions_module.collect_follow_up_asset_refs(
+        tool_asset_refs, action_history
+    )
+
+    def _build_meta_and_response(
+        action_plan: Dict[str, Any],
+        *,
+        assistant_message_id: int | None,
+    ) -> tuple[Dict[str, Any], Dict[str, Any]]:
+        quick_actions = action_plan["suggestions"]
+        actions_source = action_plan["source"]
+        ui = (
+            {"quick_actions": [], "deposit_card": None, "swap_intent": None}
+            if protocol_error
+            else chat_semantics_module.structured_chat_ui(
+                profile,
+                semantics,
+                swap_intent=resolved_swap,
+                quick_actions=quick_actions,
             )
         )
-    quick_actions = action_plan["suggestions"]
-    actions_source = action_plan["source"]
-    ui = (
-        {"quick_actions": [], "deposit_card": None, "swap_intent": None}
-        if protocol_error
-        else chat_semantics_module.structured_chat_ui(
-            profile,
-            semantics,
-            swap_intent=resolved_swap,
-            quick_actions=quick_actions,
+        final_quick_actions = ui.get("quick_actions") or quick_actions or []
+        meta_obj = {
+            "reply_state": "recoverable_error" if protocol_error else "complete",
+            "error_code": protocol_error,
+            "retryable": bool(protocol_error),
+            "quick_actions": final_quick_actions,
+            "portfolio_card": {"owner_id": user_id, "chain": "solana"}
+            if semantics.get("show_portfolio") is True and not protocol_error
+            else None,
+            "deposit_card": ui.get("deposit_card"),
+            "intent": intent_dict,
+            "semantic_schema_version": 1,
+            "actions_schema_version": 1,
+            "swap_intent": ui.get("swap_intent"),
+            "asset_refs": tool_asset_refs,
+            "follow_up_asset_refs": follow_up_asset_refs,
+            "analysis_steps": list(analysis_steps),
+            "execution_events": engine_trace.events,
+            "actions_source": actions_source,
+            "actions_model": action_plan.get("model"),
+            "actions_reason": action_plan.get("reason"),
+            "stream_mode": stream_mode,
+            "delivery_mode": delivery_mode,
+            "memory_update": memory_update,
+            "context_usage": context_usage_obj,
+        }
+        response_obj = {
+            "ok": True,
+            "reply_state": meta_obj["reply_state"],
+            "error_code": meta_obj["error_code"],
+            "retryable": meta_obj["retryable"],
+            "reply": reply,
+            "user_id": user_id,
+            "session_id": session_id,
+            "quick_actions": final_quick_actions,
+            "portfolio_card": meta_obj["portfolio_card"],
+            "actions_source": actions_source,
+            "actions_model": action_plan.get("model"),
+            "actions_reason": action_plan.get("reason"),
+            "deposit_card": meta_obj["deposit_card"],
+            "intent": intent_dict,
+            "swap_intent": meta_obj["swap_intent"],
+            "analysis_steps": list(analysis_steps),
+            "execution_events": engine_trace.events,
+            "stream_mode": stream_mode,
+            "delivery_mode": delivery_mode,
+            "memory_update": meta_obj["memory_update"],
+            "context_usage": meta_obj["context_usage"],
+            "assistant_message_id": assistant_message_id,
+        }
+        return meta_obj, response_obj
+
+    async def _plan_actions() -> Dict[str, Any]:
+        if protocol_error:
+            return {
+                "suggestions": [],
+                "source": "deterministic_fallback",
+                "model": None,
+                "reason": "tool_protocol_unavailable",
+            }
+        await status(t("status.follow_up_suggestions", locale=locale))
+        return await follow_up_suggestions_module.plan_contextual_follow_up_actions(
+            user_message=message,
+            assistant_reply=reply,
+            profile=profile,
+            swap_intent=preview_ui.get("swap_intent"),
+            intent_name=intent.intent,
+            asset_refs=tool_asset_refs,
+            history=action_history,
+            semantic_context=semantics,
         )
-    )
-    meta_obj = {
-        "reply_state": "recoverable_error" if protocol_error else "complete",
-        "error_code": protocol_error,
-        "retryable": bool(protocol_error),
-        "quick_actions": ui.get("quick_actions") or quick_actions or [],
-        "portfolio_card": {"owner_id": user_id, "chain": "solana"}
-        if semantics.get("show_portfolio") is True and not protocol_error
-        else None,
-        "deposit_card": ui.get("deposit_card"),
-        "intent": intent.to_dict(),
-        "semantic_schema_version": 1,
-        "actions_schema_version": 1,
-        "swap_intent": ui.get("swap_intent"),
-        "asset_refs": tool_asset_refs,
-        "follow_up_asset_refs": follow_up_suggestions_module.collect_follow_up_asset_refs(
-            tool_asset_refs, action_history
-        ),
-        "analysis_steps": analysis_steps,
-        "execution_events": engine_trace.events,
-        "actions_source": actions_source,
-        "actions_model": action_plan.get("model"),
-        "actions_reason": action_plan.get("reason"),
-        "stream_mode": stream_mode,
-        "delivery_mode": delivery_mode,
-        "memory_update": memory_update,
-        "context_usage": {
-            "budget": session_context.get("budget"),
-            "total_messages": session_context.get("total_messages"),
-            "recent_messages": session_context.get("recent_messages"),
-            "summarized_messages": session_context.get("summarized_messages"),
-            "recalled_memories": len(memory_context.get("memories") or []),
-            "recalled_events": len(memory_context.get("events") or []),
-        },
-    }
+
+    if cancel_check and cancel_check():
+        raise asyncio.CancelledError()
+
+    if on_event is not None and not protocol_error:
+        pending_plan: Dict[str, Any] = {
+            "suggestions": [],
+            "source": "pending",
+            "model": None,
+            "reason": "pending",
+        }
+        initial_meta_obj, _ = _build_meta_and_response(
+            pending_plan, assistant_message_id=None
+        )
+        inserted_ids = await asyncio.to_thread(
+            _storage.append_messages,
+            session_id,
+            [
+                ("user", message, user_meta),
+                ("assistant", reply, json.dumps(initial_meta_obj, ensure_ascii=False)),
+            ],
+        )
+        assistant_message_id = inserted_ids[-1] if inserted_ids else None
+        _, initial_response = _build_meta_and_response(
+            pending_plan, assistant_message_id=assistant_message_id
+        )
+        await emit("answer_complete", response=initial_response)
+
+        try:
+            action_plan = await _plan_actions()
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            action_plan = {
+                "suggestions": [],
+                "source": "deterministic_fallback",
+                "model": None,
+                "reason": "upstream_error",
+            }
+        final_meta_obj, final_response = _build_meta_and_response(
+            action_plan, assistant_message_id=assistant_message_id
+        )
+        if assistant_message_id is not None:
+            await asyncio.to_thread(
+                _storage.update_message_meta,
+                session_id,
+                assistant_message_id,
+                {
+                    "quick_actions": final_meta_obj["quick_actions"],
+                    "actions_source": final_meta_obj["actions_source"],
+                    "actions_model": final_meta_obj["actions_model"],
+                    "actions_reason": final_meta_obj["actions_reason"],
+                    "analysis_steps": final_meta_obj["analysis_steps"],
+                },
+            )
+        await emit(
+            "actions_ready",
+            message_id=assistant_message_id,
+            quick_actions=final_meta_obj["quick_actions"],
+            actions_source=final_meta_obj["actions_source"],
+            actions_model=final_meta_obj["actions_model"],
+            actions_reason=final_meta_obj["actions_reason"],
+        )
+        return final_response
+
+    action_plan = await _plan_actions()
+    meta_obj, _ = _build_meta_and_response(action_plan, assistant_message_id=None)
     if cancel_check and cancel_check():
         raise asyncio.CancelledError()
     assistant_meta = json.dumps(meta_obj, ensure_ascii=False)
@@ -416,27 +598,8 @@ async def run_agent_chat(
         session_id,
         [("user", message, user_meta), ("assistant", reply, assistant_meta)],
     )
-    return {
-        "ok": True,
-        "reply_state": meta_obj["reply_state"],
-        "error_code": meta_obj["error_code"],
-        "retryable": meta_obj["retryable"],
-        "reply": reply,
-        "user_id": user_id,
-        "session_id": session_id,
-        "quick_actions": meta_obj["quick_actions"],
-        "portfolio_card": meta_obj["portfolio_card"],
-        "actions_source": actions_source,
-        "actions_model": action_plan.get("model"),
-        "actions_reason": action_plan.get("reason"),
-        "deposit_card": meta_obj["deposit_card"],
-        "intent": intent.to_dict(),
-        "swap_intent": meta_obj["swap_intent"],
-        "analysis_steps": analysis_steps,
-        "execution_events": engine_trace.events,
-        "stream_mode": stream_mode,
-        "delivery_mode": delivery_mode,
-        "memory_update": meta_obj["memory_update"],
-        "context_usage": meta_obj["context_usage"],
-        "assistant_message_id": inserted_ids[-1] if inserted_ids else None,
-    }
+    _, response_payload = _build_meta_and_response(
+        action_plan,
+        assistant_message_id=inserted_ids[-1] if inserted_ids else None,
+    )
+    return response_payload

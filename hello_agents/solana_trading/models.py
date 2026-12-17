@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
+import re
 from typing import Any, Dict, List, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -115,6 +116,14 @@ class SwapOrderRequest(BaseModel):
     amount: str
     slippage_bps: Optional[int] = Field(default=None, ge=10, le=300)
 
+    @field_validator("input_mint", "output_mint")
+    @classmethod
+    def _valid_base58_mint(cls, value: str) -> str:
+        cleaned = str(value or "").strip()
+        if not _BASE58_MINT_RE.match(cleaned):
+            raise ValueError("mint must be a valid Solana Base58 address")
+        return cleaned
+
     @field_validator("amount")
     @classmethod
     def _positive_atomic_amount(cls, value: str) -> str:
@@ -130,6 +139,9 @@ class SwapOrderRequest(BaseModel):
 class SwapExecutionRequest(BaseModel):
     request_id: str = Field(min_length=8, max_length=256)
     signed_transaction: str = Field(min_length=32, max_length=100_000)
+
+
+_BASE58_MINT_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
 
 
 def _positive_integer(value: Any) -> str:

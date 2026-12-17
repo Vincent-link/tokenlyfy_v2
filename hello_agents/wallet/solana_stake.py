@@ -128,6 +128,7 @@ def fetch_native_stake_positions(
     out: List[PortfolioPosition] = []
     current_epoch: Optional[int] = None
     epoch_loaded = False
+    stake_activation_unsupported = False
     for row in items:
         pk = row.get("pubkey") or ""
         acc = row.get("account") or {}
@@ -151,11 +152,27 @@ def fetch_native_stake_positions(
         state = "inactive" if parsed_type == "initialized" else ""
         estimated = False
         if parsed_type == "delegated":
-            try:
-                act = rpc_call("getStakeActivation", [pk])
-                if isinstance(act, dict):
-                    state = str(act.get("state") or "")
-            except Exception:
+            act = None
+            if not stake_activation_unsupported:
+                try:
+                    act = rpc_call("getStakeActivation", [pk])
+                except Exception as exc:
+                    err_text = str(exc).lower()
+                    if any(
+                        tok in err_text
+                        for tok in (
+                            "method not found",
+                            "-32601",
+                            "not supported",
+                            "unsupported",
+                            "disabled",
+                        )
+                    ):
+                        stake_activation_unsupported = True
+                    act = None
+            if isinstance(act, dict):
+                state = str(act.get("state") or "")
+            else:
                 estimated = True
                 if not epoch_loaded:
                     epoch_loaded = True

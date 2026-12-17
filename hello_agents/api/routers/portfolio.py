@@ -6,13 +6,12 @@ import logging
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from typing import Dict
-from fastapi import APIRouter, Header, Query, Request
+from fastapi import APIRouter, Depends, Header, Query, Request
 from fastapi.responses import JSONResponse
 import hello_agents.api.chat_runtime as chat_runtime_module
 import hello_agents.api.portfolio_enrichment as portfolio_enrichment_module
 import hello_agents.api.services.wallet as wallet_service
 import hello_agents.api.solana_activities as solana_activities_module
-import hello_agents.api.wallet_auth as wallet_auth_module
 import hello_agents.wallet as wallet_module
 from hello_agents.api.dependencies import ApplicationServices
 from hello_agents.api.schemas import (
@@ -20,6 +19,7 @@ from hello_agents.api.schemas import (
     PortfolioResponse,
     json_body_openapi,
 )
+from hello_agents.api.services.auth import require_auth_user
 
 logger = logging.getLogger(__name__)
 
@@ -31,7 +31,6 @@ def build(services: ApplicationServices):
         services.expensive_endpoint_rate_limit_response
     )
     _storage = services.storage
-    auth_store = services.auth_store
     chat_runtime = services.chat_runtime
     expensive_rate_limits = services.expensive_rate_limits
     profile_store = services.profile_store
@@ -47,13 +46,9 @@ def build(services: ApplicationServices):
             True, description="为 true 时实时 RPC 拉取并回写画像快照"
         ),
         x_user_id: str | None = Header(None, alias="x-user-id"),
+        auth_uid: str = Depends(require_auth_user),
     ):
         """按 user_id 返回资产组合；refresh=true 时与 link 类似拉链上并更新快照。"""
-        auth_uid, err = await wallet_auth_module.require_auth_user_async(
-            req.headers if req else None, auth_store
-        )
-        if err:
-            return JSONResponse(status_code=401, content={"ok": False, "error": err})
         if user_id and user_id.strip() and user_id.strip() != auth_uid:
             return JSONResponse(
                 status_code=403,
@@ -224,12 +219,7 @@ def build(services: ApplicationServices):
         )
 
     @app.get("/wallet/cost-basis")
-    async def wallet_cost_basis_list(req: Request):
-        uid, err = await wallet_auth_module.require_auth_user_async(
-            req.headers if req else None, auth_store
-        )
-        if err:
-            return JSONResponse(status_code=401, content={"ok": False, "error": err})
+    async def wallet_cost_basis_list(uid: str = Depends(require_auth_user)):
         p = await asyncio.to_thread(profile_store.get, uid)
         address = solana_activities_module.pick_solana_address(
             list(getattr(p, "wallet_connections", None) or []), uid
@@ -250,12 +240,10 @@ def build(services: ApplicationServices):
         "/wallet/cost-basis",
         openapi_extra=json_body_openapi(CostBasisSaveRequest),
     )
-    async def wallet_cost_basis_save(req: Request):
-        uid, err = await wallet_auth_module.require_auth_user_async(
-            req.headers if req else None, auth_store
-        )
-        if err:
-            return JSONResponse(status_code=401, content={"ok": False, "error": err})
+    async def wallet_cost_basis_save(
+        req: Request,
+        uid: str = Depends(require_auth_user),
+    ):
         try:
             body = await chat_runtime_module.read_limited_json(req, chat_runtime)
         except chat_runtime_module.ChatRequestProblem as problem:

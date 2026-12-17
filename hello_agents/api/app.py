@@ -10,6 +10,9 @@ from contextlib import asynccontextmanager
 from typing import Any
 from fastapi import Request
 from fastapi.responses import JSONResponse
+import hello_agents.agents.engine as engine_module
+from hello_agents.agents.tool_use_agent import configure_tool_worker_slots
+from hello_agents.core.providers import aclose_provider_pools
 from hello_agents.infrastructure.database import db_operational_errors
 from hello_agents.infrastructure.http_client import aclose_http_clients
 from hello_agents.observability.metrics import METRICS
@@ -20,12 +23,23 @@ from hello_agents.observability.structured_logging import (
 )
 import hello_agents.api.chat_runtime as chat_runtime_module
 import hello_agents.api.configuration as configuration_module
+import hello_agents.api.follow_up_suggestions as follow_up_suggestions_module
+from hello_agents.api.i18n import (
+    bind_locale,
+    parse_accept_language,
+    reset_locale,
+    t,
+)
 import hello_agents.api.memory_service as memory_service_module
 import hello_agents.api.price_alerts as price_alerts_module
+import hello_agents.api.solana_activities as solana_activities_module
 import hello_agents.api.trading_storage as trading_storage_module
 import hello_agents.api.wallet_auth as wallet_auth_module
 from .dependencies import ApplicationServices
 from .http_support import build as build_request_policies
+from .schemas import register_openapi_schema_customizer
+from .services.auth import AuthHttpError
+from .settings import load_settings
 from .services.chat import build as build_chat_executor
 from .routers.auth import build as build_auth_router
 from .routers.alerts import build as build_alerts_router
@@ -45,23 +59,33 @@ logger = logging.getLogger(__name__)
 
 def configured_threadpool_workers() -> int:
     """Return bounded threadpool size for asyncio.to_thread blocking workloads."""
+    return load_settings().api_threadpool_workers
+
+
+def _execution_audit_enabled() -> bool:
+    return load_settings().execution_audit_enabled
+
+
+def _bounded_probe_seconds(env_name: str, default: float) -> float:
     try:
-        value = int(os.getenv("API_THREADPOOL_WORKERS", "32"))
+        return max(1.0, float(os.getenv(env_name, str(default))))
     except (TypeError, ValueError):
-        value = 32
-    return max(4, min(256, value))
+        return default
 
 
 def create_app():
     """创建 API 实例；资源及配置在启动时装配，需要 trading-api 依赖。"""
-    try:
-        from dotenv import load_dotenv
+    if not os.getenv("PYTEST_CURRENT_TEST") and os.getenv("NOA_SKIP_DOTENV") != "1":
+        try:
+            from dotenv import load_dotenv
 
-        load_dotenv()
-    except Exception:
-        pass
+            load_dotenv()
+        except Exception:
+            pass
 
-    configuration_module._assert_safe_production_config()
+    configuration_module.assert_api_production_config()
+    settings = load_settings()
+    configure_tool_worker_slots(settings.trading_tool_max_concurrency)
     try:
         from hello_agents.core.deepseek_env import apply_deepseek_model_aliases
 
@@ -83,7 +107,9 @@ def create_app():
     push_service = price_alerts_module.WebPushService(_storage)
     price_alert_monitor = price_alerts_module.PriceAlertMonitor(_storage, push_service)
     auth_store = wallet_auth_module.WalletAuthStore(
-        _storage, allowed_origins=configuration_module._wallet_auth_origins()
+        _storage,
+        allowed_origins=configuration_module._wallet_auth_origins(),
+        settings=settings,
     )
     from hello_agents.api.rate_limit import create_rate_limiter
     from hello_agents.solana_trading import (
@@ -91,27 +117,39 @@ def create_app():
         SolanaTradingService,
         TradeIntentStore,
     )
-    from hello_agents.solana_trading.api import (
+    from hello_agents.solana_trading.models import (
+        SwapExecutionRequest,
+        SwapOrderRequest,
+    )
+    from hello_agents.api.routers.solana_trading import (
         build_solana_trading_router,
         configured_quote_request_budget,
     )
 
     trade_intents = TradeIntentStore(
         _storage,
-        ttl_seconds=int(os.getenv("SOLANA_ORDER_TTL_SECONDS", "120")),
+        ttl_seconds=settings.solana_order_ttl_seconds,
+        run_startup_scrub=False,
     )
-    from hello_agents.coingecko import CoinGeckoOnchainClient
+    coingecko_client = None
+    if settings.execution_audit_enabled:
+        from hello_agents.coingecko import CoinGeckoOnchainClient
+
+        coingecko_client = CoinGeckoOnchainClient()
 
     jupiter_client = JupiterClient()
-    coingecko_client = CoinGeckoOnchainClient()
-    solana_trading = SolanaTradingService(jupiter_client, trade_intents)
+    solana_trading = SolanaTradingService(
+        jupiter_client,
+        trade_intents,
+        coingecko_client=coingecko_client,
+    )
     rate_limiter = create_rate_limiter()
     chat_runtime = chat_runtime_module.load_chat_runtime_config()
     expensive_rate_limits = (
         chat_runtime_module.load_expensive_endpoint_rate_limit_config()
     )
     turn_redis_url = (
-        os.getenv("CHAT_TURN_REDIS_URL")
+        settings.chat_turn_redis_url
         or getattr(rate_limiter, "_redis_url", None)
         or ""
     ).strip()
@@ -128,24 +166,86 @@ def create_app():
     @asynccontextmanager
     async def lifespan(application: Any):
         task = None
-        workers = configured_threadpool_workers()
+        probe_task = None
+        probe_stop_event = asyncio.Event()
+        workers = settings.api_threadpool_workers
+        if (
+            engine_module._OBSERVER_SLOTS is None
+            and not (os.getenv("TRADING_OBSERVER_MAX_CONCURRENCY") or "").strip()
+        ):
+            engine_module.configure_observer_slots(max(48, workers))
         executor = ThreadPoolExecutor(
             max_workers=workers,
             thread_name_prefix="noa-worker",
         )
         asyncio.get_running_loop().set_default_executor(executor)
         application.state.threadpool_workers = workers
-        enabled = os.getenv("PRICE_ALERT_MONITOR_ENABLED", "0").lower() in (
-            "1",
-            "true",
-            "yes",
-        )
-        if enabled:
+
+        async def _llm_probe_loop() -> None:
+            logged_initial = False
+            while not probe_stop_event.is_set():
+                unhealthy_interval = _bounded_probe_seconds(
+                    "LLM_HEALTH_UNHEALTHY_REPROBE_SECONDS", 30.0
+                )
+                healthy_interval = _bounded_probe_seconds(
+                    "LLM_HEALTH_REPROBE_SECONDS", 300.0
+                )
+                try:
+                    lock = services.get_llm_probe_lock()
+                    async with lock:
+                        now = time.monotonic()
+                        checked_at = services.llm_probe_checked_at
+                        current_error = services.llm_probe_error
+                        needs_probe = (
+                            checked_at <= 0.0
+                            or (bool(current_error) and (now - checked_at) >= unhealthy_interval)
+                            or (not current_error and (now - checked_at) >= healthy_interval)
+                        )
+                        if needs_probe:
+                            try:
+                                refreshed = await asyncio.to_thread(
+                                    configuration_module._probe_llm_api_key
+                                )
+                                services.llm_probe_error = refreshed
+                                services.llm_probe_checked_at = time.monotonic()
+                            except Exception:
+                                services.llm_probe_checked_at = time.monotonic()
+                            if not logged_initial:
+                                logged_initial = True
+                                if services.llm_probe_error:
+                                    logger.warning(
+                                        "llm_api_key_probe_failed detail=%s",
+                                        services.llm_probe_error,
+                                    )
+                                else:
+                                    logger.info("llm_api_key_probe_ok")
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    pass
+                wait_for_seconds = (
+                    unhealthy_interval if services.llm_probe_error else healthy_interval
+                )
+                try:
+                    await asyncio.wait_for(probe_stop_event.wait(), timeout=wait_for_seconds)
+                except asyncio.TimeoutError:
+                    continue
+
+        probe_task = asyncio.create_task(_llm_probe_loop())
+        application.state.llm_probe_task = probe_task
+        if settings.price_alert_monitor_enabled:
             task = asyncio.create_task(price_alert_monitor.run())
             application.state.price_alert_task = task
         try:
             yield
         finally:
+            probe_stop_event.set()
+            if probe_task is not None and not probe_task.done():
+                probe_task.cancel()
+                try:
+                    await probe_task
+                except asyncio.CancelledError:
+                    pass
             price_alert_monitor.stop()
             if task:
                 try:
@@ -153,25 +253,26 @@ def create_app():
                 except (asyncio.TimeoutError, asyncio.CancelledError):
                     task.cancel()
             await jupiter_client.aclose()
-            await coingecko_client.aclose()
+            if coingecko_client is not None:
+                await coingecko_client.aclose()
             aclose_limiter = getattr(rate_limiter, "aclose", None)
             if callable(aclose_limiter):
                 await aclose_limiter()
             aclose_turns = getattr(chat_turns, "aclose", None)
             if callable(aclose_turns):
                 await aclose_turns()
+            await follow_up_suggestions_module.aclose_selector_clients()
+            await aclose_provider_pools()
+            await aclose_http_clients()
+            solana_activities_module.shutdown_activity_executor(wait=False)
+            METRICS.cleanup_process_file()
+            # Drain in-flight asyncio.to_thread DB tasks before closing storage handles.
+            executor.shutdown(wait=True, cancel_futures=True)
             close_storage = getattr(_storage, "close", None)
             if callable(close_storage):
                 close_storage()
-            await aclose_http_clients()
-            executor.shutdown(wait=False)
 
-    production = (
-        os.getenv("APP_ENV") or os.getenv("ENVIRONMENT") or ""
-    ).strip().lower() in {
-        "production",
-        "prod",
-    }
+    production = settings.production
     trusted_hosts = configuration_module._trusted_hosts(production=production)
     app = FastAPI(
         title="Noa Onchain API",
@@ -196,7 +297,7 @@ def create_app():
             content={
                 "ok": False,
                 "code": "SERVICE_UNAVAILABLE",
-                "error": "数据服务暂时繁忙，请稍后重试",
+                "error": t("error.service_unavailable"),
                 "retryable": True,
             },
         )
@@ -206,6 +307,15 @@ def create_app():
 
     for db_error_cls in db_operational_errors():
         app.add_exception_handler(db_error_cls, _handle_database_error)
+
+    async def _handle_auth_error(request: Request, exc: AuthHttpError):
+        trace_id = getattr(request.state, "trace_id", "")
+        response = JSONResponse(status_code=exc.status_code, content=exc.content)
+        if trace_id:
+            response.headers["X-Request-Id"] = trace_id
+        return response
+
+    app.add_exception_handler(AuthHttpError, _handle_auth_error)
 
     def _metric_path(request: Request, *, fallback: str = "__unmatched__") -> str:
         route = request.scope.get("route")
@@ -219,6 +329,10 @@ def create_app():
         started_at = time.monotonic()
         trace_id, trace_token = bind_trace_id(request.headers.get("x-request-id"))
         request.state.trace_id = trace_id
+        locale, locale_token = bind_locale(
+            parse_accept_language(request.headers.get("accept-language"))
+        )
+        request.state.locale = locale
         if request.method.upper() in {
             "POST",
             "PUT",
@@ -234,7 +348,7 @@ def create_app():
                     content={
                         "ok": False,
                         "code": "CSRF_ORIGIN_REJECTED",
-                        "error": "请求来源无法验证，请刷新页面后重试",
+                        "error": t("error.csrf_origin_rejected"),
                     },
                 )
                 response.headers["X-Request-Id"] = trace_id
@@ -250,6 +364,7 @@ def create_app():
                     status_code=403,
                     duration_seconds=time.monotonic() - started_at,
                 )
+                reset_locale(locale_token)
                 reset_trace_id(trace_token)
                 return response
         status_code = 500
@@ -279,6 +394,7 @@ def create_app():
                 status_code=status_code,
                 duration_seconds=time.monotonic() - started_at,
             )
+            reset_locale(locale_token)
             reset_trace_id(trace_token)
 
     # Starlette prepends middleware on each add_middleware call, so register
@@ -307,12 +423,6 @@ def create_app():
             ),
         )
     )
-    _llm_probe_error = configuration_module._probe_llm_api_key()
-    if _llm_probe_error:
-        logger.warning("llm_api_key_probe_failed detail=%s", _llm_probe_error)
-    else:
-        logger.info("llm_api_key_probe_ok")
-
     services = ApplicationServices(
         storage=_storage,
         profile_store=profile_store,
@@ -327,8 +437,10 @@ def create_app():
         chat_turns=chat_turns,
         auth_lookup_timeout_seconds=auth_lookup_timeout_seconds,
         production=production,
-        llm_probe_error=_llm_probe_error,
+        llm_probe_error=None,
+        llm_probe_checked_at=0.0,
         coingecko_client=coingecko_client,
+        settings=settings,
     )
     (
         services.chat_rate_limit_response,
@@ -347,8 +459,13 @@ def create_app():
     app.include_router(build_memory_router(services))
     app.include_router(build_sessions_router(services))
     app.include_router(build_context_router(services))
-    app.include_router(build_execution_audit_router(services))
+    if _execution_audit_enabled():
+        app.include_router(build_execution_audit_router(services))
     app.include_router(build_health_router(services))
+    register_openapi_schema_customizer(
+        app,
+        extra_models=(SwapOrderRequest, SwapExecutionRequest),
+    )
     _mount_optional_static_frontend(app)
     return app
 
@@ -381,13 +498,14 @@ def _mount_optional_static_frontend(app: Any) -> None:
         "",
         "chat",
         "discover",
-        "execution-guard",
         "portfolio",
         "history",
         "alerts",
         "login",
         "register",
     }
+    if _execution_audit_enabled():
+        spa_paths.add("execution-guard")
 
     @app.get("/", include_in_schema=False)
     async def serve_spa_root():

@@ -4,15 +4,16 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
 
+from hello_agents.solana_trading.constants import JUP_MINT, USDC_MINT, USDT_MINT
 from hello_agents.wallet.solana_fetcher import WSOL_MINT, _jupiter_token_meta
 from hello_agents.wallet.solana_known_mints import KNOWN_SOLANA_SYMBOLS
 
 # 常见 mint 默认 decimals（列表缺失时回退）
 _KNOWN_DECIMALS: Dict[str, int] = {
     WSOL_MINT: 9,
-    "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v": 6,
-    "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB": 6,
-    "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN": 6,
+    USDC_MINT: 6,
+    USDT_MINT: 6,
+    JUP_MINT: 6,
     "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263": 5,
     "mSoLzYCxHdYgdzU16g5QSh3i5K3z3KZK7ytfqcJm7So": 9,
 }
@@ -49,9 +50,9 @@ def search_tokens(query: str, *, limit: int = 20) -> List[Dict[str, Any]]:
 
     hot = [
         WSOL_MINT,
-        "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
-        "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB",
-        "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN",
+        USDC_MINT,
+        USDT_MINT,
+        JUP_MINT,
         "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263",
         "mSoLzYCxHdYgdzU16g5QSh3i5K3z3KZK7ytfqcJm7So",
     ]

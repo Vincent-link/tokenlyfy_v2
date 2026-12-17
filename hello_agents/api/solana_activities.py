@@ -2,12 +2,20 @@
 
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor, wait
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
+import os
+import threading
 from time import monotonic
 from typing import Any, Callable, Dict, List, Optional
 
+from hello_agents.solana_trading.constants import (
+    JUP_MINT,
+    SOL_MINT,
+    USDC_MINT,
+    USDT_MINT,
+)
 from hello_agents.wallet.solana_known_mints import KNOWN_SOLANA_SYMBOLS
 
 # Jupiter 聚合器常见 program id（用于把活动标成 Swap）
@@ -20,10 +28,10 @@ _JUPITER_PROGRAMS = {
 _SYSTEM_PROGRAM = "11111111111111111111111111111111"
 _TOKEN_SYMBOLS = {
     **KNOWN_SOLANA_SYMBOLS,
-    "So11111111111111111111111111111111111111112": "SOL",
-    "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v": "USDC",
-    "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB": "USDT",
-    "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN": "JUP",
+    SOL_MINT: "SOL",
+    USDC_MINT: "USDC",
+    USDT_MINT: "USDT",
+    JUP_MINT: "JUP",
 }
 
 
@@ -115,6 +123,7 @@ def _asset_label(mint: str, token_symbols: Optional[Dict[str, str]] = None) -> s
 def _wallet_asset_deltas(tx: Dict[str, Any], address: str) -> Dict[str, Decimal]:
     meta = tx.get("meta") or {}
     totals: Dict[str, Decimal] = {}
+    owned_ata_indices: set[int] = set()
     for sign, field in ((Decimal(-1), "preTokenBalances"), (Decimal(1), "postTokenBalances")):
         rows = meta.get(field) or []
         for row in rows:
@@ -123,6 +132,10 @@ def _wallet_asset_deltas(tx: Dict[str, Any], address: str) -> Dict[str, Decimal]
             mint = str(row.get("mint") or "")
             if mint:
                 totals[mint] = totals.get(mint, Decimal(0)) + sign * _decimal_token_amount(row)
+                if mint != "So11111111111111111111111111111111111111112":
+                    acc_idx = row.get("accountIndex")
+                    if type(acc_idx) is int and acc_idx >= 0:
+                        owned_ata_indices.add(acc_idx)
 
     keys = _account_keys_from_tx(tx)
     _, _, wallet_fee = _fee_evidence(tx, address)
@@ -137,6 +150,12 @@ def _wallet_asset_deltas(tx: Dict[str, Any], address: str) -> Dict[str, Decimal]
                 # and sell legs. Sponsored fees must never alter this wallet.
                 if wallet_fee is not None:
                     lamports += Decimal(wallet_fee)
+                for ata_idx in owned_ata_indices:
+                    if ata_idx != index and ata_idx < len(pre) and ata_idx < len(post):
+                        try:
+                            lamports += Decimal(str(post[ata_idx])) - Decimal(str(pre[ata_idx]))
+                        except (InvalidOperation, TypeError, ValueError):
+                            pass
                 sol_delta = lamports / Decimal(1_000_000_000)
                 if sol_delta:
                     totals["So11111111111111111111111111111111111111112"] = (
@@ -235,6 +254,37 @@ def _parse_activity_transaction(
     }
 
 
+_ACTIVITY_EXECUTOR: Optional[ThreadPoolExecutor] = None
+_ACTIVITY_EXECUTOR_LOCK = threading.Lock()
+
+
+def get_activity_executor() -> ThreadPoolExecutor:
+    """Return the shared bounded threadpool for Solana activity enrichment."""
+    global _ACTIVITY_EXECUTOR
+    with _ACTIVITY_EXECUTOR_LOCK:
+        if _ACTIVITY_EXECUTOR is None:
+            try:
+                raw_workers = int(os.getenv("SOLANA_ACTIVITY_POOL_MAX_WORKERS", "16"))
+            except (TypeError, ValueError):
+                raw_workers = 16
+            workers = max(2, min(raw_workers, 64))
+            _ACTIVITY_EXECUTOR = ThreadPoolExecutor(
+                max_workers=workers,
+                thread_name_prefix="solana-activity",
+            )
+        return _ACTIVITY_EXECUTOR
+
+
+def shutdown_activity_executor(*, wait: bool = False) -> None:
+    """Shut down and clear the shared activity enrichment threadpool."""
+    global _ACTIVITY_EXECUTOR
+    with _ACTIVITY_EXECUTOR_LOCK:
+        executor = _ACTIVITY_EXECUTOR
+        _ACTIVITY_EXECUTOR = None
+    if executor is not None:
+        executor.shutdown(wait=wait, cancel_futures=True)
+
+
 def enrich_solana_activity_rows(
     address: str,
     activity_rows: List[Dict[str, Any]],
@@ -283,19 +333,43 @@ def enrich_solana_activity_rows(
         return rows[index]
 
     # Even a single worker must respect the total deadline: a slow RPC cannot
-    # block the caller beyond it. Running requests finish under their RPC timeout.
-    executor = ThreadPoolExecutor(
-        max_workers=max(1, min(int(enrich_workers or 1), 8, len(jobs))),
-        thread_name_prefix="solana-activity",
-    )
-    futures = {executor.submit(fetch_and_parse, i, signature): i for i, signature in jobs}
-    remaining = max(0.0, deadline_at - monotonic()) if deadline_at is not None else None
-    completed, pending = wait(futures, timeout=remaining)
-    for future in completed:
-        rows[futures[future]] = future.result()
+    # block the caller beyond it. Use the shared bounded pool with a sliding window.
+    max_in_flight = max(1, min(int(enrich_workers or 1), 8, len(jobs)))
+    executor = get_activity_executor()
+    job_iter = iter(jobs)
+    pending: Dict[Future[Dict[str, Any]], int] = {}
+
+    def _submit_next() -> bool:
+        if deadline_at is not None and monotonic() >= deadline_at:
+            return False
+        nxt = next(job_iter, None)
+        if nxt is None:
+            return False
+        idx, sig = nxt
+        pending[executor.submit(fetch_and_parse, idx, sig)] = idx
+        return True
+
+    while len(pending) < max_in_flight and _submit_next():
+        pass
+
+    while pending:
+        remaining = max(0.0, deadline_at - monotonic()) if deadline_at is not None else None
+        if remaining is not None and remaining <= 0.0:
+            break
+        done, _ = wait(pending, timeout=remaining, return_when=FIRST_COMPLETED)
+        if not done:
+            break
+        for future in done:
+            row_idx = pending.pop(future)
+            try:
+                rows[row_idx] = future.result()
+            except Exception:
+                pass
+            if len(pending) < max_in_flight:
+                _submit_next()
+
     for future in pending:
         future.cancel()
-    executor.shutdown(wait=False, cancel_futures=True)
     return rows
 
 
@@ -309,6 +383,8 @@ def fetch_solana_activities(
     token_symbols: Optional[Dict[str, str]] = None,
     deadline_seconds: Optional[float] = None,
     before: Optional[str] = None,
+    until: Optional[str] = None,
+    max_pages: int = 1,
 ) -> List[Dict[str, Any]]:
     """List recent signatures and enrich a bounded subset with transaction data."""
     addr = (address or "").strip()
@@ -316,12 +392,40 @@ def fetch_solana_activities(
         return []
     lim = max(1, min(int(limit or 20), 50))
     started_at = monotonic()
-    signature_options: Dict[str, Any] = {"limit": lim}
-    if before:
-        signature_options["before"] = str(before)
-    sig_rows = rpc("getSignaturesForAddress", [addr, signature_options]) or []
-    if not isinstance(sig_rows, list):
-        return []
+    pages = max(1, min(int(max_pages or 1), 10))
+    cursor_before = str(before) if before else None
+    until_sig = str(until).strip() if until else None
+    sig_rows: List[Dict[str, Any]] = []
+    seen_sigs: set[str] = set()
+    for _page_idx in range(pages):
+        if deadline_seconds is not None and (monotonic() - started_at) >= max(0.0, float(deadline_seconds) - 0.5):
+            if _page_idx > 0:
+                break
+        signature_options: Dict[str, Any] = {"limit": lim}
+        if cursor_before:
+            signature_options["before"] = cursor_before
+        if until_sig:
+            signature_options["until"] = until_sig
+        page = rpc("getSignaturesForAddress", [addr, signature_options]) or []
+        if not isinstance(page, list) or not page:
+            break
+        hit_until = False
+        for row in page:
+            if not isinstance(row, dict):
+                continue
+            sig = str(row.get("signature") or "").strip()
+            if until_sig and sig == until_sig:
+                hit_until = True
+                break
+            if sig and sig not in seen_sigs:
+                seen_sigs.add(sig)
+                sig_rows.append(row)
+        if hit_until or len(page) < lim or not until_sig:
+            break
+        last_sig = str(page[-1].get("signature") or "").strip() if isinstance(page[-1], dict) else ""
+        if not last_sig or last_sig == cursor_before:
+            break
+        cursor_before = last_sig
     activities = []
     for row in sig_rows:
         if not isinstance(row, dict):
